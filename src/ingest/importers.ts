@@ -37,10 +37,16 @@ export function detectFormat(fileName: string, content: string): ImportFormat {
   return 'txt'
 }
 
+/** Whole-file work budget: about 30 hours of dense speech. Bigger inputs are refused. */
+export const MAX_IMPORT_CHARS = 5_000_000
+export const MAX_IMPORT_LINES = 200_000
+
 export function importTranscript(fileName: string, content: string): ImportedTranscript {
+  if (content.length > MAX_IMPORT_CHARS) throw new ImportError('Transcript file is too large to import')
   const text = content.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
   const format = detectFormat(fileName, text)
   const raw = format === 'vtt' ? parseVtt(text) : format === 'srt' ? parseSrt(text) : parseTxt(text)
+  if (raw.length > MAX_IMPORT_LINES) throw new ImportError('Transcript has too many lines to import')
   if (raw.length === 0) throw new ImportError(`No transcript lines found in ${format} file`)
   return { format, ...labelSpeakers(mergeAdjacent(raw)) }
 }
@@ -69,8 +75,38 @@ function splitSpeakerPrefix(line: string): [string | undefined, string] {
   return [m[1]?.trim(), m[2] ?? '']
 }
 
+/** Removes <...> tags with a linear scan (no regex backtracking). */
 function stripTags(s: string): string {
-  return s.replace(/<[^>]+>/g, '').trim()
+  let out = ''
+  let i = 0
+  while (i < s.length) {
+    const open = s.indexOf('<', i)
+    if (open === -1) {
+      out += s.slice(i)
+      break
+    }
+    const close = s.indexOf('>', open + 1)
+    if (close === -1) {
+      out += s.slice(i)
+      break
+    }
+    out += s.slice(i, open)
+    i = close + 1
+  }
+  return out.trim()
+}
+
+/** Speaker of a WebVTT voice tag `<v Name>` or `<v.class Name>`, by linear scan. */
+function voiceSpeaker(s: string): string | undefined {
+  const start = s.indexOf('<v')
+  if (start === -1) return undefined
+  const close = s.indexOf('>', start + 2)
+  if (close === -1) return undefined
+  const tag = s.slice(start + 2, close)
+  const space = tag.search(/\s/)
+  if (space === -1) return undefined
+  const name = tag.slice(space + 1).trim()
+  return name || undefined
 }
 
 function parseCues(text: string, isVtt: boolean): RawLine[] {
@@ -89,10 +125,10 @@ function parseCues(text: string, isVtt: boolean): RawLine[] {
     let speaker: string | undefined
     // Cap cue length so no regex below sees unbounded input.
     const joined = body.join(' ').slice(0, MAX_CUE_CHARS)
-    const voice = isVtt ? /<v[^\s>]*\s([^>]+)>/.exec(joined) : null
+    const voice = isVtt ? voiceSpeaker(joined) : undefined
     let content: string
-    if (voice?.[1]) {
-      speaker = voice[1].trim()
+    if (voice) {
+      speaker = voice
       content = stripTags(joined)
     } else {
       ;[speaker, content] = splitSpeakerPrefix(stripTags(joined))

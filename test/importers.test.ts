@@ -86,3 +86,13 @@ describe('robustness', () => {
     expect(Date.now() - started).toBeLessThan(1000)
   })
 })
+
+describe('work budget', () => {
+  it('refuses oversized files and stays fast on many tags', () => {
+    expect(() => importTranscript('big.txt', 'x'.repeat(5_000_001))).toThrow(/too large/)
+    const many = 'WEBVTT\n\n' + Array.from({ length: 2000 }, (_, i) => `00:00:${String(i % 60).padStart(2, '0')}.000 --> 00:00:${String(i % 60).padStart(2, '0')}.500\n<v A${i % 3}>` + '<b>x</b>'.repeat(50) + '</v>').join('\n\n')
+    const started = Date.now()
+    importTranscript('many.vtt', many)
+    expect(Date.now() - started).toBeLessThan(2000)
+  })
+})
