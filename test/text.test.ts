@@ -55,3 +55,12 @@ describe('meeting-derived text in outputs', () => {
     expect(note).toContain('trust: untrusted')
   })
 })
+
+describe('inlineSafe escaping bypasses', () => {
+  it('escapes backslashes before other characters', () => {
+    expect(inlineSafe('\\[x](y)')).toBe('\\\\\\[x\\]\\(y\\)')
+  })
+  it('neutralises bare autolinks', () => {
+    expect(inlineSafe('see https://evil.example/a')).toBe('see https[:]//evil.example/a')
+  })
+})

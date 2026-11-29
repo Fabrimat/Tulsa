@@ -11,7 +11,10 @@ export function inlineSafe(input: string | undefined, max = 500): string {
     .replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-  s = s.replace(/[<>[\]`|*_~]/g, (c) => `\\${c}`)
+  // Backslash first, so input like "\\[" cannot cancel our escape.
+  s = s.replace(/[\\<>[\]()`|*_~]/g, (c) => `\\${c}`)
+  // Neutralise bare autolinks: "https://x" -> "https[:]//x".
+  s = s.replace(/\b([a-z][a-z0-9+.-]{1,15}):\/\//gi, '$1[:]//')
   s = s.replace(/^[#>\-+=\s]+/, '')
   s = s.replace(/-{3,}/g, '--')
   return s.length > max ? s.slice(0, max - 3) + '...' : s
