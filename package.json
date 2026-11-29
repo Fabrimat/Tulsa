@@ -25,6 +25,7 @@
     "vitest": "^4.0.0"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
     "zod": "^4.1.0"
   }
 }

@@ -13,6 +13,10 @@ export default tseslint.config(
     }
   },
   {
+    files: ['test/**/*.ts'],
+    rules: { '@typescript-eslint/no-non-null-assertion': 'off' }
+  },
+  {
     files: ['src/util/log.ts', 'src/cli/**/*.ts'],
     rules: { 'no-console': 'off' }
   }
