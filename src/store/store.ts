@@ -1,0 +1,470 @@
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import type {
+  ActionItem,
+  ActionItemStatus,
+  BiometricKind,
+  BiometricTemplateInfo,
+  ConsentState,
+  Id,
+  Meeting,
+  MeetingStatus,
+  NoticeChannel,
+  Participant,
+  ParticipantNotice,
+  Person,
+  ProcessingEvent,
+  ProcessingSettings,
+  Report,
+  Transcript
+} from '../domain/types.ts'
+import { newId, nowIso, slugify } from '../util/ids.ts'
+import type { TemplateCipher } from '../privacy/template-cipher.ts'
+import { MIGRATIONS } from './migrations.ts'
+
+export interface NewMeeting {
+  title: string
+  clientTag: string
+  projectTag?: string
+  occurredAt?: string
+  /** `cloudProcessing` is required: the user must choose. Biometrics default off. */
+  settings: Pick<ProcessingSettings, 'cloudProcessing'> & Partial<ProcessingSettings>
+  source?: string
+}
+
+type Row = Record<string, unknown>
+
+const str = (v: unknown): string => String(v)
+const optStr = (v: unknown): string | undefined => (v === null || v === undefined ? undefined : String(v))
+
+/**
+ * Tulsa's own storage: one SQLite file plus a media folder. Raw audio and
+ * transcripts never leave it; only distilled notes are written to memory.
+ */
+export class Store {
+  readonly db: DatabaseSync
+  readonly mediaDir: string
+  readonly #cipher: TemplateCipher | undefined
+
+  constructor(opts: { dataDir: string; cipher?: TemplateCipher; inMemory?: boolean }) {
+    if (!opts.inMemory) mkdirSync(opts.dataDir, { recursive: true, mode: 0o700 })
+    this.mediaDir = join(opts.dataDir, 'media')
+    this.db = new DatabaseSync(opts.inMemory ? ':memory:' : join(opts.dataDir, 'tulsa.db'))
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
+    this.#cipher = opts.cipher
+    this.#migrate()
+  }
+
+  close(): void {
+    this.db.close()
+  }
+
+  #migrate(): void {
+    this.db.exec('CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)')
+    const row = this.db.prepare('SELECT MAX(version) AS v FROM schema_version').get() as Row | undefined
+    const current = Number(row?.v ?? 0)
+    for (const [i, sql] of MIGRATIONS.entries()) {
+      const version = i + 1
+      if (version <= current) continue
+      this.db.exec('BEGIN')
+      try {
+        this.db.exec(sql)
+        this.db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(version)
+        this.db.exec('COMMIT')
+      } catch (err) {
+        this.db.exec('ROLLBACK')
+        throw err
+      }
+    }
+  }
+
+  // ---- meetings -----------------------------------------------------------
+
+  createMeeting(input: NewMeeting): Meeting {
+    const clientTag = slugify(input.clientTag)
+    if (!clientTag) throw new Error('clientTag is required')
+    if (typeof input.settings?.cloudProcessing !== 'boolean') {
+      throw new Error('settings.cloudProcessing must be set explicitly')
+    }
+    const now = nowIso()
+    const meeting: Meeting = {
+      id: newId(),
+      title: input.title.trim() || 'Untitled meeting',
+      clientTag,
+      projectTag: input.projectTag ? slugify(input.projectTag) : undefined,
+      occurredAt: input.occurredAt ?? now,
+      createdAt: now,
+      status: 'created',
+      settings: {
+        cloudProcessing: input.settings.cloudProcessing,
+        voiceprints: input.settings.voiceprints ?? false,
+        faceTracking: input.settings.faceTracking ?? false
+      },
+      source: input.source
+    }
+    this.db
+      .prepare(
+        `INSERT INTO meetings (id, title, client_tag, project_tag, occurred_at, created_at, status,
+           cloud_processing, voiceprints, face_tracking, source)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        meeting.id,
+        meeting.title,
+        meeting.clientTag,
+        meeting.projectTag ?? null,
+        meeting.occurredAt,
+        meeting.createdAt,
+        meeting.status,
+        Number(meeting.settings.cloudProcessing),
+        Number(meeting.settings.voiceprints),
+        Number(meeting.settings.faceTracking),
+        meeting.source ?? null
+      )
+    return meeting
+  }
+
+  getMeeting(id: Id): Meeting | undefined {
+    const row = this.db.prepare('SELECT * FROM meetings WHERE id = ?').get(id) as Row | undefined
+    return row ? rowToMeeting(row) : undefined
+  }
+
+  listMeetings(filter: { clientTag?: string; limit?: number } = {}): Meeting[] {
+    const limit = Math.min(Math.max(filter.limit ?? 50, 1), 500)
+    const rows = filter.clientTag
+      ? this.db
+          .prepare('SELECT * FROM meetings WHERE client_tag = ? ORDER BY occurred_at DESC LIMIT ?')
+          .all(slugify(filter.clientTag), limit)
+      : this.db.prepare('SELECT * FROM meetings ORDER BY occurred_at DESC LIMIT ?').all(limit)
+    return (rows as Row[]).map(rowToMeeting)
+  }
+
+  setMeetingStatus(id: Id, status: MeetingStatus): void {
+    this.db.prepare('UPDATE meetings SET status = ? WHERE id = ?').run(status, id)
+  }
+
+  updateSettings(id: Id, settings: Partial<ProcessingSettings>): Meeting {
+    const m = this.getMeeting(id)
+    if (!m) throw new Error(`Meeting ${id} not found`)
+    const next = { ...m.settings, ...settings }
+    this.db
+      .prepare('UPDATE meetings SET cloud_processing = ?, voiceprints = ?, face_tracking = ? WHERE id = ?')
+      .run(Number(next.cloudProcessing), Number(next.voiceprints), Number(next.faceTracking), id)
+    return { ...m, settings: next }
+  }
+
+  /** Deletes a meeting and everything derived from it (transcript, report, items, ledger). */
+  deleteMeeting(id: Id): void {
+    this.db.prepare('DELETE FROM meetings WHERE id = ?').run(id)
+  }
+
+  // ---- people, participants, notices --------------------------------------
+
+  createPerson(displayName: string, email?: string): Person {
+    const p: Person = { id: newId(), displayName: displayName.trim(), email, createdAt: nowIso() }
+    this.db
+      .prepare('INSERT INTO people (id, display_name, email, created_at) VALUES (?, ?, ?, ?)')
+      .run(p.id, p.displayName, p.email ?? null, p.createdAt)
+    return p
+  }
+
+  getPerson(id: Id): Person | undefined {
+    const r = this.db.prepare('SELECT * FROM people WHERE id = ?').get(id) as Row | undefined
+    return r ? rowToPerson(r) : undefined
+  }
+
+  listPeople(): Person[] {
+    return (this.db.prepare('SELECT * FROM people ORDER BY display_name').all() as Row[]).map(rowToPerson)
+  }
+
+  /** Deletes a person, their notices and all their biometric templates. */
+  deletePerson(id: Id): void {
+    this.db.prepare('DELETE FROM people WHERE id = ?').run(id)
+  }
+
+  addParticipant(p: Participant): void {
+    this.db
+      .prepare('INSERT INTO participants (meeting_id, person_id, name) VALUES (?, ?, ?)')
+      .run(p.meetingId, p.personId ?? null, p.name)
+  }
+
+  listParticipants(meetingId: Id): Participant[] {
+    return (
+      this.db.prepare('SELECT * FROM participants WHERE meeting_id = ? ORDER BY rowid').all(meetingId) as Row[]
+    ).map((r) => ({ meetingId: str(r.meeting_id), personId: optStr(r.person_id), name: str(r.name) }))
+  }
+
+  recordNotified(meetingId: Id, personId: Id, channel: NoticeChannel, note?: string): ParticipantNotice {
+    const now = nowIso()
+    this.db
+      .prepare(
+        `INSERT INTO notices (meeting_id, person_id, notified_at, channel, biometric_consent, note)
+         VALUES (?, ?, ?, ?, 'unknown', ?)
+         ON CONFLICT (meeting_id, person_id) DO UPDATE SET notified_at = excluded.notified_at,
+           channel = excluded.channel, note = COALESCE(excluded.note, notices.note)`
+      )
+      .run(meetingId, personId, now, channel, note ?? null)
+    return this.getNotice(meetingId, personId) as ParticipantNotice
+  }
+
+  recordConsent(meetingId: Id, personId: Id, consent: ConsentState, note?: string): ParticipantNotice {
+    const now = nowIso()
+    this.db
+      .prepare(
+        `INSERT INTO notices (meeting_id, person_id, biometric_consent, consent_recorded_at, note)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (meeting_id, person_id) DO UPDATE SET biometric_consent = excluded.biometric_consent,
+           consent_recorded_at = excluded.consent_recorded_at, note = COALESCE(excluded.note, notices.note)`
+      )
+      .run(meetingId, personId, consent, now, note ?? null)
+    return this.getNotice(meetingId, personId) as ParticipantNotice
+  }
+
+  getNotice(meetingId: Id, personId: Id): ParticipantNotice | undefined {
+    const r = this.db
+      .prepare('SELECT * FROM notices WHERE meeting_id = ? AND person_id = ?')
+      .get(meetingId, personId) as Row | undefined
+    return r ? rowToNotice(r) : undefined
+  }
+
+  listNotices(meetingId: Id): ParticipantNotice[] {
+    return (this.db.prepare('SELECT * FROM notices WHERE meeting_id = ?').all(meetingId) as Row[]).map(rowToNotice)
+  }
+
+  // ---- biometric templates (encrypted) ------------------------------------
+
+  #requireCipher(): TemplateCipher {
+    if (!this.#cipher) throw new Error('TULSA_TEMPLATE_KEY is not configured; biometric templates are disabled')
+    return this.#cipher
+  }
+
+  saveTemplate(input: {
+    personId: Id
+    kind: BiometricKind
+    model: string
+    data: Uint8Array
+    sourceMeetingId?: Id
+  }): BiometricTemplateInfo {
+    const cipher = this.#requireCipher()
+    const info: BiometricTemplateInfo = {
+      id: newId(),
+      personId: input.personId,
+      kind: input.kind,
+      model: input.model,
+      createdAt: nowIso(),
+      sourceMeetingId: input.sourceMeetingId
+    }
+    const blob = cipher.encrypt(input.data, templateAad(info))
+    this.db
+      .prepare(
+        `INSERT INTO biometric_templates (id, person_id, kind, model, created_at, source_meeting_id, ciphertext)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(info.id, info.personId, info.kind, info.model, info.createdAt, info.sourceMeetingId ?? null, blob)
+    return info
+  }
+
+  /** Metadata only. Template bytes are never listed. */
+  listTemplates(personId?: Id): BiometricTemplateInfo[] {
+    const rows = personId
+      ? this.db
+          .prepare(
+            'SELECT id, person_id, kind, model, created_at, source_meeting_id FROM biometric_templates WHERE person_id = ? ORDER BY created_at'
+          )
+          .all(personId)
+      : this.db
+          .prepare(
+            'SELECT id, person_id, kind, model, created_at, source_meeting_id FROM biometric_templates ORDER BY created_at'
+          )
+          .all()
+    return (rows as Row[]).map(rowToTemplateInfo)
+  }
+
+  /** Decrypted template bytes, for the matcher only. */
+  loadTemplateData(id: Id): Buffer {
+    const cipher = this.#requireCipher()
+    const r = this.db.prepare('SELECT * FROM biometric_templates WHERE id = ?').get(id) as Row | undefined
+    if (!r) throw new Error(`Template ${id} not found`)
+    return cipher.decrypt(r.ciphertext as Uint8Array, templateAad(rowToTemplateInfo(r)))
+  }
+
+  deleteTemplate(id: Id): boolean {
+    return Number(this.db.prepare('DELETE FROM biometric_templates WHERE id = ?').run(id).changes) > 0
+  }
+
+  deleteTemplatesOf(personId: Id, kind?: BiometricKind): number {
+    const res = kind
+      ? this.db.prepare('DELETE FROM biometric_templates WHERE person_id = ? AND kind = ?').run(personId, kind)
+      : this.db.prepare('DELETE FROM biometric_templates WHERE person_id = ?').run(personId)
+    return Number(res.changes)
+  }
+
+  // ---- transcripts and reports --------------------------------------------
+
+  saveTranscript(t: Transcript): void {
+    this.db
+      .prepare(
+        `INSERT INTO transcripts (meeting_id, body, produced_by, created_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (meeting_id) DO UPDATE SET body = excluded.body, produced_by = excluded.produced_by,
+           created_at = excluded.created_at`
+      )
+      .run(t.meetingId, JSON.stringify(t), t.producedBy, t.createdAt)
+  }
+
+  getTranscript(meetingId: Id): Transcript | undefined {
+    const r = this.db.prepare('SELECT body FROM transcripts WHERE meeting_id = ?').get(meetingId) as Row | undefined
+    return r ? (JSON.parse(str(r.body)) as Transcript) : undefined
+  }
+
+  saveReport(r: Report): void {
+    this.db
+      .prepare(
+        `INSERT INTO reports (meeting_id, body, created_at) VALUES (?, ?, ?)
+         ON CONFLICT (meeting_id) DO UPDATE SET body = excluded.body, created_at = excluded.created_at`
+      )
+      .run(r.meetingId, JSON.stringify(r), r.createdAt)
+  }
+
+  getReport(meetingId: Id): Report | undefined {
+    const r = this.db.prepare('SELECT body FROM reports WHERE meeting_id = ?').get(meetingId) as Row | undefined
+    return r ? (JSON.parse(str(r.body)) as Report) : undefined
+  }
+
+  // ---- action items -------------------------------------------------------
+
+  addActionItem(input: { meetingId: Id; text: string; owner?: string; due?: string }): ActionItem {
+    const item: ActionItem = {
+      id: newId(),
+      meetingId: input.meetingId,
+      text: input.text,
+      owner: input.owner,
+      due: input.due,
+      status: 'proposed',
+      updatedAt: nowIso()
+    }
+    this.db
+      .prepare(
+        'INSERT INTO action_items (id, meeting_id, text, owner, due, status, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(item.id, item.meetingId, item.text, item.owner ?? null, item.due ?? null, item.status, item.updatedAt)
+    return item
+  }
+
+  listActionItems(filter: { meetingId?: Id; status?: ActionItemStatus } = {}): ActionItem[] {
+    const where: string[] = []
+    const args: string[] = []
+    if (filter.meetingId) {
+      where.push('meeting_id = ?')
+      args.push(filter.meetingId)
+    }
+    if (filter.status) {
+      where.push('status = ?')
+      args.push(filter.status)
+    }
+    const sql = `SELECT * FROM action_items ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY updated_at DESC`
+    return (this.db.prepare(sql).all(...args) as Row[]).map(rowToActionItem)
+  }
+
+  /**
+   * Moves an action item through its lifecycle. Only `approved` items may become
+   * `delivered`: nothing leaves Tulsa without the user's approval.
+   */
+  setActionItemStatus(id: Id, status: ActionItemStatus, proposalRef?: string): ActionItem {
+    const r = this.db.prepare('SELECT * FROM action_items WHERE id = ?').get(id) as Row | undefined
+    if (!r) throw new Error(`Action item ${id} not found`)
+    const item = rowToActionItem(r)
+    if (status === 'delivered' && item.status !== 'approved') {
+      throw new Error('Only approved action items can be delivered')
+    }
+    const updatedAt = nowIso()
+    this.db
+      .prepare('UPDATE action_items SET status = ?, proposal_ref = COALESCE(?, proposal_ref), updated_at = ? WHERE id = ?')
+      .run(status, proposalRef ?? null, updatedAt, id)
+    return { ...item, status, proposalRef: proposalRef ?? item.proposalRef, updatedAt }
+  }
+
+  // ---- processing ledger --------------------------------------------------
+
+  recordProcessing(e: Omit<ProcessingEvent, 'at'> & { at?: string }): ProcessingEvent {
+    const ev: ProcessingEvent = { ...e, at: e.at ?? nowIso() }
+    this.db
+      .prepare('INSERT INTO processing_events (meeting_id, step, location, at, detail) VALUES (?, ?, ?, ?, ?)')
+      .run(ev.meetingId, ev.step, ev.location, ev.at, ev.detail ?? null)
+    return ev
+  }
+
+  listProcessing(meetingId: Id): ProcessingEvent[] {
+    return (
+      this.db.prepare('SELECT * FROM processing_events WHERE meeting_id = ? ORDER BY rowid').all(meetingId) as Row[]
+    ).map((r) => ({
+      meetingId: str(r.meeting_id),
+      step: str(r.step) as ProcessingEvent['step'],
+      location: str(r.location) as ProcessingEvent['location'],
+      at: str(r.at),
+      detail: optStr(r.detail)
+    }))
+  }
+}
+
+function templateAad(info: Pick<BiometricTemplateInfo, 'id' | 'personId' | 'kind'>): string {
+  return `${info.id}|${info.personId}|${info.kind}`
+}
+
+function rowToMeeting(r: Row): Meeting {
+  return {
+    id: str(r.id),
+    title: str(r.title),
+    clientTag: str(r.client_tag),
+    projectTag: optStr(r.project_tag),
+    occurredAt: str(r.occurred_at),
+    createdAt: str(r.created_at),
+    status: str(r.status) as MeetingStatus,
+    settings: {
+      cloudProcessing: Number(r.cloud_processing) === 1,
+      voiceprints: Number(r.voiceprints) === 1,
+      faceTracking: Number(r.face_tracking) === 1
+    },
+    source: optStr(r.source)
+  }
+}
+
+function rowToPerson(r: Row): Person {
+  return { id: str(r.id), displayName: str(r.display_name), email: optStr(r.email), createdAt: str(r.created_at) }
+}
+
+function rowToNotice(r: Row): ParticipantNotice {
+  return {
+    meetingId: str(r.meeting_id),
+    personId: str(r.person_id),
+    notifiedAt: optStr(r.notified_at),
+    channel: optStr(r.channel) as NoticeChannel | undefined,
+    biometricConsent: str(r.biometric_consent) as ConsentState,
+    consentRecordedAt: optStr(r.consent_recorded_at),
+    note: optStr(r.note)
+  }
+}
+
+function rowToTemplateInfo(r: Row): BiometricTemplateInfo {
+  return {
+    id: str(r.id),
+    personId: str(r.person_id),
+    kind: str(r.kind) as BiometricKind,
+    model: str(r.model),
+    createdAt: str(r.created_at),
+    sourceMeetingId: optStr(r.source_meeting_id)
+  }
+}
+
+function rowToActionItem(r: Row): ActionItem {
+  return {
+    id: str(r.id),
+    meetingId: str(r.meeting_id),
+    text: str(r.text),
+    owner: optStr(r.owner),
+    due: optStr(r.due),
+    status: str(r.status) as ActionItemStatus,
+    proposalRef: optStr(r.proposal_ref),
+    updatedAt: str(r.updated_at)
+  }
+}

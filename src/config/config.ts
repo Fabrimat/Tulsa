@@ -1,0 +1,78 @@
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { z } from 'zod'
+import { Secret } from '../util/secret.ts'
+
+/**
+ * Configuration comes only from the environment (for example a systemd
+ * EnvironmentFile or `node --env-file ~/.config/tulsa/env`). Nothing secret is
+ * ever read from the repository.
+ */
+const EnvSchema = z.object({
+  TULSA_DATA_DIR: z.string().optional(),
+  TULSA_MEMORY_ROOT: z.string().optional(),
+  TULSA_BIND: z.string().default('127.0.0.1:8787'),
+  TULSA_API_TOKEN: z.string().min(16).optional(),
+  TULSA_TEMPLATE_KEY: z.string().optional(),
+  TULSA_STT_PROVIDER: z.enum(['deepgram', 'fake']).default('deepgram'),
+  TULSA_LLM_PROVIDER: z.enum(['anthropic', 'fake']).default('anthropic'),
+  TULSA_ANTHROPIC_MODEL: z.string().optional(),
+  TULSA_ORCA_BOT: z.string().optional(),
+  DEEPGRAM_API_KEY: z.string().optional(),
+  DEEPGRAM_BASE_URL: z.string().url().default('https://api.deepgram.com'),
+  ANTHROPIC_API_KEY: z.string().optional()
+})
+
+export interface TulsaConfig {
+  dataDir: string
+  /** Root of the local memory folder (default ~/memory). */
+  memoryRoot: string
+  bind: { host: string; port: number }
+  apiToken?: Secret
+  templateKey?: Secret
+  stt: { provider: 'deepgram' | 'fake'; deepgramKey?: Secret; deepgramBaseUrl: string }
+  llm: { provider: 'anthropic' | 'fake'; anthropicKey?: Secret; model?: string }
+  /** Orca bot that receives proposed action items as bot items. */
+  orcaBot?: string
+}
+
+function expandHome(p: string): string {
+  return p.startsWith('~') ? join(homedir(), p.slice(1)) : p
+}
+
+export function parseBind(bind: string): { host: string; port: number } {
+  const i = bind.lastIndexOf(':')
+  if (i <= 0) throw new Error(`TULSA_BIND must be host:port, got "${bind}"`)
+  const port = Number(bind.slice(i + 1))
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('TULSA_BIND port is invalid')
+  return { host: bind.slice(0, i), port }
+}
+
+const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost'])
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): TulsaConfig {
+  const e = EnvSchema.parse(env)
+  const bind = parseBind(e.TULSA_BIND)
+  if (!LOOPBACK.has(bind.host) && !e.TULSA_API_TOKEN) {
+    throw new Error('TULSA_API_TOKEN is required when TULSA_BIND is not loopback')
+  }
+  const secret = (v: string | undefined) => (v ? new Secret(v) : undefined)
+  return {
+    dataDir: resolve(expandHome(e.TULSA_DATA_DIR ?? '~/.local/share/tulsa')),
+    memoryRoot: resolve(expandHome(e.TULSA_MEMORY_ROOT ?? '~/memory')),
+    bind,
+    apiToken: secret(e.TULSA_API_TOKEN),
+    templateKey: secret(e.TULSA_TEMPLATE_KEY),
+    stt: {
+      provider: e.TULSA_STT_PROVIDER,
+      deepgramKey: secret(e.DEEPGRAM_API_KEY),
+      deepgramBaseUrl: e.DEEPGRAM_BASE_URL
+    },
+    llm: {
+      provider: e.TULSA_LLM_PROVIDER,
+      anthropicKey: secret(e.ANTHROPIC_API_KEY),
+      model: e.TULSA_ANTHROPIC_MODEL
+    },
+    orcaBot: e.TULSA_ORCA_BOT
+  }
+}
