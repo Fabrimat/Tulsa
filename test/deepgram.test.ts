@@ -78,3 +78,36 @@ describe('DeepgramProvider', () => {
     await expect(p.transcribe(wrong, { path: audio, mimeType: 'audio/wav' })).rejects.toThrow(/Authorization is for/)
   })
 })
+
+describe('DeepgramProvider upload over real HTTP', () => {
+  it('streams the file bytes with the declared length', async () => {
+    const { createServer } = await import('node:http')
+    const { randomBytes } = await import('node:crypto')
+    const bytes = randomBytes(256 * 1024)
+    const file = join(dir, 'big.wav')
+    writeFileSync(file, bytes)
+    let received = Buffer.alloc(0)
+    let headers: Record<string, string | string[] | undefined> = {}
+    const server = createServer(async (req, res) => {
+      headers = req.headers
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      received = Buffer.concat(chunks)
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(SAMPLE))
+    })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    const port = (server.address() as import('node:net').AddressInfo).port
+    try {
+      const p = new DeepgramProvider({ apiKey: new Secret('dg-local'), baseUrl: `http://127.0.0.1:${port}` })
+      const r = await p.transcribe(cloudAuth(), { path: file, mimeType: 'audio/wav' })
+      expect(r.segments).toHaveLength(2)
+      expect(received.equals(bytes)).toBe(true)
+      expect(headers['content-length']).toBe(String(bytes.length))
+      expect(headers['content-type']).toBe('audio/wav')
+      expect(headers.authorization).toBe('Token dg-local')
+    } finally {
+      await new Promise((r) => server.close(r))
+    }
+  })
+})
