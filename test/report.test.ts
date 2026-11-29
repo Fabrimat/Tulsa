@@ -149,7 +149,7 @@ describe('OrcaBotItemSink', () => {
     const auth = authorize({ meeting: m, step: 'action-proposal', location: 'local' })
     expect(await sink.propose(auth, m, item)).toBe('orca-bot-item:42')
     expect(calls[0]?.slice(0, 6)).toEqual(['orca', 'bot', 'item', 'add', '--for', 'bot:meetings'])
-    expect(calls[0]).toContain('Send the "deck"; rm -rf /')
+    expect(calls[0]).toContain('Action: Send the "deck"; rm -rf /')
     expect(calls[1]?.slice(0, 7)).toEqual(['orca', 'bot', 'item', 'set', '42', '--status', 'needs-you'])
     expect(calls[1]).toContain('Approve this action item?')
   })
