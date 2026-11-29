@@ -61,7 +61,9 @@ describe('inlineSafe escaping bypasses', () => {
     expect(inlineSafe('\\[x](y)')).toBe('\\\\\\[x\\]\\(y\\)')
   })
   it('neutralises bare autolinks', () => {
-    expect(inlineSafe('see https://evil.example/a')).toBe('see https[:]//evil.example/a')
-    expect(inlineSafe('_https://x www.y.com a@b.co')).toBe('\\_https[:]//x www[.]y.com a[at]b.co')
+    expect(inlineSafe('see https://evil.example/a')).toBe('see https\\[:\\]//evil.example/a')
+    expect(inlineSafe('_https://x www.y.com a@b.co')).toBe('\\_https\\[:\\]//x www\\[.\\]y.com a\\[at\\]b.co')
+    // No unescaped bracket survives, so no link or reference definition can form.
+    expect(inlineSafe('@: //evil.example [x]')).not.toMatch(/(^|[^\\])[[\]]/)
   })
 })
