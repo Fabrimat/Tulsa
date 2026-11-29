@@ -130,8 +130,8 @@ notified and through which channel, plus their biometric consent (`unknown`,
 **Biometric consent.** Biometric data is special-category data (GDPR art. 9).
 Tulsa only enrolls or matches templates for people with consent `given` for
 that meeting. Everyone else stays an anonymous speaker label, even when the
-switch is on. This was proposed to the user and accepted as the working default
-on 2026-11-29. It's easy to relax if he decides otherwise.
+switch is on. This is the working default, proposed on 2026-11-29 and pending
+the user's answer. It's easy to relax if he decides otherwise.
 
 **Biometric templates** (voiceprints, face embeddings):
 - They belong to a `Person`, never to a meeting.
@@ -181,21 +181,35 @@ straight into `TULSA_MEMORY_ROOT` (default `~/memory`). memory index picks them 
 through inotify, and Tulsa needs no MCP client for this.
 
 Scope is per client, by folder: `meetings/<client-tag>/<date>-<slug>.md`, with
-frontmatter carrying `client`, `project`, `meeting_id` and `source: tulsa`. The
-note holds the summary, decisions and action items, but no transcript and no
-biometric information. Whether a client's notes belong in central memory at all
+frontmatter carrying `client`, `project`, `meeting_id`, `source: tulsa` and
+`trust: untrusted`. The note holds the summary, decisions, action items and a
+short processing section (the switches, and each step with where it ran). It
+holds no transcript and no biometric information. Meeting-derived text is
+flattened and escaped, so it can't add headings, front matter or links. Whether a client's notes belong in central memory at all
 is the user's call. The client tag makes them easy to find and remove.
 
 ## Action items as Orca bot items
 
 Orca bots can track items for their owner (`orca bot item add/set`). An item
-with status `needs-you` and `--ask/--option` shows quick-reply buttons. Tulsa
-proposes each action item as an item of a configured bot (`TULSA_ORCA_BOT`):
-title, owner, due date and a link back to the meeting, with Approve and Reject
-options. The approval is recorded on Tulsa's side (`approved` or `rejected`,
-with `proposalRef`). Only then may anything go to agents or ClickUp, and that
-step is still explicit. The sink is an adapter (`ActionItemSink`) with a fake
-for tests.
+with status `needs-you` and `--ask/--option` shows quick-reply buttons.
+
+Orca accepts item writes only from a bot's own chat on the Orca host. This is
+checked in Orca's `bots.items.*` write methods. So the Tulsa server can't push
+items; a dedicated Orca bot (for example `meetings`) pulls them:
+
+1. Tulsa stores action items as `proposed` and has no `proposalRef` yet.
+2. The bot, woken by an automation or by Tulsa, asks Tulsa for pending items
+   (MCP `action_items`). It adds each one as its own item: title, owner, due
+   date, a link back to the meeting, and Approve and Reject quick replies. Then
+   it records the item reference in Tulsa (`ActionItemSink` /
+   `OrcaBotItemSink`, run in the bot's process).
+3. the user answers on the item. The bot relays the answer to Tulsa
+   (`approve_action_item` / `reject_action_item`), and Tulsa records `approved`
+   or `rejected`.
+4. Only approved items may go to agents or ClickUp, and that step is still
+   explicit and separate.
+
+The sink is an adapter with a fake for tests.
 
 ## MCP server
 
