@@ -107,3 +107,19 @@ describe('HTTP API', () => {
     expect(cloud.calls).toHaveLength(0)
   })
 })
+
+describe('HTTP hardening', () => {
+  it('refuses to start without a token', () => {
+    const ingest = new IngestService({ store, stt: new FakeSttProvider() })
+    expect(() => createHttpServer({ store, ingest, token: undefined as unknown as Secret })).toThrow(/TULSA_API_TOKEN/)
+  })
+
+  it('requires a JSON content type on JSON endpoints', async () => {
+    const res = await fetch(`${base}/meetings`, {
+      method: 'POST',
+      headers: { ...auth, 'content-type': 'text/plain' },
+      body: JSON.stringify({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false } })
+    })
+    expect(res.status).toBe(415)
+  })
+})

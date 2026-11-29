@@ -73,3 +73,16 @@ describe('helpers', () => {
     expect(detectFormat('a.txt', 'x')).toBe('txt')
   })
 })
+
+describe('robustness', () => {
+  it('handles a pathological voice tag quickly', () => {
+    const evil = 'WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n<v' + '.a'.repeat(50_000) + ' x'
+    const started = Date.now()
+    try {
+      importTranscript('evil.vtt', evil)
+    } catch {
+      // either result is fine; it must just be fast
+    }
+    expect(Date.now() - started).toBeLessThan(1000)
+  })
+})

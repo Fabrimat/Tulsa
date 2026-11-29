@@ -46,10 +46,11 @@ async function main(argv: string[]): Promise<number> {
   try {
     switch (command) {
       case 'serve': {
+        if (!app.config.apiToken) throw new Error('serve needs TULSA_API_TOKEN (e.g. openssl rand -hex 32)')
         const server = createHttpServer({ store: app.store, ingest: app.ingest, token: app.config.apiToken })
         const { host, port } = app.config.bind
         await new Promise<void>((resolve) => server.listen(port, host, resolve))
-        log('info', 'http.listening', { host, port, auth: Boolean(app.config.apiToken) })
+        log('info', 'http.listening', { host, port })
         await new Promise<void>((resolve) => {
           process.once('SIGINT', resolve)
           process.once('SIGTERM', resolve)

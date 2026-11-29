@@ -52,6 +52,8 @@ interface RawLine {
   text: string
 }
 
+const MAX_CUE_CHARS = 10_000
+
 const TIME_RANGE = /^((?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3})\s*-->\s*((?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3})/
 
 export function parseTimestamp(ts: string): number {
@@ -85,8 +87,9 @@ function parseCues(text: string, isVtt: boolean): RawLine[] {
     const body = lines.slice(idx + 1)
     if (body.length === 0) continue
     let speaker: string | undefined
-    const joined = body.join(' ')
-    const voice = isVtt ? /<v(?:\.[^\s>]+)*\s+([^>]+)>/.exec(joined) : null
+    // Cap cue length so no regex below sees unbounded input.
+    const joined = body.join(' ').slice(0, MAX_CUE_CHARS)
+    const voice = isVtt ? /<v[^\s>]*\s([^>]+)>/.exec(joined) : null
     let content: string
     if (voice?.[1]) {
       speaker = voice[1].trim()
@@ -114,7 +117,7 @@ export function parseTxt(text: string): RawLine[] {
   const out: RawLine[] = []
   let lastStart = 0
   for (const rawLine of text.split('\n')) {
-    let line = rawLine.trim()
+    let line = rawLine.trim().slice(0, MAX_CUE_CHARS)
     if (!line) continue
     let start = lastStart
     const t = TXT_TIME.exec(line)

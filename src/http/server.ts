@@ -12,8 +12,11 @@ import { log } from '../util/log.ts'
 export interface HttpDeps {
   store: Store
   ingest: IngestService
-  /** Required unless bound to loopback (enforced by config). */
-  token?: Secret
+  /**
+   * Always required, even on loopback: a bearer token is what stops DNS
+   * rebinding and cross-site requests from a browser on the same host.
+   */
+  token: Secret
 }
 
 const SettingsSchema = z.object({
@@ -45,14 +48,16 @@ function digest(s: string): Buffer {
   return createHash('sha256').update(s).digest()
 }
 
-function checkAuth(req: IncomingMessage, token: Secret | undefined): void {
-  if (!token) return
+function checkAuth(req: IncomingMessage, token: Secret): void {
   const header = req.headers.authorization ?? ''
   const given = header.startsWith('Bearer ') ? header.slice(7) : ''
   if (!timingSafeEqual(digest(given), digest(token.reveal()))) throw new HttpError(401, 'Unauthorized')
 }
 
 async function readJson(req: IncomingMessage, limit = 1024 * 1024): Promise<unknown> {
+  if (!(req.headers['content-type'] ?? '').startsWith('application/json')) {
+    throw new HttpError(415, 'Content-Type must be application/json')
+  }
   const chunks: Buffer[] = []
   let size = 0
   for await (const chunk of req) {
@@ -79,6 +84,7 @@ function send(res: ServerResponse, status: number, body: unknown): void {
  */
 export function createHttpServer(deps: HttpDeps): Server {
   const { store, ingest } = deps
+  if (!deps.token || deps.token.reveal().length < 16) throw new Error('The HTTP API needs TULSA_API_TOKEN (16+ chars)')
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost')
