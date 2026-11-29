@@ -1,0 +1,4 @@
+[00:00:01] Alex Sample: Kickoff for the synthetic project.
+[00:00:06] Erin Madeup: I'll draft the plan.
+It should be ready next week.
+[00:00:15] Alex Sample: Agreed.

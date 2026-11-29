@@ -1,0 +1,109 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import type { AddressInfo } from 'node:net'
+import type { Server } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createHttpServer } from '../src/http/server.ts'
+import { IngestService } from '../src/ingest/service.ts'
+import { Store } from '../src/store/store.ts'
+import { FakeSttProvider } from '../src/stt/fake.ts'
+import { Secret } from '../src/util/secret.ts'
+
+const TOKEN = 't'.repeat(32)
+let dir: string
+let store: Store
+let server: Server
+let base: string
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'tulsa-http-'))
+  store = new Store({ dataDir: dir })
+  const ingest = new IngestService({ store, stt: new FakeSttProvider() })
+  server = createHttpServer({ store, ingest, token: new Secret(TOKEN) })
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+})
+afterEach(async () => {
+  await new Promise((r) => server.close(r))
+  store.close()
+  rmSync(dir, { recursive: true, force: true })
+})
+
+const auth = { authorization: `Bearer ${TOKEN}` }
+const json = { ...auth, 'content-type': 'application/json' }
+
+describe('HTTP API', () => {
+  it('serves health without auth and rejects other calls without the token', async () => {
+    expect((await fetch(`${base}/health`)).status).toBe(200)
+    expect((await fetch(`${base}/meetings`)).status).toBe(401)
+    expect((await fetch(`${base}/meetings`, { headers: { authorization: 'Bearer wrong' } })).status).toBe(401)
+  })
+
+  it('creates a meeting, uploads a transcript and reads it back', async () => {
+    const created = await fetch(`${base}/meetings`, {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify({ title: 'Synthetic sync', clientTag: 'internal', settings: { cloudProcessing: false } })
+    })
+    expect(created.status).toBe(201)
+    const { meeting } = (await created.json()) as { meeting: { id: string } }
+
+    const up = await fetch(`${base}/meetings/${meeting.id}/upload?filename=teams.vtt`, {
+      method: 'POST',
+      headers: auth,
+      body: readFileSync(join(import.meta.dirname, 'fixtures', 'teams.vtt'))
+    })
+    expect(up.status).toBe(201)
+    expect(await up.json()).toMatchObject({ producedBy: 'import:vtt', segments: 3, speakers: 2 })
+
+    const got = (await (await fetch(`${base}/meetings/${meeting.id}`, { headers: auth })).json()) as {
+      transcript: { segments: unknown[] }
+      processing: { step: string; location: string }[]
+    }
+    expect(got.transcript.segments).toHaveLength(3)
+    expect(got.processing).toMatchObject([{ step: 'import', location: 'local' }])
+
+    const list = (await (await fetch(`${base}/meetings?client=internal`, { headers: auth })).json()) as { meetings: unknown[] }
+    expect(list.meetings).toHaveLength(1)
+  })
+
+  it('requires an explicit cloud choice', async () => {
+    const res = await fetch(`${base}/meetings`, {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify({ title: 'x', clientTag: 'internal', settings: {} })
+    })
+    expect(res.status).toBe(400)
+    expect(((await res.json()) as { error: string }).error).toContain('settings.cloudProcessing')
+  })
+
+  it('updates settings and deletes meetings', async () => {
+    const m = store.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const patched = await fetch(`${base}/meetings/${m.id}/settings`, {
+      method: 'PATCH',
+      headers: json,
+      body: JSON.stringify({ faceTracking: true })
+    })
+    expect(((await patched.json()) as { meeting: { settings: { faceTracking: boolean } } }).meeting.settings.faceTracking).toBe(true)
+    expect((await fetch(`${base}/meetings/${m.id}`, { method: 'DELETE', headers: auth })).status).toBe(200)
+    expect((await fetch(`${base}/meetings/${m.id}`, { headers: auth })).status).toBe(404)
+  })
+
+  it('returns 409 when a cloud provider is refused by the meeting switch', async () => {
+    // FakeSttProvider is local, so swap in a cloud-located one.
+    await new Promise((r) => server.close(r))
+    const cloud = new FakeSttProvider()
+    const ingest = new IngestService({
+      store,
+      stt: { name: 'c', location: 'cloud:x', transcribe: (a, i) => cloud.transcribe(a, i) }
+    })
+    server = createHttpServer({ store, ingest, token: new Secret(TOKEN) })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const m = store.createMeeting({ title: 'x', clientTag: 'acme', settings: { cloudProcessing: false } })
+    const res = await fetch(`${base}/meetings/${m.id}/upload?filename=a.wav`, { method: 'POST', headers: auth, body: Buffer.alloc(16) })
+    expect(res.status).toBe(409)
+    expect(cloud.calls).toHaveLength(0)
+  })
+})

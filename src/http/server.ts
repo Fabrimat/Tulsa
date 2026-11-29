@@ -1,0 +1,174 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { timingSafeEqual, createHash } from 'node:crypto'
+import { z } from 'zod'
+import { ProcessingNotAllowedError } from '../privacy/policy.ts'
+import type { Store } from '../store/store.ts'
+import type { IngestService } from '../ingest/service.ts'
+import { UploadError } from '../ingest/service.ts'
+import { ImportError } from '../ingest/importers.ts'
+import type { Secret } from '../util/secret.ts'
+import { log } from '../util/log.ts'
+
+export interface HttpDeps {
+  store: Store
+  ingest: IngestService
+  /** Required unless bound to loopback (enforced by config). */
+  token?: Secret
+}
+
+const SettingsSchema = z.object({
+  cloudProcessing: z.boolean(),
+  voiceprints: z.boolean().optional(),
+  faceTracking: z.boolean().optional()
+})
+
+const CreateMeetingSchema = z.object({
+  title: z.string().min(1).max(200),
+  clientTag: z.string().min(1).max(64),
+  projectTag: z.string().max(64).optional(),
+  occurredAt: z.iso.datetime({ offset: true }).optional(),
+  settings: SettingsSchema
+})
+
+const UpdateSettingsSchema = SettingsSchema.partial()
+const SpeakerNamesSchema = z.record(z.string().max(16), z.string().min(1).max(120))
+
+class HttpError extends Error {
+  readonly status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+function digest(s: string): Buffer {
+  return createHash('sha256').update(s).digest()
+}
+
+function checkAuth(req: IncomingMessage, token: Secret | undefined): void {
+  if (!token) return
+  const header = req.headers.authorization ?? ''
+  const given = header.startsWith('Bearer ') ? header.slice(7) : ''
+  if (!timingSafeEqual(digest(given), digest(token.reveal()))) throw new HttpError(401, 'Unauthorized')
+}
+
+async function readJson(req: IncomingMessage, limit = 1024 * 1024): Promise<unknown> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length
+    if (size > limit) throw new HttpError(413, 'Body too large')
+    chunks.push(chunk as Buffer)
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
+  } catch {
+    throw new HttpError(400, 'Invalid JSON')
+  }
+}
+
+function send(res: ServerResponse, status: number, body: unknown): void {
+  const json = JSON.stringify(body)
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+  res.end(json)
+}
+
+/**
+ * Small JSON API used by the Orca plugin (and curl). Uploads are raw bodies with
+ * the file name in `?filename=`, streamed to disk.
+ */
+export function createHttpServer(deps: HttpDeps): Server {
+  const { store, ingest } = deps
+
+  async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/', 'http://localhost')
+    const parts = url.pathname.split('/').filter(Boolean)
+    const method = req.method ?? 'GET'
+
+    if (method === 'GET' && url.pathname === '/health') return send(res, 200, { ok: true })
+    checkAuth(req, deps.token)
+
+    if (parts[0] !== 'meetings') throw new HttpError(404, 'Not found')
+
+    if (parts.length === 1) {
+      if (method === 'GET') {
+        const client = url.searchParams.get('client') ?? undefined
+        const limit = Number(url.searchParams.get('limit') ?? 50)
+        return send(res, 200, { meetings: store.listMeetings({ clientTag: client, limit }) })
+      }
+      if (method === 'POST') {
+        const input = CreateMeetingSchema.parse(await readJson(req))
+        return send(res, 201, { meeting: store.createMeeting(input) })
+      }
+    }
+
+    const id = parts[1] ?? ''
+    const meeting = store.getMeeting(id)
+    if (!meeting) throw new HttpError(404, 'Meeting not found')
+
+    if (parts.length === 2) {
+      if (method === 'GET') {
+        return send(res, 200, {
+          meeting,
+          participants: store.listParticipants(id),
+          transcript: store.getTranscript(id) ?? null,
+          report: store.getReport(id) ?? null,
+          actionItems: store.listActionItems({ meetingId: id }),
+          processing: store.listProcessing(id),
+          notices: store.listNotices(id)
+        })
+      }
+      if (method === 'DELETE') {
+        await ingest.deleteMeeting(id)
+        return send(res, 200, { deleted: id })
+      }
+    }
+
+    const sub = parts.slice(2).join('/')
+    if (sub === 'settings' && method === 'PATCH') {
+      const patch = UpdateSettingsSchema.parse(await readJson(req))
+      return send(res, 200, { meeting: store.updateSettings(id, patch) })
+    }
+    if (sub === 'upload' && method === 'POST') {
+      const fileName = url.searchParams.get('filename')
+      if (!fileName) throw new HttpError(400, 'filename query parameter is required')
+      const transcript = await ingest.ingestUpload(id, fileName, req)
+      return send(res, 201, {
+        meetingId: id,
+        producedBy: transcript.producedBy,
+        segments: transcript.segments.length,
+        speakers: Object.keys(transcript.speakerNames).length
+      })
+    }
+    if (sub === 'speakers' && method === 'PUT') {
+      const names = SpeakerNamesSchema.parse(await readJson(req))
+      return send(res, 200, { transcript: ingest.nameSpeakers(id, names) })
+    }
+    throw new HttpError(404, 'Not found')
+  }
+
+  return createServer((req, res) => {
+    const started = Date.now()
+    route(req, res)
+      .catch((err: unknown) => {
+        const status = errorStatus(err)
+        // Messages here never contain content: ids, step names and validation paths only.
+        const message =
+          err instanceof z.ZodError ? 'Invalid request: ' + err.issues.map((i) => i.path.join('.')).join(', ') : (err as Error).message
+        if (status >= 500) log('error', 'http.error', { method: req.method, error: (err as Error).name })
+        if (!res.headersSent) send(res, status, { error: status >= 500 ? 'Internal error' : message })
+        else res.destroy()
+      })
+      .finally(() => {
+        log('debug', 'http.request', { method: req.method, status: res.statusCode, ms: Date.now() - started })
+      })
+  })
+}
+
+function errorStatus(err: unknown): number {
+  if (err instanceof HttpError) return err.status
+  if (err instanceof UploadError) return err.status
+  if (err instanceof z.ZodError || err instanceof ImportError) return 400
+  if (err instanceof ProcessingNotAllowedError) return 409
+  return 500
+}

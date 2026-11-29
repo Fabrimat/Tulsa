@@ -17,6 +17,6 @@ export function setLogLevel(level: LogLevel): void {
 export function log(level: LogLevel, event: string, fields: Record<string, LogValue> = {}): void {
   if (ORDER[level] < ORDER[minLevel]) return
   const line = JSON.stringify({ t: new Date().toISOString(), level, event, ...fields })
-  if (level === 'error' || level === 'warn') console.error(line)
-  else console.log(line)
+  // Always stderr: stdout belongs to CLI output and the MCP stdio transport.
+  console.error(line)
 }

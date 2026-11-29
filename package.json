@@ -14,7 +14,8 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "pnpm typecheck && pnpm lint && pnpm test"
+    "check": "pnpm typecheck && pnpm lint && pnpm test",
+    "tulsa": "node src/cli/main.ts"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",
@@ -26,5 +27,8 @@
   },
   "dependencies": {
     "zod": "^4.1.0"
+  },
+  "bin": {
+    "tulsa": "dist/cli/main.js"
   }
 }
