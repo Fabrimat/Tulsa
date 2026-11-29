@@ -51,7 +51,7 @@ describe('meeting-derived text in outputs', () => {
       [evil]
     )
     expect(note.match(/^---$/gm)).toHaveLength(2) // only the real front matter
-    expect(note.match(/^#/gm)).toEqual(['#', '#', '#', '#']) // title + Summary + Decisions + Action items
+    expect(note.match(/^#/gm)).toHaveLength(5) // title + Summary + Decisions + Action items + Processing
     expect(note).toContain('trust: untrusted')
   })
 })
@@ -62,5 +62,6 @@ describe('inlineSafe escaping bypasses', () => {
   })
   it('neutralises bare autolinks', () => {
     expect(inlineSafe('see https://evil.example/a')).toBe('see https[:]//evil.example/a')
+    expect(inlineSafe('_https://x www.y.com a@b.co')).toBe('\\_https[:]//x www[.]y.com a[at]b.co')
   })
 })

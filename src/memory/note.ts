@@ -1,6 +1,6 @@
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
-import type { ActionItem, Meeting, Report } from '../domain/types.ts'
+import type { ActionItem, Meeting, ProcessingEvent, Report } from '../domain/types.ts'
 import { requireStep, type Authorization } from '../privacy/policy.ts'
 import { slugify } from '../util/ids.ts'
 import { inlineSafe } from '../util/text.ts'
@@ -20,7 +20,12 @@ function yamlString(s: string): string {
   return JSON.stringify(s)
 }
 
-export function renderNote(meeting: Meeting, report: Report, items: ActionItem[]): string {
+export function renderNote(
+  meeting: Meeting,
+  report: Report,
+  items: ActionItem[],
+  processing: ProcessingEvent[] = []
+): string {
   const fm = [
     '---',
     `title: ${yamlString(meeting.title)}`,
@@ -61,6 +66,19 @@ export function renderNote(meeting: Meeting, report: Report, items: ActionItem[]
       .join(', ')
     body.push(`- [${i.status === 'delivered' ? 'x' : ' '}] ${inlineSafe(i.text)} (${meta})`)
   }
+  // What was processed and where, so the reader sees what left the host.
+  body.push('', '## Processing', '')
+  const s = meeting.settings
+  body.push(
+    `Switches: cloud processing ${s.cloudProcessing ? 'on' : 'off'}, voiceprints ${s.voiceprints ? 'on' : 'off'}, face tracking ${s.faceTracking ? 'on' : 'off'}.`,
+    ''
+  )
+  const seen = new Set<string>()
+  for (const e of processing) {
+    const line = `- ${e.step}: ${e.location}`
+    if (!seen.has(line)) body.push(line)
+    seen.add(line)
+  }
   return [...fm, '', ...body, ''].join('\n')
 }
 
@@ -70,7 +88,8 @@ export async function writeNote(
   memoryRoot: string,
   meeting: Meeting,
   report: Report,
-  items: ActionItem[]
+  items: ActionItem[],
+  processing: ProcessingEvent[] = []
 ): Promise<string> {
   requireStep(auth, 'memory-note')
   const rel = notePath(meeting)
@@ -79,7 +98,7 @@ export async function writeNote(
   if (relative(root, abs).startsWith('..')) throw new Error('Note path escapes the memory root')
   await mkdir(dirname(abs), { recursive: true })
   const tmp = `${abs}.tmp-${process.pid}`
-  await writeFile(tmp, renderNote(meeting, report, items), { mode: 0o600 })
+  await writeFile(tmp, renderNote(meeting, report, items, processing), { mode: 0o600 })
   await rename(tmp, abs)
   return rel
 }

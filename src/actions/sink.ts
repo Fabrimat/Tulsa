@@ -79,10 +79,17 @@ export function parseItemId(stdout: string): string {
 }
 
 /**
- * Proposes each action item as an Orca bot item of `bot`, marked "needs you"
- * with Approve / Reject quick replies. Uses the `orca` CLI with an argument
- * array (no shell). The bot relays the answer back to Tulsa (MCP tool
- * `approve_action_item` / `reject_action_item`).
+ * Proposes each action item as an Orca bot item, marked "needs you" with
+ * Approve / Reject quick replies. Uses the `orca` CLI with an argument array
+ * (no shell).
+ *
+ * Constraint (checked in Orca's source, `bots.items.*` write methods): item
+ * writes are accepted only from a bot's own chat on the Orca host. So this sink
+ * only works in a process started by the bot (e.g. a `tulsa propose` command
+ * the bot runs); the Tulsa server itself cannot push items. The bot pulls
+ * pending items from Tulsa and relays the user's answer back
+ * (`ReportService.decide`, exposed over MCP in a later slice). `--for bot:<name>`
+ * from one bot to another is sent as a request that the target bot may refuse.
  */
 export class OrcaBotItemSink implements ActionItemSink {
   readonly name = 'orca-bot-item'

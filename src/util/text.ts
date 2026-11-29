@@ -13,8 +13,8 @@ export function inlineSafe(input: string | undefined, max = 500): string {
     .trim()
   // Backslash first, so input like "\\[" cannot cancel our escape.
   s = s.replace(/[\\<>[\]()`|*_~]/g, (c) => `\\${c}`)
-  // Neutralise bare autolinks: "https://x" -> "https[:]//x".
-  s = s.replace(/\b([a-z][a-z0-9+.-]{1,15}):\/\//gi, '$1[:]//')
+  // Defang anything a renderer could autolink: every "://", "www." and "@".
+  s = s.replace(/:\/\//g, '[:]//').replace(/www\./gi, (m) => m.slice(0, 3) + '[.]').replace(/@/g, '[at]')
   s = s.replace(/^[#>\-+=\s]+/, '')
   s = s.replace(/-{3,}/g, '--')
   return s.length > max ? s.slice(0, max - 3) + '...' : s

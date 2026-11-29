@@ -110,7 +110,10 @@ export class ReportService {
     const report = store.getReport(meetingId)
     if (!report) return undefined
     const auth = authorize({ meeting, step: 'memory-note', location: 'local' })
-    const path = await writeNote(auth, memoryRoot, meeting, report, store.listActionItems({ meetingId }))
+    const path = await writeNote(auth, memoryRoot, meeting, report, store.listActionItems({ meetingId }), [
+      ...store.listProcessing(meetingId),
+      { meetingId, step: 'memory-note', location: 'local', at: nowIso() }
+    ])
     store.recordProcessing({ meetingId, step: 'memory-note', location: 'local', detail: path })
     return path
   }

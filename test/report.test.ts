@@ -66,6 +66,9 @@ describe('ReportService', () => {
     expect(note).toContain('client: internal')
     expect(note).toContain('## Decisions')
     expect(note).not.toContain('Good morning') // no transcript in memory
+    expect(note).toContain('## Processing')
+    expect(note).toContain('- llm-report: local')
+    expect(note).toContain('cloud processing off')
 
     expect(store.listProcessing(m.id).map((e) => e.step)).toEqual(['llm-report', 'memory-note', 'action-proposal'])
   })
