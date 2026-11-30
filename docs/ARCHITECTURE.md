@@ -259,7 +259,7 @@ and a palette command:
 Panels have no network access, so the plugin's worker, running on the laptop,
 calls Tulsa's HTTP API. The URL is a plugin setting, and the token is an
 encrypted plugin secret. Approvals happen on the Orca bot items, not in the
-panel. Laptop-side recording is a follow-up.
+panel. The plugin also records on the laptop: mic and system audio go on two channels of one WAV file, uploaded with `layout=mic-system`.
 
 ## Configuration
 

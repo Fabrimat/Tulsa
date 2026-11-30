@@ -1,6 +1,12 @@
 // The panel <-> worker contract, declared once: src/panel.tsx and src/worker.ts both read it.
 import type { MeetingDetail, MeetingRow, MeetingSettings } from './client'
 
+export interface RecordingStatus {
+  recording: boolean
+  meetingId?: string
+  startedAt?: number
+}
+
 export interface TulsaStatus {
   url: string
   hasToken: boolean
@@ -23,6 +29,11 @@ declare module 'orca' {
     /** `path` is a file on this computer; the worker streams it to Tulsa. */
     'meeting.upload': { input: { id: string; path: string }; output: { producedBy: string; segments: number } }
     'meeting.report': { input: { id: string }; output: { notePath: string | null; actionItems: number } }
+    /** Laptop recording: mic and system audio as two channels. */
+    'recording.status': { output: RecordingStatus }
+    'recording.start': { input: { meetingId: string }; output: RecordingStatus }
+    /** Stops, uploads to the meeting, and deletes the local file once Tulsa has it. */
+    'recording.stop': { output: { producedBy: string; segments: number; bytes: number } }
   }
   interface PluginPanelEvents {
     /** Something changed in Tulsa through this plugin: panels reload their list. */

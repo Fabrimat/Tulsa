@@ -10,6 +10,7 @@ import {
   Heading,
   Input,
   KeyValue,
+  RelativeTime,
   List,
   ListItem,
   plugin,
@@ -24,7 +25,7 @@ import {
   type PanelContext
 } from 'orca'
 import { leftHost, ledgerLines, type MeetingDetail, type MeetingRow } from './client'
-import type { TulsaStatus } from './protocol'
+import type { RecordingStatus, TulsaStatus } from './protocol'
 
 type View = 'list' | 'detail' | 'new' | 'setup'
 
@@ -35,6 +36,7 @@ const view = atom<View>('list')
 const busy = atom<string | null>(null)
 const error = atom<string | null>(null)
 const notice = atom<string | null>(null)
+const recording = atom<RecordingStatus>({ recording: false })
 
 // Form state (keyed so a hot reload keeps a half-filled form).
 const urlDraft = atom('urlDraft', '')
@@ -95,6 +97,7 @@ export function setup(ctx: PanelContext): void {
     })
   )
   void run('Connecting', async () => {
+    set(recording, await plugin.request('recording.status'))
     await refreshStatus()
     await refreshList()
   })
@@ -263,6 +266,8 @@ function Detail() {
         )}
       </Card>
 
+      {d.transcript ? null : <RecordCard detail={d} />}
+
       {d.transcript ? null : (
         <Card title="Add the recording or transcript" description="A file on this computer: .vtt, .srt, .txt, or audio/video (audio needs cloud processing).">
           <Stack gap="sm">
@@ -336,6 +341,66 @@ function Detail() {
         Approvals happen on the Orca bot item for each action item, not here.
       </Text>
     </Stack>
+  )
+}
+
+function RecordCard(props: { detail: MeetingDetail }) {
+  const d = props.detail
+  const r = read(recording)
+  const here = r.recording && r.meetingId === d.meeting.id
+  const elsewhere = r.recording && !here
+  const notified = (d.notices ?? []).filter((n) => n.notifiedAt).length
+  return (
+    <Card title="Record on this computer" description="Your microphone and the system audio (the other participants) as two channels. Uploaded to Tulsa when you stop.">
+      <Stack gap="sm">
+        {notified === 0 ? (
+          <Callout tone="warning" title="Nobody is recorded as notified">
+            Tell participants first: the notice text is available from Tulsa (participant_notice).
+          </Callout>
+        ) : null}
+        {here && r.startedAt ? (
+          <Row gap="xs">
+            <Badge tone="danger">Recording</Badge>
+            <Text size="sm">
+              started <RelativeTime at={r.startedAt} />
+            </Text>
+          </Row>
+        ) : null}
+        {elsewhere ? <Text muted size="sm">Another meeting is being recorded.</Text> : null}
+        {here ? (
+          <Button
+            tone="danger"
+            icon="stop"
+            onPress={() =>
+              run('Stopping and uploading', async () => {
+                const res = await plugin.request('recording.stop', undefined, { timeoutMs: 120000 })
+                set(recording, await plugin.request('recording.status'))
+                set(notice, `Recording uploaded (${Math.round(res.bytes / 1024 / 1024)} MB), ${res.segments} segments.`)
+                await reloadSelected()
+              })
+            }
+          >
+            Stop and upload
+          </Button>
+        ) : (
+          <Button
+            tone="accent"
+            icon="play"
+            disabled={elsewhere}
+            onPress={() =>
+              run('Starting the recording', async () => {
+                set(recording, await plugin.request('recording.start', { meetingId: d.meeting.id }))
+              })
+            }
+          >
+            Start recording
+          </Button>
+        )}
+        <Text muted size="xs">
+          Devices and ffmpeg are set in Settings → Plugins → Tulsa. Transcribing audio needs cloud processing on.
+        </Text>
+      </Stack>
+    </Card>
   )
 }
 

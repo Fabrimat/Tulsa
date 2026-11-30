@@ -23,6 +23,9 @@ Delivered in small PRs, at most three open at a time.
 7. **Face tracking.** Recorded video only, local ONNX models, notified people
    who did not opt out.
 8. **Laptop capture.** Recording from Orca desktop and uploading to tulsa.
+   Mic and system audio go on two channels of one WAV file (plugin, ffmpeg).
+   Tulsa transcribes each channel separately: the mic is "me", the system
+   channel is diarized.
 
 ## Mode B: live copilot (design only, no code yet)
 

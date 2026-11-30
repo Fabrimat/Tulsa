@@ -38,6 +38,7 @@ export interface ActionItemRow {
 
 export interface MeetingDetail {
   meeting: MeetingRow
+  notices?: { personId: string; notifiedAt?: string }[]
   report: { summary: string; decisions: { text: string }[] } | null
   actionItems: ActionItemRow[]
   processing: ProcessingRow[]
@@ -118,12 +119,17 @@ export class TulsaClient {
   }
 
   /** Streams a local file (on this computer) to Tulsa. */
-  async upload(id: string, path: string): Promise<{ producedBy: string; segments: number }> {
+  async upload(
+    id: string,
+    path: string,
+    opts: { layout?: 'mic-system' } = {}
+  ): Promise<{ producedBy: string; segments: number }> {
     const info = await stat(path)
     if (!info.isFile()) throw new Error('Not a file')
     if (info.size > MAX_UPLOAD_BYTES) throw new Error('File is larger than 2 GiB')
     const name = basename(path)
-    return this.#call(`/meetings/${encodeURIComponent(id)}/upload?filename=${encodeURIComponent(name)}`, {
+    const layout = opts.layout ? `&layout=${opts.layout}` : ''
+    return this.#call(`/meetings/${encodeURIComponent(id)}/upload?filename=${encodeURIComponent(name)}${layout}`, {
       method: 'POST',
       headers: { 'content-type': 'application/octet-stream', 'content-length': String(info.size) },
       body: Readable.toWeb(createReadStream(path)) as ReadableStream,

@@ -1,8 +1,23 @@
 // The plugin's worker: the only part that talks to Tulsa (panels have no network). It runs on the
 // computer with Orca's desktop app, so uploads read local files and stream them to Tulsa.
+import { mkdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { TulsaApiError, TulsaClient } from './client'
-import type { TulsaStatus } from './protocol'
+import type { RecordingStatus, TulsaStatus } from './protocol'
+import { defaultDevices, Recorder, type Platform } from './recorder'
+
+const recorder = new Recorder()
+
+function platform(): Platform {
+  return process.platform === 'darwin' || process.platform === 'win32' ? process.platform : 'linux'
+}
+
+function recordingStatus(): RecordingStatus {
+  const s = recorder.state
+  return s ? { recording: true, meetingId: s.meetingId, startedAt: s.startedAt } : { recording: false }
+}
 
 const TOKEN = 'apiToken'
 const URL_SETTING = 'url'
@@ -112,6 +127,50 @@ export default function activate(orca: OrcaWorkerApi): void {
       const r = await (await client(orca)).report(id)
       orca.panels.post('meetings.changed', { id })
       return { notePath: r.notePath, actionItems: r.actionItems.length }
+    })
+  )
+
+  orca.panels.handle('recording.status', async () => recordingStatus())
+
+  orca.panels.handle(
+    'recording.start',
+    guard(async ({ meetingId }) => {
+      // Fail before recording if Tulsa or the meeting is not there.
+      await (await client(orca)).getMeeting(meetingId)
+      const defaults = defaultDevices(platform())
+      const setting = async (key: string, fallback: string) => {
+        const v = await orca.settings.get(key)
+        return typeof v === 'string' && v.trim() ? v.trim() : fallback
+      }
+      const dir = join(tmpdir(), 'tulsa-recordings')
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      await recorder.start({
+        ffmpeg: await setting('ffmpegPath', 'ffmpeg'),
+        platform: platform(),
+        devices: { mic: await setting('micDevice', defaults.mic), system: await setting('systemDevice', defaults.system) },
+        meetingId,
+        path: join(dir, `meeting-${meetingId}-${Date.now()}.wav`)
+      })
+      orca.log(`recording started for ${meetingId}`)
+      return recordingStatus()
+    })
+  )
+
+  orca.panels.handle(
+    'recording.stop',
+    guard(async () => {
+      const done = await recorder.stop()
+      // Upload first; delete the local copy only once Tulsa has it. On failure the file stays
+      // in the temp folder and the error names it, so nothing is lost.
+      let result
+      try {
+        result = await (await client(orca)).upload(done.meetingId, done.path, { layout: 'mic-system' })
+      } catch (err) {
+        throw codeError('upload_failed', `${toPanelError(err).message}. The recording is kept at ${done.path}`)
+      }
+      await rm(done.path, { force: true })
+      orca.panels.post('meetings.changed', { id: done.meetingId })
+      return { ...result, bytes: done.bytes }
     })
   )
 

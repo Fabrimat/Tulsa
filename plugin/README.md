@@ -14,11 +14,37 @@ A thin Orca plugin on top of the Tulsa service. It gives you:
 
 Panels have no network access, so all calls to Tulsa go through the plugin's
 worker. The worker runs on the computer with Orca's desktop app (your laptop),
-reads the file you pick and streams it to Tulsa on tulsa. Recording from the
-laptop is a later slice.
+reads the file you pick (or records the meeting) and streams it to Tulsa on tulsa.
 
 Action items aren't approved here. Each one becomes an item of the Orca
 `your-bot` bot, and you answer there (see `../docs/MCP.md`).
+
+## Recording on the laptop
+
+The panel's **Record on this computer** card records a meeting with ffmpeg.
+
+It captures two sources into one 16 kHz WAV file, each on its own channel:
+- channel 0 is your **microphone**;
+- channel 1 is the **system audio**, meaning the other participants.
+
+Tulsa can then tell you apart from the others without any biometrics.
+
+**Stop and upload** finishes the file, uploads it to the meeting with
+`layout=mic-system`, and deletes the local copy once Tulsa has it. If the upload
+fails, the file stays in the temp folder and the error names its path.
+
+What you need on the laptop:
+- **ffmpeg** on the PATH, or its path in the `ffmpeg` setting.
+- **A system audio source**, set in Settings → Plugins → Tulsa:
+  - **macOS:** a loopback device such as BlackHole 2ch. Route the meeting app's
+    output through it, for example with a Multi-Output Device. Devices are
+    avfoundation names or indexes (`ffmpeg -f avfoundation -list_devices true -i ""`).
+  - **Linux:** the output monitor, from `pactl list short sources` (`*.monitor`).
+  - **Windows:** "Stereo Mix" or a virtual capture device
+    (`ffmpeg -list_devices true -f dshow -i dummy`).
+
+Send the participant notice before you record. The card warns when nobody is
+recorded as notified.
 
 ## What it asks for
 

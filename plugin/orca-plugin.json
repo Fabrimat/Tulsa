@@ -3,7 +3,7 @@
   "id": "tulsa",
   "name": "Tulsa",
   "version": "0.1.0",
-  "description": "Meetings from Tulsa in Orca: create, upload a recording or transcript, write the report, and see what was processed where.",
+  "description": "Meetings from Tulsa in Orca: record (mic and system audio), upload a recording or transcript, write the report, and see what was processed where.",
   "repository": "https://github.com/Fabrimat/Tulsa",
   "engines": {
     "orca": ">=1.4.248"
@@ -35,11 +35,37 @@
         "type": "string",
         "default": "",
         "placeholder": "http://tulsa:8787"
+      },
+      {
+        "key": "ffmpegPath",
+        "title": "ffmpeg",
+        "description": "ffmpeg executable used to record meetings on this computer.",
+        "type": "string",
+        "default": "",
+        "placeholder": "ffmpeg"
+      },
+      {
+        "key": "micDevice",
+        "title": "Microphone device",
+        "description": "macOS: avfoundation audio device name or index. Linux: PulseAudio/PipeWire source. Windows: DirectShow device name. Empty uses a platform default.",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "systemDevice",
+        "title": "System audio device",
+        "description": "What the other participants say. macOS: a loopback device such as BlackHole 2ch. Linux: the output monitor source. Windows: Stereo Mix or a virtual capture device.",
+        "type": "string",
+        "default": ""
       }
     ]
   },
   "capabilities": [
-    { "kind": "settings:own" },
-    { "kind": "secrets:own" }
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "secrets:own"
+    }
   ]
 }
