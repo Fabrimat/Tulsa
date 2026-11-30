@@ -15,6 +15,14 @@ Commands:
   ingest <meeting-id> <file>              Import a .vtt/.srt/.txt transcript or transcribe media
   show <meeting-id>                       Print a meeting as JSON
   list [--client <tag>]                   List meetings
+  report <meeting-id>                     Write report, action items and memory note
+  delete <meeting-id>                     Delete a meeting and its stored data (not its memory note)
+
+Human-only privacy actions (deliberately not available over MCP):
+  people                                  List people, opt-outs and template metadata
+  lift-opt-out <person-id>                Lift a person's biometric opt-out
+  delete-templates <person-id> [voiceprint|face]
+                                          Delete a person's biometric templates
 
 Configuration comes from the environment; see .env.example.`
 
@@ -47,7 +55,7 @@ async function main(argv: string[]): Promise<number> {
     switch (command) {
       case 'serve': {
         if (!app.config.apiToken) throw new Error('serve needs TULSA_API_TOKEN (e.g. openssl rand -hex 32)')
-        const server = createHttpServer({ store: app.store, ingest: app.ingest, token: app.config.apiToken })
+        const server = createHttpServer({ store: app.store, ingest: app.ingest, report: app.report, token: app.config.apiToken })
         const { host, port } = app.config.bind
         await new Promise<void>((resolve) => server.listen(port, host, resolve))
         log('info', 'http.listening', { host, port })
@@ -92,6 +100,50 @@ async function main(argv: string[]): Promise<number> {
       }
       case 'list': {
         console.log(JSON.stringify(app.store.listMeetings({ clientTag: values.client }), null, 2))
+        return 0
+      }
+      case 'report': {
+        const [id] = positionals
+        if (!id) throw new Error('usage: tulsa report <meeting-id>')
+        const r = await app.report.generate(id)
+        console.log(
+          JSON.stringify(
+            { summary: r.report.summary, decisions: r.report.decisions, actionItems: r.actionItems, notePath: r.notePath ?? null },
+            null,
+            2
+          )
+        )
+        return 0
+      }
+      case 'delete': {
+        const [id] = positionals
+        if (!id || !app.store.getMeeting(id)) throw new Error('meeting not found')
+        await app.ingest.deleteMeeting(id)
+        console.log(JSON.stringify({ deleted: id }))
+        return 0
+      }
+      case 'people': {
+        const optedOut = new Set(app.store.biometricOptOuts())
+        const people = app.store.listPeople().map((p) => ({
+          ...p,
+          biometricOptOut: optedOut.has(p.id),
+          templates: app.store.listTemplates(p.id)
+        }))
+        console.log(JSON.stringify(people, null, 2))
+        return 0
+      }
+      case 'lift-opt-out': {
+        const [personId] = positionals
+        if (!personId || !app.store.getPerson(personId)) throw new Error('person not found')
+        app.store.liftBiometricOptOut(personId)
+        console.log(JSON.stringify({ personId, biometricOptOut: false }))
+        return 0
+      }
+      case 'delete-templates': {
+        const [personId, kind] = positionals
+        if (!personId || !app.store.getPerson(personId)) throw new Error('person not found')
+        if (kind !== undefined && kind !== 'voiceprint' && kind !== 'face') throw new Error('kind must be voiceprint or face')
+        console.log(JSON.stringify({ deleted: app.store.deleteTemplatesOf(personId, kind) }))
         return 0
       }
       default:

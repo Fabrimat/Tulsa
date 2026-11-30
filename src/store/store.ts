@@ -271,6 +271,14 @@ export class Store {
     ).map((r) => str(r.id))
   }
 
+  /**
+   * Lifts a person's biometric opt-out. A human-only action (CLI or plugin):
+   * it is deliberately not exposed over MCP.
+   */
+  liftBiometricOptOut(personId: Id): boolean {
+    return Number(this.db.prepare('UPDATE people SET biometric_opt_out_at = NULL WHERE id = ?').run(personId).changes) > 0
+  }
+
   saveTemplate(input: {
     personId: Id
     kind: BiometricKind

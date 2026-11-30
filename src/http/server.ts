@@ -8,6 +8,7 @@ import { UploadError } from '../ingest/service.ts'
 import { ImportError } from '../ingest/importers.ts'
 import type { Secret } from '../util/secret.ts'
 import { log } from '../util/log.ts'
+import { ReportError, type ReportService } from '../report/service.ts'
 
 export interface HttpDeps {
   store: Store
@@ -17,6 +18,8 @@ export interface HttpDeps {
    * rebinding and cross-site requests from a browser on the same host.
    */
   token: Secret
+  /** Enables POST /meetings/:id/report. */
+  report?: ReportService
 }
 
 const SettingsSchema = z.object({
@@ -146,6 +149,10 @@ export function createHttpServer(deps: HttpDeps): Server {
         speakers: Object.keys(transcript.speakerNames).length
       })
     }
+    if (sub === 'report' && method === 'POST' && deps.report) {
+      const r = await deps.report.generate(id)
+      return send(res, 201, { report: r.report, actionItems: r.actionItems, notePath: r.notePath ?? null })
+    }
     if (sub === 'speakers' && method === 'PUT') {
       const names = SpeakerNamesSchema.parse(await readJson(req))
       return send(res, 200, { transcript: ingest.nameSpeakers(id, names) })
@@ -174,6 +181,7 @@ export function createHttpServer(deps: HttpDeps): Server {
 function errorStatus(err: unknown): number {
   if (err instanceof HttpError) return err.status
   if (err instanceof UploadError) return err.status
+  if (err instanceof ReportError) return err.status
   if (err instanceof z.ZodError || err instanceof ImportError) return 400
   if (err instanceof ProcessingNotAllowedError) return 409
   return 500

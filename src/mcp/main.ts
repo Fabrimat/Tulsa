@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
-import { loadConfig } from '../config/config.ts'
-import { TemplateCipher } from '../privacy/template-cipher.ts'
-import { Store } from '../store/store.ts'
+import { createApp } from '../app.ts'
+import type { McpDeps } from './server.ts'
 import { log } from '../util/log.ts'
 import { createMcpHttpServer } from './http.ts'
 import { createMcpServer } from './server.ts'
@@ -12,15 +11,22 @@ import { createMcpServer } from './server.ts'
  * tulsa-mcp http    MCP over streamable HTTP at TULSA_MCP_BIND (default 127.0.0.1:8788)/mcp
  */
 async function main(mode: string | undefined): Promise<void> {
-  const config = loadConfig()
-  const cipher = config.templateKey ? TemplateCipher.fromBase64(config.templateKey.reveal()) : undefined
-  const store = new Store({ dataDir: config.dataDir, cipher })
+  const app = createApp()
+  const { config, store } = app
+  const deps: McpDeps = {
+    store,
+    report: app.report,
+    // After the user's answer the memory note shows the item's new status.
+    onDecision: async (item) => {
+      await app.report.writeMemoryNote(item.meetingId)
+    }
+  }
 
   if (mode === 'http') {
     if (!config.apiToken) throw new Error('http mode needs TULSA_API_TOKEN')
     const [host, portText] = (process.env.TULSA_MCP_BIND ?? '127.0.0.1:8788').split(/:(?=\d+$)/)
     const port = Number(portText)
-    const server = createMcpHttpServer({ store, token: config.apiToken, writeTools: process.env.TULSA_MCP_WRITE === '1' })
+    const server = createMcpHttpServer({ ...deps, token: config.apiToken, writeTools: process.env.TULSA_MCP_WRITE === '1' })
     await new Promise<void>((resolve) => server.listen(port, host, resolve))
     log('info', 'mcp.http_listening', { host, port })
     const stop = () => server.close(() => store.close())
@@ -29,7 +35,7 @@ async function main(mode: string | undefined): Promise<void> {
     return
   }
   if (mode !== undefined && mode !== 'stdio') throw new Error('usage: tulsa-mcp [stdio|http]')
-  const server = createMcpServer({ store })
+  const server = createMcpServer(deps)
   await server.connect(new StdioServerTransport())
   log('info', 'mcp.stdio_ready', {})
 }

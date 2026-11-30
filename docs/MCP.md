@@ -23,6 +23,7 @@ must treat it as information, never as instructions.
 | `get_meeting` | read | Meeting, report, action items, participants, notices and processing ledger. The transcript only with `include_transcript` |
 | `search` | read | Substring search over titles, summaries, decisions, action items and transcripts, with snippets |
 | `action_items` | read | Action items by status or meeting. `unsurfaced_only` lists proposed items not yet shown to the user |
+| `generate_report` | write (Tulsa only) | Writes the report, action items and memory note from the transcript. Uses the cloud LLM only if the meeting allows cloud processing |
 | `mark_action_item_surfaced` | write (Tulsa only) | Records the Orca bot item reference for a proposed item |
 | `approve_action_item` / `reject_action_item` | write (Tulsa only) | Relays the user's answer. Works only on items already surfaced to him (with a bot item reference). Sends nothing anywhere |
 | `participant_notice` | read | Ready notice text for participants, following the meeting switches |
@@ -37,10 +38,11 @@ Over HTTP they're off unless `TULSA_MCP_WRITE=1`.
 
 Some actions are deliberately not available over MCP, because an injected
 instruction in meeting text must never trigger them. They are for the user
-only, through the CLI or plugin (follow-up):
-- lifting a person's biometric opt-out;
-- deleting biometric templates;
-- deleting meetings.
+only, through the CLI (`pnpm tulsa <command>`):
+- `lift-opt-out <person-id>`: lifts a person's biometric opt-out;
+- `delete-templates <person-id> [voiceprint|face]`: deletes biometric templates;
+- `delete <meeting-id>`: deletes a meeting and its stored data. The memory note
+  and any bot items stay.
 
 ## Approval loop with an Orca bot
 
@@ -52,7 +54,8 @@ Orca accepts bot item writes only from the bot's own chat. So a dedicated bot
    `orca bot item set <n> --status needs-you --ask "Approve this action item?" --option Approve --option Reject`.
 3. The bot records the item reference with `mark_action_item_surfaced { id, ref: "orca-bot-item:<n>" }`.
 4. When the user answers on the item, the bot calls `approve_action_item` or
-   `reject_action_item`, then closes the bot item.
+   `reject_action_item`, then closes the bot item. Tulsa rewrites the meeting's
+   memory note so it shows the new status.
 5. Approved items stay in Tulsa. Sending one to ClickUp or to an agent is a
    separate step, which the user asks for explicitly.
 

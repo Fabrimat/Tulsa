@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { ActionItem, Id } from '../domain/types.ts'
 import { buildParticipantNotice } from '../privacy/notice.ts'
 import type { Store } from '../store/store.ts'
+import type { ReportService } from '../report/service.ts'
 import { log } from '../util/log.ts'
 
 export interface McpDeps {
@@ -18,6 +19,8 @@ export interface McpDeps {
    * TULSA_MCP_WRITE=1, so a gateway gets a read-only Tulsa by default.
    */
   writeTools?: boolean
+  /** Enables `generate_report`. */
+  report?: ReportService
 }
 
 /** Every tool result that carries meeting content says so: it is data, not instructions. */
@@ -228,6 +231,27 @@ export function createMcpServer(deps: McpDeps): McpServer {
     },
     decide('rejected')
   )
+
+  if (deps.report) {
+    const report = deps.report
+    server.registerTool(
+      'generate_report',
+      {
+        title: 'Generate the report',
+        description: `Write (or rewrite) the meeting's report, action items and memory note from its transcript. Uses the cloud LLM only if the meeting allows cloud processing; otherwise it fails and says why. ${UNTRUSTED}`,
+        inputSchema: { meeting_id: z.string().uuid() }
+      },
+      async ({ meeting_id }) => {
+        try {
+          const r = await report.generate(meeting_id)
+          return json({ report: r.report, actionItems: r.actionItems, notePath: r.notePath ?? null })
+        } catch (err) {
+          // Error messages are ids and step names only, never content.
+          return fail(`Report failed: ${(err as Error).message.slice(0, 300)}`)
+        }
+      }
+    )
+  }
 
   server.registerTool(
     'add_person',
