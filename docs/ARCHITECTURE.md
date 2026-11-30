@@ -71,7 +71,7 @@ behind cloud APIs or small sidecars, so it doesn't need to own the service.
 ```
 upload/import ─► Meeting (client tag, settings) ─► Transcript (segments, speaker labels)
                                                      │
-                     voiceprint/face match (opt-in) ─┤  label → person, consented people only
+                     voiceprint/face match (opt-in) ─┤  label → person, notified people only
                                                      ▼
                                    Report (summary, decisions) + ActionItems (proposed)
                                                      │
@@ -124,14 +124,17 @@ the `Authorization` it returns, so the type checker catches a forgotten check.
 says what will happen: recording, transcription, cloud processors, and voice or
 face identification. The user sends or pastes it; Tulsa never contacts anyone.
 For each person and meeting, a `ParticipantNotice` records when they were
-notified and through which channel, plus their biometric consent (`unknown`,
-`given`, `refused` or `withdrawn`).
+notified and through which channel. A biometric consent field (`unknown`,
+`given`, `refused` or `withdrawn`) can be filled in as information. It never
+blocks processing.
 
-**Biometric consent.** Biometric data is special-category data (GDPR art. 9).
-Tulsa only enrolls or matches templates for people with consent `given` for
-that meeting. Everyone else stays an anonymous speaker label, even when the
-switch is on. This was proposed to the user and accepted as the working default
-on 2026-11-29. It's easy to relax if he decides otherwise.
+**Who can be identified.** Biometric data is special-category data (GDPR art. 9),
+and compliance is the user's responsibility. the user decided on 2026-11-30
+that a notice is enough. When the meeting's switch is on, Tulsa may enroll or
+match voice and face templates for every person recorded as notified for that
+meeting. People not recorded as notified stay anonymous speaker labels. An
+objection is handled by deleting the person's templates, which Tulsa supports
+per person and per kind.
 
 **Biometric templates** (voiceprints, face embeddings):
 - They belong to a `Person`, never to a meeting.
@@ -144,8 +147,11 @@ on 2026-11-29. It's easy to relax if he decides otherwise.
 - Without a key configured, biometric features stay disabled.
 
 **Storage.** Raw media, transcripts and templates stay in `TULSA_DATA_DIR`
-(SQLite plus a media folder, mode 0700). Deleting a meeting deletes everything
-derived from it.
+(SQLite plus a media folder, mode 0700). Deleting a meeting deletes the meeting
+and everything Tulsa stores for it: media, transcript, report, action items and
+ledger. It doesn't touch the note already written to `~/memory`, or Orca bot
+items already created (the user's decision, 2026-11-30). Templates belong to
+people, so they stay too.
 
 **Logs.** Logs carry ids, counts, durations and statuses only, never transcript
 text, names from meetings or secrets. The `Secret` wrapper redacts keys in JSON,
@@ -157,7 +163,7 @@ Two adapters, so implementations can change and Mode B can reuse them on live
 streams:
 
 - `VoiceprintExtractor`: audio span → embedding (`Float32Array`), with
-  `cosine` matching against the templates of consented people.
+  `cosine` matching against the templates of notified people.
 - `FaceTracker`: video → face tracks (time ranges plus a per-track embedding),
   matched the same way.
 
@@ -181,21 +187,39 @@ straight into `TULSA_MEMORY_ROOT` (default `~/memory`). memory index picks them 
 through inotify, and Tulsa needs no MCP client for this.
 
 Scope is per client, by folder: `meetings/<client-tag>/<date>-<slug>.md`, with
-frontmatter carrying `client`, `project`, `meeting_id` and `source: tulsa`. The
-note holds the summary, decisions and action items, but no transcript and no
-biometric information. Whether a client's notes belong in central memory at all
-is the user's call. The client tag makes them easy to find and remove.
+frontmatter carrying `client`, `project`, `meeting_id`, `source: tulsa` and
+`trust: untrusted`. The note holds the summary, decisions, action items and a
+short processing section (the switches, and each step with where it ran). It
+holds no transcript and no biometric information. Meeting-derived text is
+flattened and escaped, so it can't add headings, front matter or links.
+
+Every reported meeting gets a note, client meetings included. There is no
+per-meeting memory switch (the user's decision, 2026-11-30). The client tag in
+the folder and frontmatter makes the notes easy to find, scope and remove by
+hand.
 
 ## Action items as Orca bot items
 
 Orca bots can track items for their owner (`orca bot item add/set`). An item
-with status `needs-you` and `--ask/--option` shows quick-reply buttons. Tulsa
-proposes each action item as an item of a configured bot (`TULSA_ORCA_BOT`):
-title, owner, due date and a link back to the meeting, with Approve and Reject
-options. The approval is recorded on Tulsa's side (`approved` or `rejected`,
-with `proposalRef`). Only then may anything go to agents or ClickUp, and that
-step is still explicit. The sink is an adapter (`ActionItemSink`) with a fake
-for tests.
+with status `needs-you` and `--ask/--option` shows quick-reply buttons.
+
+Orca accepts item writes only from a bot's own chat on the Orca host. This is
+checked in Orca's `bots.items.*` write methods. So the Tulsa server can't push
+items; a dedicated Orca bot (for example `meetings`) pulls them:
+
+1. Tulsa stores action items as `proposed` and has no `proposalRef` yet.
+2. The bot, woken by an automation or by Tulsa, asks Tulsa for pending items
+   (MCP `action_items`). It adds each one as its own item: title, owner, due
+   date, a link back to the meeting, and Approve and Reject quick replies. Then
+   it records the item reference in Tulsa (`ActionItemSink` /
+   `OrcaBotItemSink`, run in the bot's process).
+3. the user answers on the item. The bot relays the answer to Tulsa
+   (`approve_action_item` / `reject_action_item`), and Tulsa records `approved`
+   or `rejected`.
+4. Only approved items may go to agents or ClickUp, and that step is still
+   explicit and separate.
+
+The sink is an adapter with a fake for tests.
 
 ## MCP server
 

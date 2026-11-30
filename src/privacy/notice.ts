@@ -34,18 +34,18 @@ export function buildParticipantNotice(meeting: Meeting, opts: NoticeOptions): s
   }
   if (s.voiceprints) {
     lines.push(
-      '- Voice identification: speakers who agree are recognised by a voice template (biometric data). Without your consent you stay an anonymous speaker label and no template is made.'
+      '- Voice identification: speakers are recognised by a voice template (biometric data), stored encrypted and deletable on request.'
     )
   }
   if (s.faceTracking) {
     lines.push(
-      '- Face identification: people on camera who agree are recognised by a face template (biometric data). Without your consent no template is made.'
+      '- Face identification: people on camera are recognised by a face template (biometric data), stored encrypted and deletable on request.'
     )
   }
   if (opts.retention) lines.push(`- Retention: ${opts.retention}.`)
   lines.push('')
   if (s.voiceprints || s.faceTracking) {
-    lines.push('Please reply whether you agree to voice/face identification. You can withdraw at any time.')
+    lines.push('If you object to voice or face identification, or want your templates deleted, tell us and we will remove them.')
   }
   lines.push(`Questions, objections or deletion requests: ${opts.contact}.`)
   return lines.join('\n')
