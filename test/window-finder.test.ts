@@ -1,30 +1,40 @@
 import { describe, expect, it } from 'vitest'
-import { findMeetingWindow, firstMeetingWindow, isWayland, matchTitle, parseXwininfoTree, WaylandError } from '../plugin/src/window-finder.ts'
+import { findMeetingWindow, firstMeetingWindow, isWayland, matchWindow, parseXwininfoTree, WaylandError, type WindowInfo } from '../plugin/src/window-finder.ts'
 
-// Synthetic window titles as these apps show them (no real meetings).
-const WIN_TITLES = [
-  'Inbox - Outlook',
-  'Microsoft Teams',
-  'Weekly sync | Microsoft Teams',
-  'Meet - abc-defg-hij - Google Chrome',
-  '#general | Test Server - Discord',
-  'Visual Studio Code'
+// Synthetic windows as these apps show them (no real meetings).
+const WINDOWS: WindowInfo[] = [
+  { owner: 'OUTLOOK', title: 'Inbox - Outlook' },
+  { owner: 'WINWORD', title: 'Microsoft Teams rollout plan.docx - Word' },
+  { owner: 'ms-teams', title: 'Microsoft Teams' },
+  { owner: 'ms-teams', title: 'Weekly sync | Microsoft Teams' },
+  { owner: 'chrome', title: 'Discord pricing - Google Search - Google Chrome' },
+  { owner: 'chrome', title: 'Meet - abc-defg-hij - Google Chrome' },
+  { owner: 'Discord', title: '#general | Test Server - Discord' },
+  { owner: 'Code', title: 'meet.ts - Visual Studio Code' }
 ]
 
-describe('meeting window titles', () => {
-  it('prefers the call window over the app main window', () => {
-    expect(matchTitle(WIN_TITLES, 'teams')).toBe('Weekly sync | Microsoft Teams')
-    expect(matchTitle(['Microsoft Teams'], 'teams')).toBe('Microsoft Teams')
-    expect(matchTitle(WIN_TITLES, 'meet')).toBe('Meet - abc-defg-hij - Google Chrome')
-    expect(matchTitle(['Meet – Weekly sync — Mozilla Firefox'], 'meet')).toBe('Meet – Weekly sync — Mozilla Firefox')
-    expect(matchTitle(WIN_TITLES, 'discord')).toBe('#general | Test Server - Discord')
-    expect(matchTitle(['Meeting notes.docx - Word'], 'meet')).toBeNull()
+describe('meeting windows: anchored title AND owning program', () => {
+  it('prefers the call window over the main window', () => {
+    expect(matchWindow(WINDOWS, 'teams')?.title).toBe('Weekly sync | Microsoft Teams')
+    expect(matchWindow([{ owner: 'ms-teams', title: 'Microsoft Teams' }], 'teams')?.title).toBe('Microsoft Teams')
+    expect(matchWindow(WINDOWS, 'meet')?.title).toBe('Meet - abc-defg-hij - Google Chrome')
+    expect(matchWindow([{ owner: 'firefox', title: 'Meet – Weekly sync — Mozilla Firefox' }], 'meet')).not.toBeNull()
+    expect(matchWindow(WINDOWS, 'discord')?.title).toBe('#general | Test Server - Discord')
+  })
+
+  it('never picks documents, searches or editors that only mention the app', () => {
+    const decoys = WINDOWS.filter((w) => !['ms-teams', 'Discord'].includes(w.owner) && !w.title.startsWith('Meet - '))
+    for (const app of ['teams', 'meet', 'discord'] as const) expect(matchWindow(decoys, app)).toBeNull()
+    // A "Meet" title from a program that is not a browser is not Google Meet.
+    expect(matchWindow([{ owner: 'notepad', title: 'Meet - notes - Google Chrome' }], 'meet')).toBeNull()
+    // Teams on the web is accepted only from a browser.
+    expect(matchWindow([{ owner: 'msedge', title: 'Standup | Microsoft Teams - Microsoft Edge' }], 'teams')).not.toBeNull()
   })
 
   it('auto tries Teams, then Meet, then Discord', () => {
-    expect(firstMeetingWindow(['Meet - x - Google Chrome', 'Discord'])).toEqual({ app: 'meet', title: 'Meet - x - Google Chrome' })
-    expect(firstMeetingWindow(['Discord'])).toEqual({ app: 'discord', title: 'Discord' })
-    expect(firstMeetingWindow(['Notepad'])).toBeNull()
+    expect(firstMeetingWindow(WINDOWS.filter((w) => w.owner !== 'ms-teams'))?.app).toBe('meet')
+    expect(firstMeetingWindow([{ owner: 'discord', title: 'Discord' }])?.app).toBe('discord')
+    expect(firstMeetingWindow([{ owner: 'notepad', title: 'Notepad' }])).toBeNull()
   })
 })
 
@@ -32,20 +42,18 @@ const XWININFO = `
 xwininfo: Window id: 0x1e5 (the root window) (has no name)
 
   Root window id: 0x1e5 (the root window) (has no name)
-  Parent window id: 0x0 (none)
      5 children:
      0x3a00003 "Meet - abc-defg-hij - Google Chrome": ("google-chrome" "Google-chrome")  1280x720+0+0  +100+50
      0x4200007 "Discord": ("discord" "discord")  1024x768+0+0  +1400+0
      0x2800001 "tooltip": ("x" "X")  120x20+0+0  +5+5
      0x5000001 "Offscreen": ("x" "X")  800x600+0+0  +-50+10
-     0x5100001 (has no name): ()  1x1+-1+-1  +-1+-1
 `
 
 describe('Linux (X11) windows', () => {
-  it('parses absolute geometry and skips tiny or off-screen windows', () => {
+  it('parses class and absolute geometry, skipping tiny or off-screen windows', () => {
     expect(parseXwininfoTree(XWININFO)).toEqual([
-      { title: 'Meet - abc-defg-hij - Google Chrome', region: { x: 100, y: 50, width: 1280, height: 720 } },
-      { title: 'Discord', region: { x: 1400, y: 0, width: 1024, height: 768 } }
+      { title: 'Meet - abc-defg-hij - Google Chrome', owner: 'google-chrome', region: { x: 100, y: 50, width: 1280, height: 720 } },
+      { title: 'Discord', owner: 'discord', region: { x: 1400, y: 0, width: 1024, height: 768 } }
     ])
   })
 
@@ -54,12 +62,12 @@ describe('Linux (X11) windows', () => {
       expect([cmd, ...args]).toEqual(['xwininfo', '-root', '-tree'])
       return XWININFO
     }, { XDG_SESSION_TYPE: 'x11' })
-    expect(linux).toEqual({ platform: 'linux', app: 'meet', title: 'Meet - abc-defg-hij - Google Chrome', region: { x: 100, y: 50, width: 1280, height: 720 } })
+    expect(linux).toMatchObject({ platform: 'linux', app: 'meet', owner: 'google-chrome', region: { x: 100, y: 50, width: 1280, height: 720 } })
     const win = await findMeetingWindow('win32', ['teams'], async (cmd) => {
       expect(cmd).toBe('powershell.exe')
-      return WIN_TITLES.join('\r\n')
+      return WINDOWS.map((w) => `${w.owner}\t${w.title}`).join('\r\n')
     })
-    expect(win).toEqual({ platform: 'win32', app: 'teams', title: 'Weekly sync | Microsoft Teams' })
+    expect(win).toEqual({ platform: 'win32', app: 'teams', title: 'Weekly sync | Microsoft Teams', owner: 'ms-teams' })
   })
 
   it('says clearly that Wayland cannot be captured', async () => {

@@ -15,6 +15,7 @@ import type { LiveStatus } from './protocol'
 const recorder = new Recorder()
 const capture = new LiveCapture()
 const screen = new ScreenCapture()
+let lastWatched = ''
 const faceFrames = new ScreenCapture(undefined, 9000)
 let live: { conn: LiveConnection; meetingId: string; startedAt: number } | null = null
 let liveState: LiveStatus = { live: false, pills: [], lines: [] }
@@ -62,9 +63,11 @@ async function screenTarget(orca: OrcaWorkerApi): Promise<ScreenTarget | null> {
   if ((p === 'win32' || p === 'linux') && app !== 'off') {
     const apps: readonly MeetingApp[] = (MEETING_APPS as readonly string[]).includes(app) ? [app as MeetingApp] : MEETING_APPS
     const found = await findMeetingWindow(p, apps)
-    if (found?.platform === 'win32') return { platform: 'win32', windowTitle: found.title }
-    if (found?.platform === 'linux') return { platform: 'linux', display: (await get('screenDisplay')) || ':0.0', region: found.region }
-    return null
+    if (!found) return null
+    // Say exactly which window is watched, so a wrong match is visible at once.
+    lastWatched = `Watching "${found.title}" (${found.owner})`
+    if (found.platform === 'win32') return { platform: 'win32', windowTitle: found.title }
+    return { platform: 'linux', display: (await get('screenDisplay')) || ':0.0', region: found.region }
   }
   if (!region) return null
   if (p === 'darwin') return { platform: 'darwin', screen: Number((await get('screenDisplay')) || '1'), region }
@@ -374,7 +377,7 @@ export default function activate(orca: OrcaWorkerApi): void {
               sink: conn,
               onExit: (message) => pushLive({ note: message })
             })
-            liveState.note = 'Listening, and watching the meeting window for screen changes.'
+            liveState.note = `Listening, and watching the meeting window for screen changes. ${lastWatched}`.trim()
           } catch (err) {
             liveState.note = `Screen capture not started: ${(err as Error).message}`
           }

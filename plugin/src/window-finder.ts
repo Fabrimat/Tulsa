@@ -14,49 +14,71 @@ export interface Region {
 export type MeetingApp = 'teams' | 'meet' | 'discord'
 export const MEETING_APPS: readonly MeetingApp[] = ['teams', 'meet', 'discord']
 
-/** Title patterns, most specific first (a call window beats the app's main window). */
-const PATTERNS: Record<MeetingApp, RegExp[]> = {
-  // New Teams: "Weekly sync | Microsoft Teams"; classic: "Meeting with X | Microsoft Teams".
-  teams: [/\|\s*Microsoft Teams/i, /Microsoft Teams/i],
-  // Browser tab title: "Meet - abc-defg-hij - Google Chrome" / "Meet – Weekly sync — Mozilla Firefox".
-  meet: [/^Meet\s*[-–:]/i, /Google Meet/i, /meet\.google\.com/i],
-  // Voice/video call: "#general | Server - Discord" or "Discord".
-  discord: [/\|.*[-–]\s*Discord$/i, /Discord$/i]
+/** A top-level window: its title and the program that owns it (process name or X11 class). */
+export interface WindowInfo {
+  title: string
+  owner: string
 }
 
-export function matchTitle(titles: readonly string[], app: MeetingApp): string | null {
-  for (const re of PATTERNS[app]) {
-    const hit = titles.find((t) => re.test(t))
+const BROWSERS = /^(chrome|google-chrome|chromium|msedge|microsoft-edge|firefox|brave|brave-browser|opera|vivaldi)$/i
+const BROWSER_SUFFIX = /\s[-–—]\s(Google Chrome|Chromium|Mozilla Firefox|Microsoft\u200b? Edge|Brave|Opera|Vivaldi)$/
+
+/**
+ * Anchored title patterns AND the owning program, most specific first, so a document or a
+ * browser tab that merely mentions "Teams" or "Discord" is never captured.
+ */
+const RULES: Record<MeetingApp, { owner: RegExp; titles: RegExp[] }[]> = {
+  teams: [
+    // New/classic Teams desktop: "Weekly sync | Microsoft Teams", main window "Microsoft Teams".
+    { owner: /^(ms-teams|teams|teams-for-linux)$/i, titles: [/\s\|\s[^|]*Microsoft Teams$/, /^Microsoft Teams$/] },
+    // Teams on the web: "Weekly sync | Microsoft Teams - Google Chrome".
+    { owner: BROWSERS, titles: [/\s\|\s[^|]*Microsoft Teams(\s[-–—]\s.+)?$/] }
+  ],
+  // Meet runs in a browser tab: "Meet - abc-defg-hij - Google Chrome".
+  meet: [{ owner: BROWSERS, titles: [/^Meet\s[-–]\s.+/] }],
+  // Discord desktop: "#general | Server - Discord" or "Discord".
+  discord: [{ owner: /^discord$/i, titles: [/\s[-–]\sDiscord$/, /^Discord$/] }]
+}
+
+function matches(w: WindowInfo, app: MeetingApp, titleIndex: number): boolean {
+  return RULES[app].some(
+    (r) => r.owner.test(w.owner) && r.titles[titleIndex]?.test(w.title) === true && (app !== 'meet' || BROWSER_SUFFIX.test(w.title))
+  )
+}
+
+export function matchWindow(windows: readonly WindowInfo[], app: MeetingApp): WindowInfo | null {
+  const maxTitles = Math.max(...RULES[app].map((r) => r.titles.length))
+  for (let i = 0; i < maxTitles; i++) {
+    const hit = windows.find((w) => matches(w, app, i))
     if (hit) return hit
   }
   return null
 }
 
-export function firstMeetingWindow(titles: readonly string[], apps: readonly MeetingApp[] = MEETING_APPS): { app: MeetingApp; title: string } | null {
+export function firstMeetingWindow(windows: readonly WindowInfo[], apps: readonly MeetingApp[] = MEETING_APPS): { app: MeetingApp; window: WindowInfo } | null {
   for (const app of apps) {
-    const title = matchTitle(titles, app)
-    if (title) return { app, title }
+    const w = matchWindow(windows, app)
+    if (w) return { app, window: w }
   }
   return null
 }
 
 /** `xwininfo -root -tree` lines: 0x3a00003 "Title": ("class" "Class")  1280x720+0+0  +100+50 */
-export interface X11Window {
-  title: string
+export interface X11Window extends WindowInfo {
   region: Region
 }
 
 export function parseXwininfoTree(output: string): X11Window[] {
   const out: X11Window[] = []
   for (const line of output.split('\n')) {
-    const m = /0x[0-9a-f]+ "(.*)":.*?\s(\d+)x(\d+)[+-]-?\d+[+-]-?\d+\s+\+(-?\d+)\+(-?\d+)\s*$/i.exec(line)
+    const m = /0x[0-9a-f]+ "(.*)":\s+\("([^"]*)"[^)]*\)\s+(\d+)x(\d+)[+-]-?\d+[+-]-?\d+\s+\+(-?\d+)\+(-?\d+)\s*$/i.exec(line)
     if (!m) continue
-    const [, title, w, h, x, y] = m
+    const [, title, owner, w, h, x, y] = m
     const width = Number(w)
     const height = Number(h)
     // Skip tiny helper windows and anything partly off screen (x11grab cannot capture it).
     if (width < 200 || height < 150 || Number(x) < 0 || Number(y) < 0) continue
-    out.push({ title: title ?? '', region: { x: Number(x), y: Number(y), width, height } })
+    out.push({ title: title ?? '', owner: owner ?? '', region: { x: Number(x), y: Number(y), width, height } })
   }
   return out
 }
@@ -80,15 +102,19 @@ export function isWayland(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.XDG_SESSION_TYPE === 'wayland' || (Boolean(env.WAYLAND_DISPLAY) && env.XDG_SESSION_TYPE !== 'x11')
 }
 
-/** Windows: titles of all top-level windows (PowerShell, no extra tools). */
-export async function windowsTitles(run: Runner = defaultRunner): Promise<string[]> {
+/** Windows: process name and title of every top-level window (PowerShell, no extra tools). */
+export async function windowsWindows(run: Runner = defaultRunner): Promise<WindowInfo[]> {
   const out = await run('powershell.exe', [
     '-NoProfile',
     '-NonInteractive',
     '-Command',
-    "Get-Process | Where-Object { $_.MainWindowTitle -ne '' } | ForEach-Object { $_.MainWindowTitle }"
+    "Get-Process | Where-Object { $_.MainWindowTitle -ne '' } | ForEach-Object { $_.ProcessName + [char]9 + $_.MainWindowTitle }"
   ])
-  return out.split(/\r?\n/).map((t) => t.trim()).filter(Boolean)
+  return out
+    .split(/\r?\n/)
+    .map((l) => l.split('\t'))
+    .filter((p) => p.length >= 2 && p[1]?.trim())
+    .map((p) => ({ owner: (p[0] ?? '').trim(), title: p.slice(1).join('\t').trim() }))
 }
 
 /** Linux/X11: visible top-level windows with absolute geometry (needs xwininfo, part of x11-utils). */
@@ -98,8 +124,8 @@ export async function x11Windows(run: Runner = defaultRunner, env: NodeJS.Proces
 }
 
 export type FoundWindow =
-  | { platform: 'win32'; app: MeetingApp; title: string }
-  | { platform: 'linux'; app: MeetingApp; title: string; region: Region }
+  | { platform: 'win32'; app: MeetingApp; title: string; owner: string }
+  | { platform: 'linux'; app: MeetingApp; title: string; owner: string; region: Region }
 
 /** Finds the meeting window for `apps` on this platform, or null when none is open. */
 export async function findMeetingWindow(
@@ -109,12 +135,12 @@ export async function findMeetingWindow(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<FoundWindow | null> {
   if (platform === 'win32') {
-    const hit = firstMeetingWindow(await windowsTitles(run), apps)
-    return hit ? { platform, ...hit } : null
+    const hit = firstMeetingWindow(await windowsWindows(run), apps)
+    return hit ? { platform, app: hit.app, title: hit.window.title, owner: hit.window.owner } : null
   }
   const windows = await x11Windows(run, env)
-  const hit = firstMeetingWindow(windows.map((w) => w.title), apps)
+  const hit = firstMeetingWindow(windows, apps)
   if (!hit) return null
-  const w = windows.find((x) => x.title === hit.title)
-  return w ? { platform, app: hit.app, title: hit.title, region: w.region } : null
+  const w = hit.window as X11Window
+  return { platform, app: hit.app, title: w.title, owner: w.owner, region: w.region }
 }
