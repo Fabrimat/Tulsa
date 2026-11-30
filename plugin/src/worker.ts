@@ -6,9 +6,14 @@ import { dirname, join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { TulsaApiError, TulsaClient } from './client'
 import type { RecordingStatus, TulsaStatus } from './protocol'
-import { defaultDevices, Recorder, type Platform } from './recorder'
+import { buildLiveFfmpegArgs, defaultDevices, Recorder, type Platform } from './recorder'
+import { LiveCapture, LiveConnection, type LiveServerMessage } from './live-client'
+import type { LiveStatus } from './protocol'
 
 const recorder = new Recorder()
+const capture = new LiveCapture()
+let live: { conn: LiveConnection; meetingId: string; startedAt: number } | null = null
+let liveState: LiveStatus = { live: false, pills: [], lines: [] }
 
 function platform(): Platform {
   return process.platform === 'darwin' || process.platform === 'win32' ? process.platform : 'linux'
@@ -93,6 +98,8 @@ function guard<I, O>(fn: (input: I) => Promise<O>): (input: I) => Promise<O> {
 /** A stopping worker must never leave ffmpeg recording in the background. */
 export function deactivate(): void {
   recorder.abort()
+  capture.abort()
+  void live?.conn.stop(2000)
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
@@ -200,6 +207,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle(
     'recording.start',
     guard(async ({ meetingId }) => {
+      if (live) throw codeError('busy', 'Stop the live session first')
       // Fail before recording if Tulsa or the meeting is not there.
       await (await client(orca)).getMeeting(meetingId)
       const defaults = defaultDevices(platform())
@@ -245,6 +253,110 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { ...result, bytes: done.bytes }
     })
   )
+
+  const pushLive = (patch: Partial<LiveStatus>) => {
+    liveState = { ...liveState, ...patch }
+    orca.panels.post('live.changed', liveState)
+  }
+
+  const onLiveMessage = async (m: LiveServerMessage) => {
+    if (m.type === 'pill') {
+      pushLive({ pills: [...liveState.pills, m.pill].slice(-20) })
+      const short = m.pill.text.length > 60 ? `${m.pill.text.slice(0, 57)}...` : m.pill.text
+      try {
+        await orca.host.call('statusBar.update', { id: 'tulsa', text: `Tulsa: ${short}`, icon: 'lightbulb', tone: 'accent', tooltip: m.pill.why || m.pill.text })
+      } catch {
+        // optional
+      }
+      // OS notifications are opt-in: they also appear on a shared screen.
+      if ((await orca.settings.get('liveNotifications')) === true) {
+        try {
+          await orca.host.call('notifications.show', { title: `Tulsa: ${m.pill.kind}`, body: m.pill.text })
+        } catch {
+          // optional
+        }
+      }
+    } else if (m.type === 'utterance') {
+      pushLive({ lines: [...liveState.lines, `${m.name ?? m.speaker}: ${m.text}`].slice(-6) })
+    } else if (m.type === 'ended') {
+      pushLive({ note: `Ended: ${m.segments} segments, ${m.pills} pill(s), ${Math.round(m.seconds / 60)} min.` })
+    } else if (m.type === 'error' || m.type === 'status') {
+      pushLive({ note: m.message })
+    }
+  }
+
+  orca.panels.handle('live.status', async () => liveState)
+
+  orca.panels.handle(
+    'live.start',
+    guard(async ({ meetingId }) => {
+      if (live) throw codeError('busy', 'A live session is already running')
+      if (recorder.state) throw codeError('busy', 'Stop the recording first')
+      const { url, token } = await config(orca)
+      if (!url || !token) throw codeError('not_configured', 'Set the Tulsa URL and token first')
+      const conn = await LiveConnection.connect({
+        url,
+        token,
+        meetingId,
+        handlers: {
+          onMessage: (m) => void onLiveMessage(m),
+          onClose: () => {
+            capture.abort()
+            live = null
+            pushLive({ live: false })
+            void showRecording(orca, false)
+            orca.panels.post('meetings.changed', { id: meetingId })
+          }
+        }
+      })
+      const defaults = defaultDevices(platform())
+      const setting = async (key: string, fallback: string) => {
+        const v = await orca.settings.get(key)
+        return typeof v === 'string' && v.trim() ? v.trim() : fallback
+      }
+      try {
+        await capture.start({
+          ffmpeg: await setting('ffmpegPath', 'ffmpeg'),
+          args: buildLiveFfmpegArgs(platform(), {
+            mic: await setting('micDevice', defaults.mic),
+            system: await setting('systemDevice', defaults.system)
+          }),
+          connection: conn
+        })
+      } catch (err) {
+        await conn.stop(2000)
+        throw err
+      }
+      live = { conn, meetingId, startedAt: Date.now() }
+      liveState = { live: true, meetingId, startedAt: live.startedAt, pills: [], lines: [] }
+      await showRecording(orca, true)
+      orca.panels.post('live.changed', liveState)
+      return liveState
+    })
+  )
+
+  orca.panels.handle(
+    'live.stop',
+    guard(async () => {
+      const current = live
+      if (!current) return liveState
+      await capture.stop()
+      await current.conn.stop()
+      return liveState
+    })
+  )
+
+  orca.panels.handle('live.dismiss', async ({ pillId }) => {
+    live?.conn.send({ type: 'dismiss', pillId })
+    pushLive({ pills: liveState.pills.map((p) => (p.id === pillId ? { ...p, dismissed: true } : p)) })
+    return liveState
+  })
+
+  orca.panels.handle('live.feedback', async ({ pillId, useful }) => {
+    live?.conn.send({ type: 'feedback', pillId, useful })
+    pushLive({ pills: liveState.pills.map((p) => (p.id === pillId ? { ...p, useful } : p)) })
+    return liveState
+  })
 
   // Palette: "Tulsa: Status". A string result is shown as-is in Orca.
   orca.commands.register('tulsa.status', async () => {

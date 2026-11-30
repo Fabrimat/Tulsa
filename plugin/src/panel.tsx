@@ -26,7 +26,7 @@ import {
   type PanelContext
 } from 'orca'
 import { leftHost, ledgerLines, type MeetingDetail, type MeetingRow, type PersonRow } from './client'
-import type { RecordingStatus, TulsaStatus } from './protocol'
+import type { LiveStatus, RecordingStatus, TulsaStatus } from './protocol'
 
 type View = 'list' | 'detail' | 'new' | 'setup'
 
@@ -39,6 +39,7 @@ const error = atom<string | null>(null)
 const notice = atom<string | null>(null)
 const recording = atom<RecordingStatus>({ recording: false })
 const people = atom<PersonRow[]>([])
+const liveState = atom<LiveStatus>({ live: false, pills: [], lines: [] })
 const newPerson = atom('newPerson', '')
 const enrollKind = atom<'voice' | 'face'>('enrollKind', 'voice')
 const enrollLabel = atom('enrollLabel', '')
@@ -102,6 +103,7 @@ async function reloadSelected(): Promise<void> {
 }
 
 export function setup(ctx: PanelContext): void {
+  ctx.subscriptions.push(plugin.on('live.changed', (s) => set(liveState, s)))
   ctx.subscriptions.push(
     plugin.on('meetings.changed', () => {
       void refreshList().catch(() => undefined)
@@ -109,6 +111,7 @@ export function setup(ctx: PanelContext): void {
   )
   void run('Connecting', async () => {
     set(recording, await plugin.request('recording.status'))
+    set(liveState, await plugin.request('live.status'))
     await refreshStatus()
     await refreshList()
   })
@@ -277,7 +280,9 @@ function Detail() {
         )}
       </Card>
 
-      {d.transcript ? null : <RecordCard detail={d} />}
+      <LiveCard detail={d} />
+
+      {d.transcript || read(liveState).live ? null : <RecordCard detail={d} />}
 
       {d.transcript ? null : (
         <Card title="Add the recording or transcript" description="A file on this computer: .vtt, .srt, .txt, or audio/video (audio needs cloud processing).">
@@ -354,6 +359,69 @@ function Detail() {
         Approvals happen on the Orca bot item for each action item, not here.
       </Text>
     </Stack>
+  )
+}
+
+function LiveCard(props: { detail: MeetingDetail }) {
+  const d = props.detail
+  const l = read(liveState)
+  const here = l.live && l.meetingId === d.meeting.id
+  if (!here && (d.transcript || l.live)) return null
+  const s = d.meeting.settings
+  return (
+    <Card title="Live copilot" description="Listens to this meeting (your mic and the system audio), transcribes it on Tulsa and shows short pills here. The session becomes this meeting's transcript when you stop.">
+      <Stack gap="sm">
+        {!s.cloudProcessing ? (
+          <Callout tone="warning" title="Cloud processing is off">Live listening uses cloud speech-to-text and Claude: turn cloud processing on for this meeting first.</Callout>
+        ) : null}
+        {here && l.startedAt ? (
+          <Row gap="xs">
+            <Badge tone="danger">Live</Badge>
+            <Text size="sm">
+              since <RelativeTime at={l.startedAt} />
+            </Text>
+          </Row>
+        ) : null}
+        {here ? (
+          <Button tone="danger" icon="stop" onPress={() => run('Stopping', async () => {
+            set(liveState, await plugin.request('live.stop', undefined, { timeoutMs: 60000 }))
+            await reloadSelected()
+          })}>
+            Stop live
+          </Button>
+        ) : (
+          <Button tone="accent" icon="play" disabled={!s.cloudProcessing} onPress={() => run('Starting live', async () => {
+            set(liveState, await plugin.request('live.start', { meetingId: d.meeting.id }, { timeoutMs: 30000 }))
+          })}>
+            Start live
+          </Button>
+        )}
+        {l.note && (here || !l.live) ? <Text muted size="xs">{l.note}</Text> : null}
+        {here && l.lines.length ? <Text muted size="xs">{l.lines.slice(-3).join('  ·  ')}</Text> : null}
+        {here
+          ? [...l.pills].reverse().filter((p) => !p.dismissed).map((p) => (
+              <Card title={p.kind}>
+                <Stack gap="xs">
+                  {/* Plain text: pill text comes from what participants said. */}
+                  <Text size="sm" weight="medium">{p.text}</Text>
+                  <Text muted size="xs">Why: {p.why}{p.sources.length ? ` (${p.sources.join(', ')})` : ''}</Text>
+                  <Row gap="xs">
+                    <Button size="sm" variant={p.useful === true ? 'solid' : 'ghost'} icon="check" onPress={() => run('Saving', async () => {
+                      set(liveState, await plugin.request('live.feedback', { pillId: p.id, useful: true }))
+                    })}>Useful</Button>
+                    <Button size="sm" variant={p.useful === false ? 'solid' : 'ghost'} onPress={() => run('Saving', async () => {
+                      set(liveState, await plugin.request('live.feedback', { pillId: p.id, useful: false }))
+                    })}>Not useful</Button>
+                    <Button size="sm" variant="ghost" icon="close" onPress={() => run('Saving', async () => {
+                      set(liveState, await plugin.request('live.dismiss', { pillId: p.id }))
+                    })}>Dismiss</Button>
+                  </Row>
+                </Stack>
+              </Card>
+            ))
+          : null}
+      </Stack>
+    </Card>
   )
 }
 

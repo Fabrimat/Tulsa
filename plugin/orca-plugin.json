@@ -57,6 +57,13 @@
         "description": "What the other participants say. macOS: a loopback device such as BlackHole 2ch. Linux: the output monitor source. Windows: Stereo Mix or a virtual capture device.",
         "type": "string",
         "default": ""
+      },
+      {
+        "key": "liveNotifications",
+        "title": "Live pills as OS notifications",
+        "description": "Off by default: notifications also show on a shared screen. With it off, pills appear only in the Tulsa panel and the status bar.",
+        "type": "boolean",
+        "default": false
       }
     ],
     "statusBarItems": [
@@ -75,6 +82,9 @@
     },
     {
       "kind": "secrets:own"
+    },
+    {
+      "kind": "notifications:show"
     }
   ]
 }

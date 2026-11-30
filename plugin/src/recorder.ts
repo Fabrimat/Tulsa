@@ -63,9 +63,13 @@ export function buildFfmpegArgs(platform: Platform, devices: DeviceConfig, outPa
     'pcm_s16le',
     '-ar',
     String(SAMPLE_RATE),
-    '-y',
-    outPath
+    ...(outPath === '-' ? ['-f', 's16le', '-flush_packets', '1', 'pipe:1'] : ['-y', outPath])
   ]
+}
+
+/** Same capture, raw PCM s16le (16 kHz, 2 channels) on stdout, for live sessions. */
+export function buildLiveFfmpegArgs(platform: Platform, devices: DeviceConfig): string[] {
+  return buildFfmpegArgs(platform, devices, '-')
 }
 
 export interface RecordingState {

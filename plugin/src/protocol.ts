@@ -1,5 +1,16 @@
 // The panel <-> worker contract, declared once: src/panel.tsx and src/worker.ts both read it.
 import type { MeetingDetail, MeetingRow, MeetingSettings, PersonRow } from './client'
+import type { LivePill } from './live-client'
+
+export interface LiveStatus {
+  live: boolean
+  meetingId?: string
+  startedAt?: number
+  pills: (LivePill & { dismissed?: boolean; useful?: boolean })[]
+  /** Last few transcript lines, newest last. */
+  lines: string[]
+  note?: string
+}
 
 export interface RecordingStatus {
   recording: boolean
@@ -38,6 +49,12 @@ declare module 'orca' {
     }
     'biometrics.identify': { input: { meetingId: string; kind: 'voice' | 'face' }; output: { summary: string } }
     'biometrics.enroll': { input: { meetingId: string; kind: 'voice' | 'face'; label: string; personId: string }; output: { ok: true } }
+    /** Mode B: live copilot for a meeting (audio streamed to Tulsa, pills back). */
+    'live.status': { output: LiveStatus }
+    'live.start': { input: { meetingId: string }; output: LiveStatus }
+    'live.stop': { output: LiveStatus }
+    'live.dismiss': { input: { pillId: string }; output: LiveStatus }
+    'live.feedback': { input: { pillId: string; useful: boolean }; output: LiveStatus }
     /** Laptop recording: mic and system audio as two channels. */
     'recording.status': { output: RecordingStatus }
     'recording.start': { input: { meetingId: string }; output: RecordingStatus }
@@ -47,5 +64,7 @@ declare module 'orca' {
   interface PluginPanelEvents {
     /** Something changed in Tulsa through this plugin: panels reload their list. */
     'meetings.changed': { id?: string }
+    /** Pills, transcript lines and state changes of the live session. */
+    'live.changed': LiveStatus
   }
 }

@@ -19,6 +19,32 @@ reads the file you pick (or records the meeting) and streams it to Tulsa on tuls
 Action items aren't approved here. Each one becomes an item of the Orca
 `your-bot` bot, and you answer there (see `../docs/MCP.md`).
 
+## Live copilot (Mode B)
+
+The **Live copilot** card on a meeting starts a live session. The worker runs
+the same ffmpeg capture as the recorder (mic plus system audio). It streams raw
+PCM to Tulsa's `/live` WebSocket, authenticated with the token in the first
+message.
+
+Tulsa transcribes the audio live and sends **pills** back. Each pill shows:
+- its text, as plain text;
+- **why**, and its sources;
+- **Useful**, **Not useful** and **Dismiss** buttons.
+
+The status bar shows the latest pill. **OS notifications are off by default**,
+because they also appear on a shared screen. Turn on "Live pills as OS
+notifications" in the plugin settings if you want them.
+
+**Stop live** ends the session. Tulsa keeps the WAV and writes the transcript,
+so the meeting continues as a normal Mode A meeting (report, memory note,
+action items).
+
+Live mode needs:
+- cloud processing on for the meeting;
+- Node's built-in `WebSocket` in Orca's plugin worker (current Orca has it).
+
+You can't record and run live at the same time.
+
 ## People and identification
 
 Each meeting's **People** card does the following:
@@ -71,6 +97,8 @@ recorded as notified.
 - `settings:own`: the Tulsa URL;
 - `secrets:own`: the Tulsa API token, kept in Orca's encrypted secrets file. It
   never appears in settings or logs.
+- `notifications:show`: live pills as OS notifications, only when you turn that
+  setting on.
 
 ## Set up
 
