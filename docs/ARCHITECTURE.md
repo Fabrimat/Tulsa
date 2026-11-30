@@ -204,10 +204,21 @@ Implementations follow glue over platform. None of them is trained by us.
   Other formats would need ffmpeg, which the server host doesn't have.
 - Neither enroll nor identify is on MCP, so meeting text can't trigger them.
 
-**Face (planned):** an ONNX face detector plus an embedding model, sampled at a
-low frame rate from recorded video. It reuses the same eligibility, template
-storage and `assign()` matching. Decoding video on server needs ffmpeg in a
-container (the host has none). The laptop recorder captures audio only today.
+**Face (core implemented, real analyzer pending):**
+- `FaceService` mirrors the voice service:
+  - **enroll** is "track F2 in this meeting is Ada";
+  - **identify** answers "who is on camera when".
+- It sits behind a `FaceAnalyzer` adapter (video → face tracks with one
+  embedding each). The same eligibility rules, encrypted templates and
+  `assign()` matching apply.
+- Only appearances of identified, eligible people are stored
+  (`face_appearances`: who, which track, when, score). Embeddings of faces
+  that match nobody are dropped after the call. Enroll analyzes the video
+  again instead of keeping track embeddings around.
+- The real analyzer, an ONNX face detector plus an embedding model sampled at
+  a low frame rate, needs video decoding. The server host has no ffmpeg, so
+  where it runs is an open decision for the user: a container on server, or
+  analysis on the laptop. Until then only `TULSA_FACE_ANALYZER=fake` exists.
 
 Both have fake implementations for tests, on synthetic tones and frames only.
 

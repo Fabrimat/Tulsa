@@ -24,6 +24,9 @@ Human-only privacy actions (deliberately not available over MCP):
   voice-enroll <meeting-id> <label> <person-id>
                                           Create a voice template from what <label> said
   voice-identify <meeting-id>             Name speakers by voice (notified people only)
+  face-enroll <meeting-id> <track> <person-id>
+                                          Create a face template from face track <track>
+  face-identify <meeting-id>              Who is on camera when (notified people only)
   delete-templates <person-id> [voiceprint|face]
                                           Delete a person's biometric templates
 
@@ -58,7 +61,7 @@ async function main(argv: string[]): Promise<number> {
     switch (command) {
       case 'serve': {
         if (!app.config.apiToken) throw new Error('serve needs TULSA_API_TOKEN (e.g. openssl rand -hex 32)')
-        const server = createHttpServer({ store: app.store, ingest: app.ingest, report: app.report, voiceprints: app.voiceprints, token: app.config.apiToken })
+        const server = createHttpServer({ store: app.store, ingest: app.ingest, report: app.report, voiceprints: app.voiceprints, faces: app.faces, token: app.config.apiToken })
         const { host, port } = app.config.bind
         await new Promise<void>((resolve) => server.listen(port, host, resolve))
         log('info', 'http.listening', { host, port })
@@ -154,6 +157,20 @@ async function main(argv: string[]): Promise<number> {
         if (!id) throw new Error('usage: tulsa voice-identify <meeting-id>')
         if (!app.voiceprints) throw new Error('voiceprints need TULSA_TEMPLATE_KEY and TULSA_VOICE_MODEL')
         console.log(JSON.stringify(await app.voiceprints.identify(id), null, 2))
+        return 0
+      }
+      case 'face-enroll': {
+        const [id, track, personId] = positionals
+        if (!id || !track || !personId) throw new Error('usage: tulsa face-enroll <meeting-id> <track> <person-id>')
+        if (!app.faces) throw new Error('faces need TULSA_TEMPLATE_KEY and a face analyzer')
+        console.log(JSON.stringify(await app.faces.enroll(id, track, personId), null, 2))
+        return 0
+      }
+      case 'face-identify': {
+        const [id] = positionals
+        if (!id) throw new Error('usage: tulsa face-identify <meeting-id>')
+        if (!app.faces) throw new Error('faces need TULSA_TEMPLATE_KEY and a face analyzer')
+        console.log(JSON.stringify(await app.faces.identify(id), null, 2))
         return 0
       }
       case 'delete-templates': {

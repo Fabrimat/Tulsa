@@ -89,5 +89,17 @@ export const MIGRATIONS: readonly string[] = [
     detail TEXT
   );
   CREATE INDEX processing_meeting ON processing_events (meeting_id);
+  `,
+  // 2: when an identified (eligible) person is on camera. No embeddings here: only who and when.
+  `
+  CREATE TABLE face_appearances (
+    meeting_id TEXT NOT NULL REFERENCES meetings (id) ON DELETE CASCADE,
+    person_id TEXT NOT NULL REFERENCES people (id) ON DELETE CASCADE,
+    track TEXT NOT NULL,
+    start_sec REAL NOT NULL,
+    end_sec REAL NOT NULL,
+    score REAL NOT NULL
+  );
+  CREATE INDEX face_appearances_meeting ON face_appearances (meeting_id);
   `
 ]

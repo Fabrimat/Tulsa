@@ -2,6 +2,8 @@ import { loadConfig, type TulsaConfig } from './config/config.ts'
 import { IngestService } from './ingest/service.ts'
 import { FakeVoiceEmbedder, SherpaVoiceEmbedder, type VoiceEmbedder } from './biometrics/voice-embedder.ts'
 import { VoiceprintService } from './biometrics/voiceprints.ts'
+import { FaceService } from './biometrics/faces.ts'
+import { FakeFaceAnalyzer, type FaceAnalyzer } from './biometrics/face-analyzer.ts'
 import { TemplateCipher } from './privacy/template-cipher.ts'
 import { createLlmProvider } from './report/index.ts'
 import type { LlmProvider } from './report/llm.ts'
@@ -19,6 +21,8 @@ export interface App {
   report: ReportService
   /** Present when a template key and a voice model are configured. */
   voiceprints?: VoiceprintService
+  /** Present when a template key and a face analyzer are configured. */
+  faces?: FaceService
   close(): void
 }
 
@@ -29,7 +33,7 @@ export interface App {
  */
 export function createApp(
   config: TulsaConfig = loadConfig(),
-  overrides: { stt?: SttProvider; llm?: LlmProvider; store?: Store; voiceEmbedder?: VoiceEmbedder } = {}
+  overrides: { stt?: SttProvider; llm?: LlmProvider; store?: Store; voiceEmbedder?: VoiceEmbedder; faceAnalyzer?: FaceAnalyzer } = {}
 ): App {
   const cipher = config.templateKey ? TemplateCipher.fromBase64(config.templateKey.reveal()) : undefined
   const store = overrides.store ?? new Store({ dataDir: config.dataDir, cipher })
@@ -42,7 +46,9 @@ export function createApp(
     (config.voice.model === 'fake' ? new FakeVoiceEmbedder() : config.voice.model ? lazySherpa(config.voice.model) : undefined)
   const voiceprints =
     cipher && embedder ? new VoiceprintService({ store, embedder, threshold: config.voice.threshold }) : undefined
-  return { config, store, stt, llm, ingest, report, voiceprints, close: () => store.close() }
+  const analyzer = overrides.faceAnalyzer ?? (config.face.analyzer === 'fake' ? new FakeFaceAnalyzer() : undefined)
+  const faces = cipher && analyzer ? new FaceService({ store, analyzer, threshold: config.face.threshold }) : undefined
+  return { config, store, stt, llm, ingest, report, voiceprints, faces, close: () => store.close() }
 }
 
 /** Loads the native model only on first use, so startup never fails on it. */

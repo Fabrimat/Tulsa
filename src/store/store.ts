@@ -35,6 +35,15 @@ export interface NewMeeting {
 
 type Row = Record<string, unknown>
 
+export interface FaceAppearance {
+  personId: Id
+  /** Per-meeting face track label, e.g. "F2". */
+  track: string
+  start: number
+  end: number
+  score: number
+}
+
 export interface SearchHit {
   meetingId: Id
   title: string
@@ -425,6 +434,36 @@ export class Store {
       .prepare('UPDATE action_items SET status = ?, proposal_ref = COALESCE(?, proposal_ref), updated_at = ? WHERE id = ?')
       .run(status, proposalRef ?? null, updatedAt, id)
     return { ...item, status, proposalRef: proposalRef ?? item.proposalRef, updatedAt }
+  }
+
+  // ---- face appearances -------------------------------------------------
+
+  /** Replaces the meeting's appearances (re-running identification starts over). */
+  saveFaceAppearances(meetingId: Id, rows: FaceAppearance[]): void {
+    this.db.exec('BEGIN')
+    try {
+      this.db.prepare('DELETE FROM face_appearances WHERE meeting_id = ?').run(meetingId)
+      const ins = this.db.prepare(
+        'INSERT INTO face_appearances (meeting_id, person_id, track, start_sec, end_sec, score) VALUES (?, ?, ?, ?, ?, ?)'
+      )
+      for (const r of rows) ins.run(meetingId, r.personId, r.track, r.start, r.end, r.score)
+      this.db.exec('COMMIT')
+    } catch (err) {
+      this.db.exec('ROLLBACK')
+      throw err
+    }
+  }
+
+  listFaceAppearances(meetingId: Id): FaceAppearance[] {
+    return (
+      this.db.prepare('SELECT * FROM face_appearances WHERE meeting_id = ? ORDER BY start_sec').all(meetingId) as Row[]
+    ).map((r) => ({
+      personId: str(r.person_id),
+      track: str(r.track),
+      start: Number(r.start_sec),
+      end: Number(r.end_sec),
+      score: Number(r.score)
+    }))
   }
 
   // ---- search -------------------------------------------------------------
