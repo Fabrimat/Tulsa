@@ -25,7 +25,7 @@ export interface Authorization {
   readonly meetingId: Id
   readonly step: ProcessingStep
   readonly location: ProcessingLocation
-  /** For biometric steps: the only people whose templates may be used (those notified). */
+  /** For biometric steps: the only people whose templates may be used. */
   readonly eligiblePersonIds: readonly Id[]
 }
 
@@ -46,13 +46,23 @@ export function isCloud(location: ProcessingLocation): boolean {
   return location !== 'local'
 }
 
+/** Consent states that exclude a person from biometrics (no template creation, no matching). */
+export const BIOMETRIC_OPT_OUT: ReadonlySet<string> = new Set(['refused', 'withdrawn'])
+
 /**
- * People who were notified about this meeting. Being notified is what makes a
- * person eligible for biometric identification (the user's decision,
- * 2026-11-30). The consent field is kept as information only and never blocks.
+ * People eligible for biometric identification in this meeting (the user's
+ * decisions, 2026-11-30): notified, and consent not `refused` or `withdrawn`.
+ * `unknown` and `given` need only the notice. `optedOut` adds people who
+ * refused or withdrew in any other meeting: an opt-out follows the person.
  */
-export function notifiedPeople(notices: readonly ParticipantNotice[]): Id[] {
-  return notices.filter((n) => Boolean(n.notifiedAt)).map((n) => n.personId)
+export function eligiblePeople(
+  notices: readonly ParticipantNotice[],
+  optedOut: readonly Id[] = []
+): Id[] {
+  const out = new Set(optedOut)
+  return notices
+    .filter((n) => Boolean(n.notifiedAt) && !BIOMETRIC_OPT_OUT.has(n.biometricConsent) && !out.has(n.personId))
+    .map((n) => n.personId)
 }
 
 export interface AuthorizeInput {
@@ -61,6 +71,8 @@ export interface AuthorizeInput {
   location: ProcessingLocation
   /** Required for biometric steps. */
   notices?: readonly ParticipantNotice[]
+  /** People who refused or withdrew in any meeting (`Store.biometricOptOuts()`). */
+  optedOut?: readonly Id[]
 }
 
 export function authorize(input: AuthorizeInput): Authorization {
@@ -83,12 +95,12 @@ export function authorize(input: AuthorizeInput): Authorization {
     if (step === 'face-track' && !s.faceTracking) {
       throw new ProcessingNotAllowedError(meeting.id, step, 'face tracking is off for this meeting')
     }
-    eligiblePersonIds = notifiedPeople(input.notices ?? [])
+    eligiblePersonIds = eligiblePeople(input.notices ?? [], input.optedOut)
     if (eligiblePersonIds.length === 0) {
       throw new ProcessingNotAllowedError(
         meeting.id,
         step,
-        'no participant has been notified'
+        'no participant is eligible (notified and not opted out)'
       )
     }
   }

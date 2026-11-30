@@ -18,10 +18,10 @@ Delivered in small PRs, at most three open at a time.
 5. **Orca plugin.** Panel (meetings, switches, ledger, upload) and a palette
    command.
 6. **Speaker identification.** Voiceprint enrollment and matching, run locally
-   on server, for notified people only. Includes the template view and delete
+   on server, for notified people who did not opt out. Includes the template view and delete
    UI.
 7. **Face tracking.** Recorded video only, local ONNX models, notified people
-   only.
+   who did not opt out.
 8. **Laptop capture.** Recording from Orca desktop and uploading to tulsa.
 
 ## Mode B: live copilot (design only, no code yet)

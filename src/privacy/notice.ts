@@ -45,7 +45,7 @@ export function buildParticipantNotice(meeting: Meeting, opts: NoticeOptions): s
   if (opts.retention) lines.push(`- Retention: ${opts.retention}.`)
   lines.push('')
   if (s.voiceprints || s.faceTracking) {
-    lines.push('If you object to voice or face identification, or want your templates deleted, tell us and we will remove them.')
+    lines.push('If you object to voice or face identification, tell us: you will be excluded from it, and we can delete any template we hold.')
   }
   lines.push(`Questions, objections or deletion requests: ${opts.contact}.`)
   return lines.join('\n')
