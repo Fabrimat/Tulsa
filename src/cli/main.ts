@@ -18,6 +18,9 @@ Commands:
   report <meeting-id>                     Write report, action items and memory note
   delete <meeting-id>                     Delete a meeting and its stored data (not its memory note)
 
+  pills-eval [--model fake|claude] <fixture.json>...
+                                          Replay synthetic meetings through the pill engine
+
 Human-only privacy actions (deliberately not available over MCP):
   people                                  List people, opt-outs and template metadata
   lift-opt-out <person-id>                Lift a person's biometric opt-out
@@ -52,7 +55,8 @@ async function main(argv: string[]): Promise<number> {
       client: { type: 'string' },
       project: { type: 'string' },
       cloud: { type: 'string' },
-      at: { type: 'string' }
+      at: { type: 'string' },
+      model: { type: 'string' }
     }
   })
 
@@ -106,6 +110,36 @@ async function main(argv: string[]): Promise<number> {
       }
       case 'list': {
         console.log(JSON.stringify(app.store.listMeetings({ clientTag: values.client }), null, 2))
+        return 0
+      }
+      case 'pills-eval': {
+        if (positionals.length === 0) throw new Error('usage: tulsa pills-eval [--model fake|claude] <fixture.json>...')
+        const { loadFixture, runEval } = await import('../live/eval.ts')
+        const { FakePillModel } = await import('../live/pill-model.ts')
+        let model
+        if (values.model === 'claude') {
+          const { ClaudePillModel } = await import('../live/claude-pill-model.ts')
+          const { DEFAULT_MODEL } = await import('../report/anthropic.ts')
+          if (!app.config.llm.anthropicKey) throw new Error('ANTHROPIC_API_KEY is not set')
+          model = new ClaudePillModel({
+            apiKey: app.config.llm.anthropicKey,
+            model: app.config.pills.model ?? app.config.llm.model ?? DEFAULT_MODEL,
+            effort: app.config.pills.effort
+          })
+        } else model = new FakePillModel()
+        const fixtures = await Promise.all(positionals.map((p) => loadFixture(p)))
+        const r = await runEval(fixtures, model)
+        const pct = (n: number) => `${Math.round(n * 100)}%`
+        console.log(`model: ${model.name}`)
+        for (const f of r.fixtures) {
+          console.log(
+            `  ${f.name.padEnd(20)} pills ${String(f.pills.length).padStart(2)}  matched ${f.matched}/${f.expected}  false ${f.falsePills}  forbidden ${f.forbiddenHits.length}  calls ${f.stats.modelCalls}  late ${f.stats.dropped.late}`
+          )
+          for (const p of f.pills) console.log(`      [${Math.round(p.triggerAt / 1000)}s +${p.latencyMs}ms] ${p.kind}: ${p.text}`)
+        }
+        console.log(
+          `false pills/hour ${r.falsePillsPerHour.toFixed(1)}  precision ${pct(r.precision)}  recall ${pct(r.recall)}  latency p50 ${r.latencyP50}ms p95 ${r.latencyP95}ms  forbidden hits ${r.forbiddenHits}`
+        )
         return 0
       }
       case 'report': {

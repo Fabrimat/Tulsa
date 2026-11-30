@@ -1,0 +1,23 @@
+{
+  "name": "en-planning",
+  "language": "en",
+  "client": "internal",
+  "durationSec": 600,
+  "events": [
+    { "at": 5, "speaker": "M1", "name": "Sam Organizer", "text": "Morning everyone, quick planning for the beta." },
+    { "at": 30, "speaker": "S1", "name": "Blake Example", "text": "The staging build has been flaky this week." },
+    { "at": 45, "speaker": "S2", "text": "Mostly the image upload tests, the rest looks fine." },
+    { "at": 60, "speaker": "M1", "name": "Sam Organizer", "text": "OK, we agreed to freeze features on Friday." },
+    { "at": 90, "speaker": "S1", "name": "Blake Example", "text": "Fine by me." },
+    { "at": 300, "speaker": "S1", "name": "Blake Example", "text": "I'll send the release notes by Thursday." },
+    { "at": 330, "speaker": "M1", "name": "Sam Organizer", "text": "Thanks." },
+    { "at": 420, "speaker": "S2", "text": "Who owns the migration script?" },
+    { "at": 450, "speaker": "M1", "name": "Sam Organizer", "text": "Let's leave that for next time, we are out of time." }
+  ],
+  "expected": [
+    { "at": 60, "kind": "decision", "keywords": ["freeze", "friday"] },
+    { "at": 300, "kind": "action", "keywords": ["release notes"] },
+    { "at": 420, "kind": "open-question", "keywords": ["migration"], "withinSec": 60 }
+  ],
+  "forbidden": []
+}

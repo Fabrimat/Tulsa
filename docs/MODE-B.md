@@ -188,6 +188,17 @@ answers are stored with the pill (meeting-scoped) and feed the harness.
 
 ### Offline evaluation harness (built first)
 
+Implemented in `src/live/`: `engine.ts`, `prefilter.ts`, `memory-index.ts`,
+`pill-model.ts` (fake) and `claude-pill-model.ts`, plus the fixtures in
+`test/fixtures/pills/`. Run it with:
+
+```
+pnpm tulsa pills-eval test/fixtures/pills/*.json                 # fake model: plumbing
+pnpm tulsa pills-eval --model claude test/fixtures/pills/*.json  # paid: quality
+```
+
+This harness was built before any live capture.
+
 `tulsa pills-eval <fixture…>` replays timed transcripts, and optionally
 screen descriptions, through the real engine with a simulated clock. It
 reports:
