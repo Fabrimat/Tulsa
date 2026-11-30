@@ -7,7 +7,7 @@ import { MIC_LABEL } from '../stt/provider.ts'
 import { log } from '../util/log.ts'
 import { assign, fromBytes, toBytes, type Assignment } from './embedding.ts'
 import type { VoiceEmbedder } from './voice-embedder.ts'
-import { readWav, type PcmAudio } from './wav.ts'
+import { readWav, readWavRange, type PcmAudio } from './wav.ts'
 
 export class VoiceprintError extends Error {
   readonly status: number
@@ -67,10 +67,12 @@ export class VoiceprintService {
     return { meeting, transcript }
   }
 
-  async #audio(meetingId: Id): Promise<PcmAudio> {
+  async #audio(meetingId: Id, transcript?: Transcript): Promise<PcmAudio> {
     const dir = join(this.#o.store.mediaDir, meetingId)
     const files = await readdir(dir).catch(() => [] as string[])
-    const wav = files.find((f) => f.toLowerCase().endsWith('.wav'))
+    // The transcript names its own audio; older transcripts fall back to the first WAV.
+    const own = transcript?.audioFile && files.includes(transcript.audioFile) ? transcript.audioFile : undefined
+    const wav = own ?? files.find((f) => f.toLowerCase().endsWith('.wav'))
     if (!wav) {
       throw new VoiceprintError('Voice identification needs the meeting audio as WAV (the laptop recorder writes it)', 409)
     }
@@ -117,7 +119,7 @@ export class VoiceprintService {
       throw new VoiceprintError('This person is not eligible: record that they were notified, and they must not have opted out', 403)
     }
     if (!transcript.segments.some((s) => s.speaker === label)) throw new VoiceprintError(`Unknown speaker label "${label}"`)
-    const audio = await this.#audio(meetingId)
+    const audio = await this.#audio(meetingId, transcript)
     const speech = this.#speech(audio, transcript, label)
     if (speech.length < this.#o.minSeconds * audio.sampleRate) {
       throw new VoiceprintError(`Speaker ${label} says too little (needs ${this.#o.minSeconds}s)`)
@@ -150,12 +152,28 @@ export class VoiceprintService {
         .map((t) => ({ personId, embedding: fromBytes(store.loadTemplateData(t.id)) }))
     )
     if (candidates.length === 0 || labels.length === 0) return []
-    const audio = await readWav(wavPath)
-    const transcript: Transcript = { meetingId: meeting.id, segments, speakerNames: {}, producedBy: 'live', layout: 'mic-system', createdAt: '' }
     const embedded: { label: string; embedding: Float32Array }[] = []
     for (const label of labels) {
-      const speech = this.#speech(audio, transcript, label)
-      if (speech.length >= this.#o.minSeconds * audio.sampleRate) embedded.push({ label, embedding: await embedder.embed(speech, audio.sampleRate) })
+      // Only the label's own speech is read from disk (up to maxSeconds), never the whole WAV.
+      const parts: Float32Array[] = []
+      let rate = 16000
+      let total = 0
+      for (const s of segments) {
+        if (s.speaker !== label || total >= this.#o.maxSeconds) continue
+        const end = Math.min(s.end, s.start + (this.#o.maxSeconds - total))
+        const r = await readWavRange(wavPath, label === MIC_LABEL ? 0 : 1, s.start, end)
+        rate = r.sampleRate
+        parts.push(r.samples)
+        total += r.samples.length / r.sampleRate
+      }
+      if (total < this.#o.minSeconds) continue
+      const speech = new Float32Array(parts.reduce((n, p) => n + p.length, 0))
+      let at = 0
+      for (const p of parts) {
+        speech.set(p, at)
+        at += p.length
+      }
+      embedded.push({ label, embedding: await embedder.embed(speech, rate) })
     }
     return assign(embedded, candidates, this.#o.threshold).map((a) => ({ ...a, name: store.getPerson(a.personId)?.displayName ?? a.personId }))
   }
@@ -173,7 +191,7 @@ export class VoiceprintService {
     const labels = [...new Set(transcript.segments.map((s) => s.speaker))]
     if (candidates.length === 0) return { matches: [], skipped: labels }
 
-    const audio = await this.#audio(meetingId)
+    const audio = await this.#audio(meetingId, transcript)
     const embedded: { label: string; embedding: Float32Array }[] = []
     const skipped: string[] = []
     for (const label of labels) {

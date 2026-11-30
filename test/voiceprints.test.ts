@@ -178,3 +178,16 @@ describe('VoiceprintService eligibility details', () => {
     await expect(svc.enroll(m1.id, 'S2', ada.id)).rejects.toMatchObject({ status: 403 })
   })
 })
+
+describe('readWavRange', () => {
+  it('reads only the requested span of one channel', async () => {
+    const { readWavRange } = await import('../src/biometrics/wav.ts')
+    const p = join(dir, 'range.wav')
+    writeFileSync(p, WAV1)
+    const r = await readWavRange(p, 1, 8, 9)
+    expect(r.sampleRate).toBe(RATE)
+    expect(r.samples.length).toBe(RATE)
+    const full = parseWav(WAV1).channels[1]!
+    expect(r.samples[100]).toBeCloseTo(full[8 * RATE + 100]!, 4)
+  })
+})

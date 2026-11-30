@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { open, readFile } from 'node:fs/promises'
 
 export interface PcmAudio {
   sampleRate: number
@@ -83,4 +83,42 @@ export function encodeWav(audio: PcmAudio): Buffer {
   header.write('data', 36, 'ascii')
   header.writeUInt32LE(data.length, 40)
   return Buffer.concat([header, data])
+}
+
+/**
+ * Reads only [startSec, endSec) of one channel from a 16-bit PCM WAV, without loading the file.
+ * Used during live sessions, where the WAV grows for hours.
+ */
+export async function readWavRange(path: string, channel: number, startSec: number, endSec: number): Promise<{ sampleRate: number; samples: Float32Array }> {
+  const fh = await open(path, 'r')
+  try {
+    const head = Buffer.alloc(4096)
+    const { bytesRead } = await fh.read(head, 0, head.length, 0)
+    let offset = 12
+    let fmt: { channels: number; sampleRate: number } | undefined
+    let dataStart = -1
+    while (offset + 8 <= bytesRead) {
+      const id = head.toString('ascii', offset, offset + 4)
+      const size = head.readUInt32LE(offset + 4)
+      if (id === 'fmt ') fmt = { channels: head.readUInt16LE(offset + 10), sampleRate: head.readUInt32LE(offset + 12) }
+      if (id === 'data') {
+        dataStart = offset + 8
+        break
+      }
+      offset += 8 + size + (size % 2)
+    }
+    if (!fmt || dataStart < 0) throw new WavError('WAV header not found')
+    const frameBytes = fmt.channels * 2
+    const from = Math.max(0, Math.floor(startSec * fmt.sampleRate))
+    const to = Math.max(from, Math.floor(endSec * fmt.sampleRate))
+    const buf = Buffer.alloc((to - from) * frameBytes)
+    const read = (await fh.read(buf, 0, buf.length, dataStart + from * frameBytes)).bytesRead
+    const frames = Math.floor(read / frameBytes)
+    const samples = new Float32Array(frames)
+    const ch = Math.min(channel, fmt.channels - 1)
+    for (let i = 0; i < frames; i++) samples[i] = buf.readInt16LE(i * frameBytes + ch * 2) / 32768
+    return { sampleRate: fmt.sampleRate, samples }
+  } finally {
+    await fh.close()
+  }
 }

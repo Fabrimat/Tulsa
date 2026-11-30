@@ -4,7 +4,7 @@ import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { join } from 'node:path'
 import { WebSocketServer, type WebSocket, type RawData } from 'ws'
-import type { Id, Meeting, TranscriptSegment } from '../domain/types.ts'
+import type { Id, Meeting, Transcript, TranscriptSegment } from '../domain/types.ts'
 import { authorize, ProcessingNotAllowedError, type Authorization } from '../privacy/policy.ts'
 import type { Store } from '../store/store.ts'
 import { MIC_LABEL } from '../stt/provider.ts'
@@ -60,6 +60,8 @@ const MAX_FRAME = 64 * 1024
 const MAX_SCREEN_FRAME = 1024 * 1024
 /** At most one screen description per this interval. */
 const SCREEN_MIN_INTERVAL_MS = 5000
+/** The meeting's live audio file (continued on reconnect). */
+const LIVE_WAV = 'live.wav'
 const digest = (s: string) => createHash('sha256').update(s).digest()
 
 /**
@@ -174,9 +176,13 @@ class LiveSession {
   #identifyTimer: NodeJS.Timeout | null = null
   #identifyBusy = false
   #voiceRuns = 0
+  readonly #voiceTries = new Map<string, number>()
   #faceRuns = 0
   #framesDir: string | null = null
   #lastFaceFrameAt = -Infinity
+  /** Seconds of audio from earlier sessions of this meeting (reconnects). */
+  #offset = 0
+  #previous: Transcript | null = null
   #durationTimer: NodeJS.Timeout | null = null
   #policyTimer: NodeJS.Timeout | null = null
 
@@ -210,8 +216,15 @@ class LiveSession {
 
     const dir = join(store.mediaDir, m.id)
     await mkdir(dir, { recursive: true, mode: 0o700 })
-    this.#wav = new WavWriter(join(dir, `live-${Date.now()}.wav`), LIVE_SAMPLE_RATE, LIVE_CHANNELS)
+    // One live WAV per meeting: a session that reconnects after a drop continues it.
+    const previous = store.getTranscript(m.id)
+    if (previous && previous.audioFile !== LIVE_WAV) {
+      throw new ProcessingNotAllowedError(m.id, 'stt', 'this meeting already has a transcript from an upload or import; use a new meeting for live')
+    }
+    this.#previous = previous ?? null
+    this.#wav = new WavWriter(join(dir, LIVE_WAV), LIVE_SAMPLE_RATE, LIVE_CHANNELS)
     await this.#wav.open()
+    this.#offset = this.#wav.existingSeconds
 
     const memory = this.o.memoryRoot ? await MemoryIndex.load(this.o.memoryRoot, m.clientTag, { excludeMeetingId: m.id }) : MemoryIndex.empty()
     const names = store.getTranscript(m.id)?.speakerNames ?? {}
@@ -353,9 +366,22 @@ class LiveSession {
     const m = this.o.store.getMeeting(this.meeting.id) ?? this.meeting
     try {
       if (m.settings.voiceprints && this.o.voiceprints && this.#wav) {
-        const unnamed = [...new Set(this.#segments.map((s) => s.speaker))].filter((l) => !this.#voice.has(l))
-        const matches = await this.o.voiceprints.matchLive(m, this.#segments, this.#wav.path, unnamed).catch(() => [])
-        this.#voiceRuns++
+        // Labels still unnamed, each tried at most 3 times (people without a template never match).
+        const unnamed = [...new Set(this.#segments.map((s) => s.speaker))].filter((l) => !this.#voice.has(l) && (this.#voiceTries.get(l) ?? 0) < 3)
+        let matches: Awaited<ReturnType<VoiceprintService['matchLive']>> = []
+        let ran = false
+        if (unnamed.length > 0) {
+          try {
+            matches = await this.o.voiceprints.matchLive(m, this.#segments, this.#wav.path, unnamed)
+            ran = true
+          } catch {
+            // Not allowed right now (switch, eligibility) or audio not ready: nothing ran.
+          }
+        }
+        if (ran) {
+          this.#voiceRuns++
+          for (const l of unnamed) this.#voiceTries.set(l, (this.#voiceTries.get(l) ?? 0) + 1)
+        }
         for (const x of matches) this.#voice.set(x.label, { personId: x.personId, name: x.name })
         if (matches.length) this.#announce()
       }
@@ -366,8 +392,13 @@ class LiveSession {
           const batch = await mkdtemp(join(framesDir, '..', 'live-batch-'))
           for (const f of files) await rename(join(framesDir, f), join(batch, f)).catch(() => undefined)
           try {
-            const found = await this.o.faces.matchLive(m, batch).catch(() => [])
-            this.#faceRuns++
+            let found: Awaited<ReturnType<FaceService['matchLive']>> = []
+            try {
+              found = await this.o.faces.matchLive(m, batch)
+              this.#faceRuns++
+            } catch {
+              // Not allowed right now: nothing ran, and the batch is deleted below anyway.
+            }
             // The analysis took time: only write people still eligible right now.
             const eligible = new Set(this.#eligible('face-track'))
             const seen = found.filter((s) => eligible.has(s.personId))
@@ -442,7 +473,7 @@ class LiveSession {
     if (this.#ended) return
     const names = { ...(this.o.store.getTranscript(this.meeting.id)?.speakerNames ?? {}), ...this.#voiceNames() }
     const name = u.speaker === MIC_LABEL ? (this.o.ownerName ?? names[MIC_LABEL]) : names[u.speaker]
-    this.#segments.push({ speaker: u.speaker, start: u.start, end: u.end, text: u.text })
+    this.#segments.push({ speaker: u.speaker, start: u.start + this.#offset, end: u.end + this.#offset, text: u.text })
     const at = Date.now() - this.#startedAt
     this.send({ type: 'utterance', at, speaker: u.speaker, name, text: u.text })
     void this.#engine?.push({ type: 'utterance', at, speaker: u.speaker, name, text: u.text })
@@ -463,6 +494,7 @@ class LiveSession {
       // Refused or failed before any audio: nothing to finalize but the empty file.
       await this.#stt?.close().catch(() => undefined)
       await this.#wav?.close().catch(() => undefined)
+      if (this.#wav && this.#wav.bytes === 0) await rm(this.#wav.path, { force: true }).catch(() => undefined)
       return
     }
     const { store } = this.o
@@ -470,14 +502,17 @@ class LiveSession {
     await this.#stt?.close().catch(() => undefined)
     await this.#wav?.close().catch(() => undefined)
     if (!store.getMeeting(m.id)) return // deleted during the session: nothing to attach to
+    if (this.#wav && this.#wav.bytes === 0) await rm(this.#wav.path, { force: true }).catch(() => undefined)
     if (this.#segments.length > 0) {
-      this.#segments.sort((a, b) => a.start - b.start)
+      // A reconnect continues the meeting: earlier segments are kept, new ones follow them.
+      const segments = [...(this.#previous?.segments ?? []), ...this.#segments].sort((a, b) => a.start - b.start)
       store.saveTranscript({
         meetingId: m.id,
-        segments: this.#segments,
-        speakerNames: { ...(this.o.ownerName ? { [MIC_LABEL]: this.o.ownerName } : {}), ...this.#voiceNames() },
+        segments,
+        speakerNames: { ...(this.#previous?.speakerNames ?? {}), ...(this.o.ownerName ? { [MIC_LABEL]: this.o.ownerName } : {}), ...this.#voiceNames() },
         producedBy: `stt:${this.o.stt.name}`,
         layout: 'mic-system',
+        audioFile: LIVE_WAV,
         createdAt: nowIso()
       })
       store.setMeetingStatus(m.id, 'transcribed')

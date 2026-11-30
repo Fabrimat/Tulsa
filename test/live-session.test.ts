@@ -295,3 +295,80 @@ describe('LiveSessions robustness', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 })
+
+describe('LiveSessions continuity', () => {
+  let dir: string
+  let store: Store
+  let server: Server
+  let live: LiveSessions
+  let url: string
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'tulsa-live-cont-'))
+    store = new Store({ dataDir: dir })
+    live = new LiveSessions({
+      store,
+      stt: new FakeStreamingStt([{ afterBytes: 6400, speaker: 'S1', start: 0, end: 1, text: 'Something said.' }]),
+      pillModel: new FakePillModel(),
+      token: new Secret(TOKEN)
+    })
+    server = createServer()
+    server.on('upgrade', (req, socket, head) => {
+      if (!live.handleUpgrade(req, socket, head)) socket.destroy()
+    })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    url = `ws://127.0.0.1:${(server.address() as AddressInfo).port}/live`
+  })
+  afterEach(async () => {
+    await live.close()
+    await new Promise((r) => server.close(r))
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  async function run(meetingId: string, audioBytes: number) {
+    const ws = new WebSocket(url)
+    const msgs: ServerMessage[] = []
+    ws.on('message', (d) => msgs.push(JSON.parse(String(d))))
+    const closed = new Promise<number>((r) => ws.once('close', (c) => r(c)))
+    await new Promise((r) => ws.once('open', r))
+    ws.send(JSON.stringify({ type: 'hello', token: TOKEN, meetingId }))
+    const t0 = Date.now()
+    while (!msgs.some((m) => m.type === 'ready' || m.type === 'error') && Date.now() - t0 < 2000) await new Promise((r) => setTimeout(r, 10))
+    if (msgs.some((m) => m.type === 'ready')) {
+      if (audioBytes) ws.send(Buffer.concat([Buffer.from([FRAME_AUDIO]), Buffer.alloc(audioBytes, 3)]))
+      await new Promise((r) => setTimeout(r, 50))
+      ws.send(JSON.stringify({ type: 'stop' }))
+    }
+    return { msgs, code: await closed }
+  }
+
+  it('a reconnect continues the same WAV and transcript instead of replacing them', async () => {
+    const m = store.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false } })
+    await run(m.id, 32000) // 0.5 s
+    await run(m.id, 32000) // 0.5 s more
+    const t = store.getTranscript(m.id)!
+    expect(t.audioFile).toBe('live.wav')
+    expect(t.segments).toHaveLength(2)
+    expect(t.segments[1]!.start).toBeCloseTo(0.5, 2) // offset by the first session's audio
+    const wav = parseWav(readFileSync(join(dir, 'media', m.id, 'live.wav')))
+    expect(wav.channels[0]!.length).toBe(16000) // 1 s in one file
+  })
+
+  it('leaves no empty WAV behind and refuses meetings already transcribed from an upload', async () => {
+    const silent = store.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false } })
+    await run(silent.id, 0)
+    expect(readdirSync(join(dir, 'media', silent.id))).toEqual([])
+    const uploaded = store.createMeeting({ title: 'y', clientTag: 'internal', settings: { cloudProcessing: false } })
+    store.saveTranscript({ meetingId: uploaded.id, segments: [], speakerNames: {}, producedBy: 'import:vtt', createdAt: 'now' })
+    const r = await run(uploaded.id, 0)
+    expect(r.code).toBe(4005)
+    expect(r.msgs.find((x) => x.type === 'error')).toMatchObject({ message: expect.stringContaining('use a new meeting') })
+  })
+})
+
+describe('DeepgramStreaming language', () => {
+  it('sends the configured language (streaming has no detection)', () => {
+    expect(new DeepgramStreaming({ apiKey: new Secret('k'), language: 'multi' }).url()).toContain('language=multi')
+    expect(new DeepgramStreaming({ apiKey: new Secret('k'), language: 'it' }).url()).toContain('language=it')
+  })
+})

@@ -1,4 +1,4 @@
-import { open, type FileHandle } from 'node:fs/promises'
+import { open, stat, type FileHandle } from 'node:fs/promises'
 
 /**
  * Writes a 16-bit PCM WAV as audio arrives; the header sizes are fixed up on close, so the file
@@ -19,8 +19,22 @@ export class WavWriter {
     this.channels = channels
   }
 
+  /** Seconds of audio already in the file when it was opened (0 for a new file). */
+  existingSeconds = 0
+
+  /**
+   * Opens for writing. An existing file (a live session that reconnects) is continued, not
+   * replaced: new audio is appended after what is there.
+   */
   async open(): Promise<void> {
-    this.#fh = await open(this.path, 'wx', 0o600)
+    const existing = await stat(this.path).catch(() => null)
+    if (existing && existing.size >= 44) {
+      this.#fh = await open(this.path, 'r+')
+      this.#bytes = existing.size - 44
+      this.existingSeconds = this.#bytes / (this.sampleRate * this.channels * 2)
+      return
+    }
+    this.#fh = await open(this.path, 'w', 0o600)
     await this.#fh.write(this.#header(0), 0, 44, 0)
   }
 
