@@ -27,31 +27,7 @@ Delivered in small PRs, at most three open at a time.
    Tulsa transcribes each channel separately: the mic is "me", the system
    channel is diarized.
 
-## Mode B: live copilot (design only, no code yet)
+## Mode B: live copilot (started 2026-11-30)
 
-Gate: start only after about 10 real meetings have gone through Mode A, so its
-prompts, notes and action items are proven.
-
-Concept: during a meeting, short on-screen "pills" in Orca desktop. Examples:
-a decision just made, an action item with its owner, a question that is still
-open, a fact pulled from memory ("last time with this client we agreed X").
-
-What Mode A already keeps open for it:
-- **Streaming ingest.** `SttProvider` is an adapter. A streaming variant (the
-  Deepgram live websocket) can emit the same `TranscriptSegment` shape
-  incrementally.
-- **Speaker identification.** `VoiceprintExtractor` and `FaceTracker` work on
-  spans or frames, not whole files, so live audio and video frames can reuse
-  them. Enrolled templates and notified records are shared with Mode A.
-- **The same switches and ledger.** A live session is a `Meeting` with the same
-  `ProcessingSettings`. Each live step goes through `authorize()` and writes
-  `ProcessingEvent`s, so Mode B gets the same visibility.
-- **Pills reuse report types.** A pill is a `Decision`, a proposed
-  `ActionItem` or a memory hit. At the end of the meeting the accumulated items
-  become the normal Mode A report.
-- **Capture already on the laptop.** Mode B's audio and video capture extends
-  the laptop recording from slice 8. server keeps processing.
-
-Open questions for Mode B: latency budget per pill, how the notice text changes
-for live identification, and whether pills are visible only to the user or
-shareable.
+the user decided to start Mode B without waiting for real-meeting tests of
+Mode A. The design, PR plan and open decisions are in [MODE-B.md](MODE-B.md).

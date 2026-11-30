@@ -5,8 +5,8 @@ transcript with speakers, a report (summary, decisions, action items), a
 distilled note in central memory, and action items proposed to the user as Orca
 bot items. Nothing goes to agents or external tools until he approves it.
 
-This document covers Mode A (after the meeting). Mode B (live copilot) is in
-[ROADMAP.md](ROADMAP.md).
+This document covers Mode A (after the meeting). Mode B (the live copilot) is
+designed in [MODE-B.md](MODE-B.md).
 
 ## Principles
 
