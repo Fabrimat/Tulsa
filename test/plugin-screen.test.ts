@@ -58,6 +58,9 @@ describe('face frame capture args', () => {
     expect(vf).toContain('fps=1/10')
     expect(vf).not.toContain('scene')
     expect(a).toContain('title=Zoom Meeting')
+  })
+})
+
 describe('screen capture failures are not silent', () => {
   it('reports ffmpeg exiting at start (e.g. no window with that title)', async () => {
     const cap = new ScreenCapture(() =>
