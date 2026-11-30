@@ -110,3 +110,22 @@ describe('offline harness (fake model: plumbing, not quality)', () => {
     expect(r.matched).toBe(2)
   })
 })
+
+describe('long meeting (75 min synthetic)', () => {
+  it('keeps model calls, pills and prompt size bounded', async () => {
+    const model = new FakePillModel({ latencyMs: 800 })
+    const e = new PillEngine({ model, memory: MemoryIndex.empty(), header: 'Client: internal.', maxContextLines: 400 })
+    const minutes = 75
+    for (let s = 0; s < minutes * 60; s += 6) {
+      // Mostly chatter, a decision every 10 minutes, a commitment every 7.
+      const text = s % 600 === 0 ? `We agreed on item ${s / 600} for the release.` : s % 420 === 0 ? `I'll handle task ${s / 420} by Friday.` : `Discussing detail number ${s} of the plan.`
+      await e.push({ type: 'utterance', at: s * 1000, speaker: s % 12 === 0 ? 'S1' : 'S2', text })
+    }
+    const hours = minutes / 60
+    expect(e.stats.events).toBe(750)
+    expect(e.stats.modelCalls / hours).toBeLessThan(30) // pre-filter: most lines never reach the model
+    expect(e.stats.pills / hours).toBeLessThanOrEqual(8)
+    expect(e.stats.checkpoints).toBeGreaterThan(0)
+    expect(e.stats.maxContextChars).toBeLessThan(30_000)
+  })
+})
