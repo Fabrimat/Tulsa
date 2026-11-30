@@ -67,10 +67,12 @@ export class VoiceprintService {
     return { meeting, transcript }
   }
 
-  async #audio(meetingId: Id): Promise<PcmAudio> {
+  async #audio(meetingId: Id, transcript?: Transcript): Promise<PcmAudio> {
     const dir = join(this.#o.store.mediaDir, meetingId)
     const files = await readdir(dir).catch(() => [] as string[])
-    const wav = files.find((f) => f.toLowerCase().endsWith('.wav'))
+    // The transcript names its own audio; older transcripts fall back to the first WAV.
+    const own = transcript?.audioFile && files.includes(transcript.audioFile) ? transcript.audioFile : undefined
+    const wav = own ?? files.find((f) => f.toLowerCase().endsWith('.wav'))
     if (!wav) {
       throw new VoiceprintError('Voice identification needs the meeting audio as WAV (the laptop recorder writes it)', 409)
     }
@@ -117,7 +119,7 @@ export class VoiceprintService {
       throw new VoiceprintError('This person is not eligible: record that they were notified, and they must not have opted out', 403)
     }
     if (!transcript.segments.some((s) => s.speaker === label)) throw new VoiceprintError(`Unknown speaker label "${label}"`)
-    const audio = await this.#audio(meetingId)
+    const audio = await this.#audio(meetingId, transcript)
     const speech = this.#speech(audio, transcript, label)
     if (speech.length < this.#o.minSeconds * audio.sampleRate) {
       throw new VoiceprintError(`Speaker ${label} says too little (needs ${this.#o.minSeconds}s)`)
@@ -143,7 +145,7 @@ export class VoiceprintService {
     const labels = [...new Set(transcript.segments.map((s) => s.speaker))]
     if (candidates.length === 0) return { matches: [], skipped: labels }
 
-    const audio = await this.#audio(meetingId)
+    const audio = await this.#audio(meetingId, transcript)
     const embedded: { label: string; embedding: Float32Array }[] = []
     const skipped: string[] = []
     for (const label of labels) {

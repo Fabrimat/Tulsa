@@ -154,6 +154,7 @@ export class IngestService {
         speakerNames: layout === 'mic-system' && this.#deps.ownerName ? { [MIC_LABEL]: this.#deps.ownerName } : {},
         producedBy: `stt:${stt.name}`,
         layout,
+        audioFile: basename(path),
         createdAt: nowIso()
       }
       store.saveTranscript(transcript)
