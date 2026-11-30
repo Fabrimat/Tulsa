@@ -71,7 +71,7 @@ export interface AuthorizeInput {
   location: ProcessingLocation
   /** Required for biometric steps. */
   notices?: readonly ParticipantNotice[]
-  /** People who refused or withdrew in any meeting (`Store.biometricOptOuts()`). */
+  /** Required for biometric steps: `Store.biometricOptOuts()`. Missing means refusal (fail closed). */
   optedOut?: readonly Id[]
 }
 
@@ -94,6 +94,9 @@ export function authorize(input: AuthorizeInput): Authorization {
     }
     if (step === 'face-track' && !s.faceTracking) {
       throw new ProcessingNotAllowedError(meeting.id, step, 'face tracking is off for this meeting')
+    }
+    if (!input.optedOut) {
+      throw new ProcessingNotAllowedError(meeting.id, step, 'the opt-out list was not provided')
     }
     eligiblePersonIds = eligiblePeople(input.notices ?? [], input.optedOut)
     if (eligiblePersonIds.length === 0) {

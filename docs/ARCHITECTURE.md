@@ -133,9 +133,11 @@ and compliance is the user's responsibility. the user's decisions of 2026-11-30:
   voice and face templates for people recorded as notified, with consent
   `unknown` or `given`.
 - `refused` or `withdrawn` excludes the person: no template creation and no
-  matching. An opt-out recorded in any meeting follows the person:
-  `Store.biometricOptOuts()` feeds `authorize()`, and `saveTemplate()` refuses
-  to create a template for them.
+  matching. The opt-out is stored on the person (`people.biometric_opt_out_at`),
+  so it follows them into every meeting and survives meeting deletion. Only an
+  explicit `given` lifts it. `authorize()` requires the opt-out list for
+  biometric steps and fails closed without it. `saveTemplate()` refuses to
+  create a template for an opted-out person.
 - People not recorded as notified stay anonymous speaker labels.
 
 Templates a person already had are kept until the user deletes them (per person

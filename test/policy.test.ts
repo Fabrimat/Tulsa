@@ -60,7 +60,13 @@ describe('authorize', () => {
     s.recordConsent(m.id, withdrawn.id, 'withdrawn')
     s.recordConsent(m.id, notNotified.id, 'given')
 
-    const a = authorize({ meeting: m, step: 'voiceprint-match', location: 'local', notices: s.listNotices(m.id) })
+    const a = authorize({
+      meeting: m,
+      step: 'voiceprint-match',
+      location: 'local',
+      notices: s.listNotices(m.id),
+      optedOut: s.biometricOptOuts()
+    })
     expect([...a.eligiblePersonIds].sort()).toEqual([unknown.id, given.id].sort())
   })
 
@@ -91,9 +97,40 @@ describe('authorize', () => {
       clientTag: 'internal',
       settings: { cloudProcessing: false, faceTracking: true }
     })
-    expect(() => authorize({ meeting: m, step: 'face-track', location: 'local', notices: [] })).toThrow(
+    expect(() => authorize({ meeting: m, step: 'face-track', location: 'local', notices: [], optedOut: [] })).toThrow(
       /no participant is eligible/
     )
+  })
+
+  it('fails closed when the opt-out list is missing', () => {
+    const s = memoryStore()
+    const m = s.createMeeting({
+      title: 'Sync',
+      clientTag: 'internal',
+      settings: { cloudProcessing: false, voiceprints: true }
+    })
+    const p = s.createPerson('Ada Example')
+    s.recordNotified(m.id, p.id, 'email')
+    expect(() =>
+      authorize({ meeting: m, step: 'voiceprint-match', location: 'local', notices: s.listNotices(m.id) })
+    ).toThrow(/opt-out list was not provided/)
+  })
+
+  it('an opt-out survives deleting the meeting it was recorded in; explicit re-consent lifts it', () => {
+    const s = memoryStore()
+    const settings = { cloudProcessing: false, voiceprints: true }
+    const m1 = s.createMeeting({ title: 'One', clientTag: 'internal', settings })
+    const p = s.createPerson('Ada Example')
+    s.recordConsent(m1.id, p.id, 'withdrawn')
+    s.deleteMeeting(m1.id)
+    expect(s.biometricOptOuts()).toEqual([p.id])
+    const m2 = s.createMeeting({ title: 'Two', clientTag: 'internal', settings })
+    s.recordNotified(m2.id, p.id, 'email')
+    expect(() =>
+      authorize({ meeting: m2, step: 'voiceprint-match', location: 'local', notices: s.listNotices(m2.id), optedOut: s.biometricOptOuts() })
+    ).toThrow(/no participant is eligible/)
+    s.recordConsent(m2.id, p.id, 'given')
+    expect(s.biometricOptOuts()).toEqual([])
   })
 
   it('requireStep rejects an authorization for another step', () => {
