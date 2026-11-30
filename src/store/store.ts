@@ -239,6 +239,17 @@ export class Store {
     return this.#cipher
   }
 
+  /** People who refused or withdrew biometric consent in any meeting. */
+  biometricOptOuts(): Id[] {
+    return (
+      this.db
+        .prepare(
+          "SELECT DISTINCT person_id FROM notices WHERE biometric_consent IN ('refused', 'withdrawn')"
+        )
+        .all() as Row[]
+    ).map((r) => str(r.person_id))
+  }
+
   saveTemplate(input: {
     personId: Id
     kind: BiometricKind
@@ -247,6 +258,9 @@ export class Store {
     sourceMeetingId?: Id
   }): BiometricTemplateInfo {
     const cipher = this.#requireCipher()
+    if (this.biometricOptOuts().includes(input.personId)) {
+      throw new Error('This person refused or withdrew biometric consent; no template may be created')
+    }
     const info: BiometricTemplateInfo = {
       id: newId(),
       personId: input.personId,
