@@ -39,6 +39,7 @@ describe('PillEngine', () => {
     const calls: string[] = []
     const model: PillModel = {
       name: 'gated',
+      location: 'local',
       decide: async (req) => {
         calls.push(req.trigger)
         await gate

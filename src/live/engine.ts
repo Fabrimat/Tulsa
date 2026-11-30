@@ -180,7 +180,9 @@ export class PillEngine {
         },
         ctrl.signal
       )
-    } catch {
+    } catch (err) {
+      // A spending cap is not a model error: stop the run (the harness reports the spend).
+      if ((err as Error).name === 'BudgetExceededError') throw err
       this.#busyUntil = Math.max(this.#busyUntil, deadline)
       this.stats.dropped[ctrl.signal.aborted ? 'late' : 'model-error']++
       return null

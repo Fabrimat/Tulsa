@@ -203,7 +203,7 @@ class LiveSession {
     const m = this.meeting
     // Every live step is authorized up front; the ledger gets one row per step per session.
     const sttAuth = authorize({ meeting: m, step: 'stt', location: stt.location })
-    authorize({ meeting: m, step: 'live-pills', location: pillModel.name.startsWith('claude') ? 'cloud:anthropic' : 'local' })
+    authorize({ meeting: m, step: 'live-pills', location: pillModel.location })
 
     if (this.o.screen && m.settings.screenCapture) {
       try {
@@ -462,7 +462,7 @@ class LiveSession {
     try {
       if (!current) throw new Error('meeting deleted')
       authorize({ meeting: current, step: 'stt', location: this.o.stt.location })
-      authorize({ meeting: current, step: 'live-pills', location: this.o.pillModel.name.startsWith('claude') ? 'cloud:anthropic' : 'local' })
+      authorize({ meeting: current, step: 'live-pills', location: this.o.pillModel.location })
     } catch {
       this.send({ type: 'error', message: 'the meeting settings no longer allow the live session' })
       void this.end().finally(() => this.ws.close(4005, 'settings changed'))
@@ -521,7 +521,7 @@ class LiveSession {
       store.recordProcessing({
         meetingId: m.id,
         step: 'live-pills',
-        location: this.o.pillModel.name.startsWith('claude') ? 'cloud:anthropic' : 'local',
+        location: this.o.pillModel.location,
         detail: `${this.#pills.length} pill(s), ${this.#engine.stats.modelCalls} model call(s), ${this.#engine.stats.dropped.late} late`
       })
     }

@@ -168,6 +168,17 @@ the deadline passes. **A late pill is dropped, never shown late.**
 - The model id comes from config. Using a smaller model than the default for
   the 5 s budget is the user's decision, and is measured on the harness first.
 
+**Pill model (the user, 2026-11-30): OpenAI GPT-6 Luna** (`gpt-6-luna`).
+- It's OpenAI's efficient model ($0.10 in, $0.50 out per 1M tokens), with
+  structured outputs and reasoning effort `none` for latency.
+- It sits behind the same `PillModel` adapter (`src/live/openai-pill-model.ts`,
+  `src/llm/openai.ts`). With `TULSA_PILL_PROVIDER=auto` it is used when
+  `OPENAI_API_KEY` is set.
+- The report stays on the default Claude model. An OpenAI report provider
+  exists (`TULSA_LLM_PROVIDER=openai`) but is not the default.
+- Paid harness runs go through a spend meter that stops at the budget
+  (`--budget-usd`, default 5).
+
 **Context and prompt caching.**
 - Stable instructions come first.
 - The meeting header comes next: client, project, participant labels and

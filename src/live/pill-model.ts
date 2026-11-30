@@ -1,6 +1,7 @@
 import type { MemoryHit } from './memory-index.ts'
 import type { Signal } from './prefilter.ts'
 import type { PillKind } from './types.ts'
+import type { ProcessingLocation } from '../domain/types.ts'
 
 export interface PillRequest {
   /** Stable for the whole session: client, project, participants. */
@@ -32,6 +33,8 @@ export interface PillModelResult {
 /** Decides whether something deserves a pill. Read-only: no tools, nothing written anywhere. */
 export interface PillModel {
   readonly name: string
+  /** Where meeting text goes when this model runs (ledger and authorize()). */
+  readonly location: ProcessingLocation
   decide(req: PillRequest, signal: AbortSignal): Promise<PillModelResult>
 }
 
@@ -41,6 +44,7 @@ export interface PillModel {
  */
 export class FakePillModel implements PillModel {
   readonly name = 'fake-pills@1'
+  readonly location = 'local' as const
   readonly #latencyMs: number
   calls = 0
 

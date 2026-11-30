@@ -12,6 +12,8 @@ import { ReportService } from './report/service.ts'
 import { DEFAULT_MODEL } from './report/anthropic.ts'
 import { ClaudePillModel } from './live/claude-pill-model.ts'
 import { FakePillModel, type PillModel } from './live/pill-model.ts'
+import { OpenAIPillModel } from './live/openai-pill-model.ts'
+import { OpenAIClient } from './llm/openai.ts'
 import { DeepgramStreaming, FakeStreamingStt, type StreamingStt } from './live/streaming-stt.ts'
 import { ClaudeScreenDescriber, FakeScreenDescriber, type ScreenDescriber } from './live/screen-describer.ts'
 import { Store } from './store/store.ts'
@@ -67,14 +69,7 @@ export function createApp(
       config.stt.provider === 'deepgram' && config.stt.deepgramKey
         ? new DeepgramStreaming({ apiKey: config.stt.deepgramKey, language: config.liveLanguage })
         : new FakeStreamingStt(),
-    pillModel:
-      config.llm.provider === 'anthropic' && config.llm.anthropicKey
-        ? new ClaudePillModel({
-            apiKey: config.llm.anthropicKey,
-            model: config.pills.model ?? config.llm.model ?? DEFAULT_MODEL,
-            effort: config.pills.effort
-          })
-        : new FakePillModel(),
+    pillModel: createPillModel(config),
     screen:
       config.llm.provider === 'anthropic' && config.llm.anthropicKey
         ? new ClaudeScreenDescriber({ apiKey: config.llm.anthropicKey, model: config.llm.model ?? DEFAULT_MODEL })
@@ -95,4 +90,20 @@ function lazySherpa(modelPath: string): VoiceEmbedder {
       return real.embed(samples, rate)
     }
   }
+}
+
+/**
+ * Live pill model. "auto": OpenAI (GPT-6 Luna, the user's choice) when its key is set, else
+ * Claude when its key is set, else the fake. The report model is chosen separately.
+ */
+export function createPillModel(config: TulsaConfig): PillModel {
+  const p = config.pills.provider
+  const openai = config.openai.apiKey
+  if ((p === 'openai' || p === 'auto') && openai) {
+    return new OpenAIPillModel({ client: new OpenAIClient({ apiKey: openai }), model: config.pills.model ?? config.openai.model, effort: 'none' })
+  }
+  if ((p === 'anthropic' || p === 'auto') && config.llm.anthropicKey) {
+    return new ClaudePillModel({ apiKey: config.llm.anthropicKey, model: config.pills.model ?? config.llm.model ?? DEFAULT_MODEL, effort: config.pills.effort })
+  }
+  return new FakePillModel()
 }

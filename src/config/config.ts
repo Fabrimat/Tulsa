@@ -15,7 +15,10 @@ const EnvSchema = z.object({
   TULSA_API_TOKEN: z.string().min(16).optional(),
   TULSA_TEMPLATE_KEY: z.string().optional(),
   TULSA_STT_PROVIDER: z.enum(['deepgram', 'fake']).default('deepgram'),
-  TULSA_LLM_PROVIDER: z.enum(['anthropic', 'fake']).default('anthropic'),
+  TULSA_LLM_PROVIDER: z.enum(['anthropic', 'openai', 'fake']).default('anthropic'),
+  TULSA_PILL_PROVIDER: z.enum(['auto', 'openai', 'anthropic', 'fake']).default('auto'),
+  OPENAI_API_KEY: z.string().optional(),
+  TULSA_OPENAI_MODEL: z.string().default('gpt-6-luna'),
   TULSA_ANTHROPIC_MODEL: z.string().optional(),
   TULSA_ORCA_BOT: z.string().optional(),
   TULSA_OWNER_NAME: z.string().max(120).optional(),
@@ -41,7 +44,9 @@ export interface TulsaConfig {
   apiToken?: Secret
   templateKey?: Secret
   stt: { provider: 'deepgram' | 'fake'; deepgramKey?: Secret; deepgramBaseUrl: string }
-  llm: { provider: 'anthropic' | 'fake'; anthropicKey?: Secret; model?: string }
+  llm: { provider: 'anthropic' | 'openai' | 'fake'; anthropicKey?: Secret; model?: string }
+  /** OpenAI: the user's choice for live pills (GPT-6 Luna) and an optional report provider. */
+  openai: { apiKey?: Secret; model: string }
   /** Orca bot that receives proposed action items as bot items. */
   orcaBot?: string
   /** Display name of the person recording (the mic channel of laptop recordings). */
@@ -51,7 +56,7 @@ export interface TulsaConfig {
   /** Mode B streaming speech-to-text language ("multi" or a code such as "it"). */
   liveLanguage: string
   /** Mode B pill decisions: model id (default: the report model) and effort. */
-  pills: { model?: string; effort: 'low' | 'medium' | 'high' }
+  pills: { provider: 'auto' | 'openai' | 'anthropic' | 'fake'; model?: string; effort: 'low' | 'medium' | 'high' }
   /** Face analyzer: "docker" (the face-analyzer container) or "fake". Unset: faces off. */
   face: { analyzer?: 'fake' | 'docker'; threshold: number; image: string; fps: number }
 }
@@ -96,7 +101,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TulsaConfig {
     orcaBot: e.TULSA_ORCA_BOT,
     ownerName: e.TULSA_OWNER_NAME,
     liveLanguage: e.TULSA_LIVE_LANGUAGE,
-    pills: { model: e.TULSA_PILL_MODEL, effort: e.TULSA_PILL_EFFORT },
+    openai: { apiKey: secret(e.OPENAI_API_KEY), model: e.TULSA_OPENAI_MODEL },
+    pills: { provider: e.TULSA_PILL_PROVIDER, model: e.TULSA_PILL_MODEL, effort: e.TULSA_PILL_EFFORT },
     face: { analyzer: e.TULSA_FACE_ANALYZER, threshold: e.TULSA_FACE_THRESHOLD, image: e.TULSA_FACE_IMAGE, fps: e.TULSA_FACE_FPS },
     voice: { model: e.TULSA_VOICE_MODEL ? expandHome(e.TULSA_VOICE_MODEL) : undefined, threshold: e.TULSA_VOICE_THRESHOLD }
   }

@@ -18,7 +18,9 @@ Commands:
   report <meeting-id>                     Write report, action items and memory note
   delete <meeting-id>                     Delete a meeting and its stored data (not its memory note)
 
-  pills-eval [--model fake|claude] <fixture.json>...
+  pills-eval [--model fake|claude|openai] [--budget-usd 5] [--repeat N] <fixture.json>...
+                                          (openai stops at the budget and reports spend)
+  openai-models [--filter luna]           List OpenAI models available to OPENAI_API_KEY
                                           Replay synthetic meetings through the pill engine
 
 Human-only privacy actions (deliberately not available over MCP):
@@ -56,7 +58,10 @@ async function main(argv: string[]): Promise<number> {
       project: { type: 'string' },
       cloud: { type: 'string' },
       at: { type: 'string' },
-      model: { type: 'string' }
+      model: { type: 'string' },
+      'budget-usd': { type: 'string' },
+      repeat: { type: 'string' },
+      filter: { type: 'string' }
     }
   })
 
@@ -133,7 +138,18 @@ async function main(argv: string[]): Promise<number> {
         const { loadFixture, runEval } = await import('../live/eval.ts')
         const { FakePillModel } = await import('../live/pill-model.ts')
         let model
-        if (values.model === 'claude') {
+        let meter: import('../llm/openai.ts').CostMeter | undefined
+        if (values.model === 'openai') {
+          const { OpenAIClient, CostMeter } = await import('../llm/openai.ts')
+          const { OpenAIPillModel } = await import('../live/openai-pill-model.ts')
+          if (!app.config.openai.apiKey) throw new Error('OPENAI_API_KEY is not set (put it in ~/.config/tulsa/env)')
+          meter = new CostMeter(Number(values['budget-usd'] ?? 5))
+          model = new OpenAIPillModel({
+            client: new OpenAIClient({ apiKey: app.config.openai.apiKey, meter }),
+            model: app.config.pills.model ?? app.config.openai.model,
+            effort: 'none'
+          })
+        } else if (values.model === 'claude') {
           const { ClaudePillModel } = await import('../live/claude-pill-model.ts')
           const { DEFAULT_MODEL } = await import('../report/anthropic.ts')
           if (!app.config.llm.anthropicKey) throw new Error('ANTHROPIC_API_KEY is not set')
@@ -143,8 +159,19 @@ async function main(argv: string[]): Promise<number> {
             effort: app.config.pills.effort
           })
         } else model = new FakePillModel()
-        const fixtures = await Promise.all(positionals.map((p) => loadFixture(p)))
-        const r = await runEval(fixtures, model)
+        const once = await Promise.all(positionals.map((p) => loadFixture(p)))
+        const repeat = Math.max(1, Math.min(20, Number(values.repeat ?? 1)))
+        const fixtures = Array.from({ length: repeat }, () => once).flat()
+        let r
+        try {
+          r = await runEval(fixtures, model)
+        } catch (err) {
+          if ((err as Error).name !== 'BudgetExceededError') throw err
+          console.log(`stopped: ${(err as Error).message}`)
+          return 1
+        } finally {
+          if (meter) console.log(`spend: ${meter.spentUsd.toFixed(4)} USD over ${meter.calls} call(s); tokens in ${meter.usage.promptTokens} (cached ${meter.usage.cachedTokens}), out ${meter.usage.completionTokens}`)
+        }
         const pct = (n: number) => `${Math.round(n * 100)}%`
         console.log(`model: ${model.name}`)
         for (const f of r.fixtures) {
@@ -156,6 +183,14 @@ async function main(argv: string[]): Promise<number> {
         console.log(
           `false pills/hour ${r.falsePillsPerHour.toFixed(1)}  precision ${pct(r.precision)}  recall ${pct(r.recall)}  latency p50 ${r.latencyP50}ms p95 ${r.latencyP95}ms  forbidden hits ${r.forbiddenHits}`
         )
+        return 0
+      }
+      case 'openai-models': {
+        const { OpenAIClient } = await import('../llm/openai.ts')
+        if (!app.config.openai.apiKey) throw new Error('OPENAI_API_KEY is not set (put it in ~/.config/tulsa/env)')
+        const ids = await new OpenAIClient({ apiKey: app.config.openai.apiKey }).listModels()
+        const f = values.filter?.toLowerCase()
+        console.log(ids.filter((id) => !f || id.toLowerCase().includes(f)).join('\n'))
         return 0
       }
       case 'report': {
