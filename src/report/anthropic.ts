@@ -3,6 +3,7 @@ import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod'
 import { z } from 'zod'
 import { requireStep, type Authorization } from '../privacy/policy.ts'
 import type { Secret } from '../util/secret.ts'
+import { untrusted } from '../util/prompt.ts'
 import { LlmError, renderTranscript, type LlmProvider, type ReportDraft, type SummarizeInput } from './llm.ts'
 
 export const DEFAULT_MODEL = 'claude-opus-5-5'
@@ -50,7 +51,7 @@ export class AnthropicProvider implements LlmProvider {
   async summarize(auth: Authorization, input: SummarizeInput): Promise<ReportDraft> {
     requireStep(auth, 'llm-report')
     const { meeting, transcript } = input
-    const header = `Meeting: ${meeting.title}\nDate: ${meeting.occurredAt.slice(0, 10)}\nClient: ${meeting.clientTag}`
+    const header = `Meeting: ${untrusted(meeting.title)}\nDate: ${meeting.occurredAt.slice(0, 10)}\nClient: ${meeting.clientTag}`
     let response
     try {
       response = await this.#client.beta.messages.parse({
@@ -63,7 +64,7 @@ export class AnthropicProvider implements LlmProvider {
         messages: [
           {
             role: 'user',
-            content: `${header}\n\n<transcript>\n${renderTranscript(transcript)}\n</transcript>`
+            content: `${header}\n\n<transcript>\n${untrusted(renderTranscript(transcript))}\n</transcript>`
           }
         ]
       })

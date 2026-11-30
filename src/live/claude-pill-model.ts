@@ -2,6 +2,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod'
 import { z } from 'zod'
 import type { Secret } from '../util/secret.ts'
+import { untrusted } from '../util/prompt.ts'
 import type { PillModel, PillModelResult, PillRequest } from './pill-model.ts'
 
 const Decision = z.object({
@@ -37,7 +38,7 @@ export class ClaudePillModel implements PillModel {
 
   async decide(req: PillRequest, signal: AbortSignal): Promise<PillModelResult> {
     const started = Date.now()
-    const memory = req.memory.map((m) => `- (${m.path}) ${m.snippet}`).join('\n') || '(none)'
+    const memory = req.memory.map((m) => `- (${untrusted(m.path)}) ${untrusted(m.snippet)}`).join('\n') || '(none)'
     const response = await this.#client.beta.messages.parse(
       {
         model: this.#model,
@@ -50,12 +51,12 @@ export class ClaudePillModel implements PillModel {
             content: [
               {
                 type: 'text',
-                text: `${req.header}\n<meeting>\n${req.context.join('\n')}\n</meeting>`,
+                text: `${untrusted(req.header)}\n<meeting>\n${req.context.map(untrusted).join('\n')}\n</meeting>`,
                 cache_control: { type: 'ephemeral' }
               },
               {
                 type: 'text',
-                text: `<trigger>\n${req.trigger}\n</trigger>\nLocal signals: ${req.signals.join(', ') || 'none'}\n<memory>\n${memory}\n</memory>\nAlready shown: ${req.shown.join(' | ') || 'nothing'}`
+                text: `<trigger>\n${untrusted(req.trigger)}\n</trigger>\nLocal signals: ${req.signals.join(', ') || 'none'}\n<memory>\n${memory}\n</memory>\nAlready shown: ${req.shown.map(untrusted).join(' | ') || 'nothing'}`
               }
             ]
           }
