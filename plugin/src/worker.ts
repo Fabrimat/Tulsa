@@ -135,6 +135,47 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   )
 
+  orca.panels.handle('people.list', guard(async () => ({ people: await (await client(orca)).listPeople() })))
+
+  orca.panels.handle(
+    'people.add',
+    guard(async ({ displayName }) => ({ id: (await (await client(orca)).addPerson(displayName.trim())).id }))
+  )
+
+  orca.panels.handle(
+    'notice.record',
+    guard(async ({ meetingId, personId, notified, consent }) => {
+      const c = await client(orca)
+      if (notified) await c.recordNotified(meetingId, personId, notified)
+      if (consent) await c.recordConsent(meetingId, personId, consent)
+      return { ok: true as const }
+    })
+  )
+
+  orca.panels.handle(
+    'biometrics.identify',
+    guard(async ({ meetingId, kind }) => {
+      const r = (await (await client(orca)).identify(meetingId, kind)) as {
+        matches?: unknown[]
+        appearances?: unknown[]
+        skipped?: unknown[]
+        unidentified?: unknown[]
+      }
+      orca.panels.post('meetings.changed', { id: meetingId })
+      const found = (r.matches ?? r.appearances ?? []).length
+      const rest = (r.skipped ?? r.unidentified ?? []).length
+      return { summary: `${found} identified, ${rest} not identified` }
+    })
+  )
+
+  orca.panels.handle(
+    'biometrics.enroll',
+    guard(async ({ meetingId, kind, label, personId }) => {
+      await (await client(orca)).enroll(meetingId, kind, label, personId)
+      return { ok: true as const }
+    })
+  )
+
   orca.panels.handle('recording.status', async () => recordingStatus())
 
   orca.panels.handle(

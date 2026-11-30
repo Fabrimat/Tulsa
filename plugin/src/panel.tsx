@@ -11,6 +11,7 @@ import {
   Input,
   KeyValue,
   RelativeTime,
+  Select,
   List,
   ListItem,
   plugin,
@@ -24,7 +25,7 @@ import {
   Text,
   type PanelContext
 } from 'orca'
-import { leftHost, ledgerLines, type MeetingDetail, type MeetingRow } from './client'
+import { leftHost, ledgerLines, type MeetingDetail, type MeetingRow, type PersonRow } from './client'
 import type { RecordingStatus, TulsaStatus } from './protocol'
 
 type View = 'list' | 'detail' | 'new' | 'setup'
@@ -37,6 +38,11 @@ const busy = atom<string | null>(null)
 const error = atom<string | null>(null)
 const notice = atom<string | null>(null)
 const recording = atom<RecordingStatus>({ recording: false })
+const people = atom<PersonRow[]>([])
+const newPerson = atom('newPerson', '')
+const enrollKind = atom<'voice' | 'face'>('enrollKind', 'voice')
+const enrollLabel = atom('enrollLabel', '')
+const enrollPerson = atom('enrollPerson', '')
 
 // Form state (keyed so a hot reload keeps a half-filled form).
 const urlDraft = atom('urlDraft', '')
@@ -78,9 +84,14 @@ async function refreshList(): Promise<void> {
   set(meetings, (await plugin.request('meetings.list')).meetings)
 }
 
+async function loadPeople(): Promise<void> {
+  set(people, (await plugin.request('people.list')).people)
+}
+
 async function open(id: string): Promise<void> {
   await run('Loading', async () => {
     set(selected, await plugin.request('meeting.get', { id }))
+    await loadPeople()
     set(view, 'detail')
   })
 }
@@ -326,6 +337,8 @@ function Detail() {
         </Card>
       ) : null}
 
+      <PeopleCard detail={d} />
+
       {d.actionItems.length ? (
         <List label="Action items">
           {d.actionItems.map((a) => (
@@ -399,6 +412,127 @@ function RecordCard(props: { detail: MeetingDetail }) {
         <Text muted size="xs">
           Devices and ffmpeg are set in Settings → Plugins → Tulsa. Transcribing audio needs cloud processing on.
         </Text>
+      </Stack>
+    </Card>
+  )
+}
+
+function PeopleCard(props: { detail: MeetingDetail }) {
+  const d = props.detail
+  const m = d.meeting
+  const all = read(people)
+  const notifiedIds = new Set((d.notices ?? []).filter((n) => n.notifiedAt).map((n) => n.personId))
+  const eligible = all.filter((p) => notifiedIds.has(p.id) && !p.biometricOptOut)
+  const labels = [...new Set((d.transcript?.segments ?? []).map((x) => x.speaker))]
+  const names = d.transcript?.speakerNames ?? {}
+  const biometrics = m.settings.voiceprints || m.settings.faceTracking
+  const kind = read(enrollKind)
+  return (
+    <Card title="People" description="Who was told about this meeting. Voice and face identification only ever applies to notified people who did not opt out.">
+      <Stack gap="sm">
+        {all.length === 0 ? <Text muted size="sm">No people yet.</Text> : null}
+        {all.map((p) => (
+          <Row justify="between" wrap>
+            <Text size="sm">
+              {p.displayName}
+              {p.templates.length ? ` · ${p.templates.map((t) => t.kind).join(', ')}` : ''}
+            </Text>
+            <Row gap="xs">
+              {p.biometricOptOut ? <Badge tone="warning">opted out</Badge> : null}
+              {notifiedIds.has(p.id) ? (
+                <Badge tone="success">notified</Badge>
+              ) : (
+                <Button size="sm" variant="outline" onPress={() => run('Saving', async () => {
+                  await plugin.request('notice.record', { meetingId: m.id, personId: p.id, notified: 'other' })
+                  await reloadSelected()
+                })}>
+                  Mark notified
+                </Button>
+              )}
+              {p.biometricOptOut ? null : (
+                <Button size="sm" variant="ghost" tone="danger" onPress={() => run('Saving', async () => {
+                  await plugin.request('notice.record', { meetingId: m.id, personId: p.id, consent: 'refused' })
+                  await loadPeople()
+                  await reloadSelected()
+                })}>
+                  Objects
+                </Button>
+              )}
+            </Row>
+          </Row>
+        ))}
+        <Row gap="xs">
+          <Input label="New person" labelHidden placeholder="Name" value={read(newPerson)} onChange={(v) => set(newPerson, v)} />
+          <Button size="sm" icon="add" disabled={read(newPerson).trim() === ''} onPress={() => run('Adding', async () => {
+            await plugin.request('people.add', { displayName: read(newPerson) })
+            set(newPerson, '')
+            await loadPeople()
+          })}>
+            Add
+          </Button>
+        </Row>
+
+        {biometrics && d.transcript ? (
+          <Stack gap="sm">
+            <Separator />
+            <Text size="sm" weight="medium">Identification (runs on the Tulsa host)</Text>
+            {labels.length ? (
+              <Text muted size="xs">{labels.map((l) => `${l}: ${names[l] ?? 'unnamed'}`).join(' · ')}</Text>
+            ) : null}
+            {(d.faceAppearances ?? []).length ? (
+              <Text muted size="xs">
+                On camera: {(d.faceAppearances ?? []).map((a) => `${all.find((p) => p.id === a.personId)?.displayName ?? '?'} (${a.track}, ${Math.round(a.start)}-${Math.round(a.end)}s)`).join(' · ')}
+              </Text>
+            ) : null}
+            <Row gap="xs" wrap>
+              {m.settings.voiceprints ? (
+                <Button size="sm" icon="search" onPress={() => run('Identifying voices', async () => {
+                  const r = await plugin.request('biometrics.identify', { meetingId: m.id, kind: 'voice' }, { timeoutMs: 120000 })
+                  set(notice, `Voices: ${r.summary}.`)
+                  await reloadSelected()
+                })}>
+                  Identify voices
+                </Button>
+              ) : null}
+              {m.settings.faceTracking ? (
+                <Button size="sm" icon="search" onPress={() => run('Identifying faces', async () => {
+                  const r = await plugin.request('biometrics.identify', { meetingId: m.id, kind: 'face' }, { timeoutMs: 120000 })
+                  set(notice, `Faces: ${r.summary}.`)
+                  await reloadSelected()
+                })}>
+                  Identify faces
+                </Button>
+              ) : null}
+            </Row>
+            <Text muted size="xs">Teach Tulsa a voice or face: pick who a speaker label (S2) or face track (F2) is.</Text>
+            <Row gap="xs" wrap>
+              <Select
+                label="Kind"
+                labelHidden
+                value={kind}
+                options={[
+                  ...(m.settings.voiceprints ? [{ value: 'voice', label: 'Voice' }] : []),
+                  ...(m.settings.faceTracking ? [{ value: 'face', label: 'Face' }] : [])
+                ]}
+                onChange={(v) => set(enrollKind, v === 'face' ? 'face' : 'voice')}
+              />
+              {kind === 'voice' ? (
+                <Select label="Speaker" labelHidden placeholder="Speaker" value={read(enrollLabel)} options={labels.map((l) => ({ value: l, label: `${l} ${names[l] ? `(${names[l]})` : ''}` }))} onChange={(v) => set(enrollLabel, v)} />
+              ) : (
+                <Input label="Face track" labelHidden placeholder="F1" value={read(enrollLabel)} onChange={(v) => set(enrollLabel, v.trim())} />
+              )}
+              <Select label="Person" labelHidden placeholder="Notified person" value={read(enrollPerson)} options={eligible.map((p) => ({ value: p.id, label: p.displayName }))} onChange={(v) => set(enrollPerson, v)} />
+              <Button size="sm" tone="accent" disabled={!read(enrollLabel) || !read(enrollPerson)} onPress={() => run('Enrolling', async () => {
+                await plugin.request('biometrics.enroll', { meetingId: m.id, kind, label: read(enrollLabel), personId: read(enrollPerson) }, { timeoutMs: 120000 })
+                set(notice, 'Template saved (encrypted on the Tulsa host).')
+                await loadPeople()
+              })}>
+                Enroll
+              </Button>
+            </Row>
+            {eligible.length === 0 ? <Text muted size="xs">Nobody is eligible yet: mark people as notified first.</Text> : null}
+          </Stack>
+        ) : null}
       </Stack>
     </Card>
   )

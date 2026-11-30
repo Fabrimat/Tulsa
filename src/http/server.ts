@@ -44,6 +44,15 @@ const CreateMeetingSchema = z.object({
 })
 
 const UpdateSettingsSchema = SettingsSchema.partial()
+const PersonSchema = z.object({ displayName: z.string().min(1).max(120), email: z.string().email().optional() })
+const NoticeSchema = z.object({
+  personId: z.string().uuid(),
+  /** true: record that the person was notified (channel). false: record a consent answer. */
+  notified: z.boolean(),
+  channel: z.enum(['email', 'chat', 'in-person', 'calendar-invite', 'other']).optional(),
+  consent: z.enum(['unknown', 'given', 'refused', 'withdrawn']).optional(),
+  note: z.string().max(500).optional()
+})
 const FaceEnrollSchema = z.object({ track: z.string().min(1).max(16), personId: z.string().uuid() })
 const EnrollSchema = z.object({ label: z.string().min(1).max(16), personId: z.string().uuid() })
 const SpeakerNamesSchema = z.record(z.string().max(16), z.string().min(1).max(120))
@@ -106,6 +115,18 @@ export function createHttpServer(deps: HttpDeps): Server {
     if (method === 'GET' && url.pathname === '/health') return send(res, 200, { ok: true })
     checkAuth(req, deps.token)
 
+    if (parts[0] === 'people' && parts.length === 1) {
+      if (method === 'GET') {
+        const optedOut = new Set(store.biometricOptOuts())
+        return send(res, 200, {
+          people: store.listPeople().map((p) => ({ ...p, biometricOptOut: optedOut.has(p.id), templates: store.listTemplates(p.id) }))
+        })
+      }
+      if (method === 'POST') {
+        const body = PersonSchema.parse(await readJson(req))
+        return send(res, 201, { person: store.createPerson(body.displayName, body.email) })
+      }
+    }
     if (parts[0] !== 'meetings') throw new HttpError(404, 'Not found')
 
     if (parts.length === 1) {
@@ -178,6 +199,14 @@ export function createHttpServer(deps: HttpDeps): Server {
     if (sub === 'faces/enroll' && method === 'POST' && deps.faces) {
       const body = FaceEnrollSchema.parse(await readJson(req))
       return send(res, 201, { template: await deps.faces.enroll(id, body.track, body.personId) })
+    }
+    if (sub === 'notices' && method === 'POST') {
+      const body = NoticeSchema.parse(await readJson(req))
+      if (!store.getPerson(body.personId)) throw new HttpError(404, 'Person not found')
+      const notice = body.notified
+        ? store.recordNotified(id, body.personId, body.channel ?? 'other', body.note)
+        : store.recordConsent(id, body.personId, body.consent ?? 'unknown', body.note)
+      return send(res, 200, { notice })
     }
     if (sub === 'speakers' && method === 'PUT') {
       const names = SpeakerNamesSchema.parse(await readJson(req))

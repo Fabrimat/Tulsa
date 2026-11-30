@@ -19,6 +19,23 @@ reads the file you pick (or records the meeting) and streams it to Tulsa on tuls
 Action items aren't approved here. Each one becomes an item of the Orca
 `your-bot` bot, and you answer there (see `../docs/MCP.md`).
 
+## People and identification
+
+Each meeting's **People** card does the following:
+- Lists people. You can add a person, mark them as **notified** for this
+  meeting, and record that they **object**, which opts them out of voice and
+  face identification everywhere.
+- Shows the identification controls when the meeting's voice or face switch is
+  on:
+  - **Identify voices** and **Identify faces** run on the Tulsa host.
+  - **Enroll** teaches Tulsa a voice from a speaker label (S2), or a face from a
+    face track (F2). Only notified people who haven't opted out can be picked.
+- Shows the speaker names and "on camera" appearances once identification has
+  run.
+
+Lifting an opt-out and deleting templates stay CLI-only on the Tulsa host
+(`lift-opt-out`, `delete-templates`).
+
 ## Recording on the laptop
 
 The panel's **Record on this computer** card records a meeting with ffmpeg.

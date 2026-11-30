@@ -1,5 +1,5 @@
 // The panel <-> worker contract, declared once: src/panel.tsx and src/worker.ts both read it.
-import type { MeetingDetail, MeetingRow, MeetingSettings } from './client'
+import type { MeetingDetail, MeetingRow, MeetingSettings, PersonRow } from './client'
 
 export interface RecordingStatus {
   recording: boolean
@@ -29,6 +29,15 @@ declare module 'orca' {
     /** `path` is a file on this computer; the worker streams it to Tulsa. */
     'meeting.upload': { input: { id: string; path: string }; output: { producedBy: string; segments: number } }
     'meeting.report': { input: { id: string }; output: { notePath: string | null; actionItems: number } }
+    'people.list': { output: { people: PersonRow[] } }
+    'people.add': { input: { displayName: string }; output: { id: string } }
+    /** What the user did or heard: never sent to anyone by Tulsa. */
+    'notice.record': {
+      input: { meetingId: string; personId: string; notified?: string; consent?: 'given' | 'refused' | 'withdrawn' }
+      output: { ok: true }
+    }
+    'biometrics.identify': { input: { meetingId: string; kind: 'voice' | 'face' }; output: { summary: string } }
+    'biometrics.enroll': { input: { meetingId: string; kind: 'voice' | 'face'; label: string; personId: string }; output: { ok: true } }
     /** Laptop recording: mic and system audio as two channels. */
     'recording.status': { output: RecordingStatus }
     'recording.start': { input: { meetingId: string }; output: RecordingStatus }

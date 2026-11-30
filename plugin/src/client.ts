@@ -36,13 +36,22 @@ export interface ActionItemRow {
   proposalRef?: string
 }
 
+export interface PersonRow {
+  id: string
+  displayName: string
+  biometricOptOut: boolean
+  templates: { id: string; kind: 'voiceprint' | 'face' }[]
+}
+
 export interface MeetingDetail {
   meeting: MeetingRow
-  notices?: { personId: string; notifiedAt?: string }[]
+  notices?: { personId: string; notifiedAt?: string; biometricConsent?: string }[]
+  participants?: { name: string; personId?: string }[]
+  faceAppearances?: { personId: string; track: string; start: number; end: number }[]
   report: { summary: string; decisions: { text: string }[] } | null
   actionItems: ActionItemRow[]
   processing: ProcessingRow[]
-  transcript: { segments: unknown[]; producedBy: string } | null
+  transcript: { segments: { speaker: string }[]; speakerNames?: Record<string, string>; producedBy: string } | null
 }
 
 export class TulsaApiError extends Error {
@@ -135,6 +144,32 @@ export class TulsaClient {
       body: Readable.toWeb(createReadStream(path)) as ReadableStream,
       duplex: 'half'
     } as RequestInit)
+  }
+
+  async listPeople(): Promise<PersonRow[]> {
+    return (await this.#call<{ people: PersonRow[] }>('/people')).people
+  }
+
+  async addPerson(displayName: string): Promise<{ id: string; displayName: string }> {
+    return (await this.#call<{ person: { id: string; displayName: string } }>('/people', this.#json('POST', { displayName }))).person
+  }
+
+  /** Records that a person was notified about this meeting (Tulsa never contacts anyone). */
+  async recordNotified(id: string, personId: string, channel: string): Promise<void> {
+    await this.#call(`/meetings/${encodeURIComponent(id)}/notices`, this.#json('POST', { personId, notified: true, channel }))
+  }
+
+  async recordConsent(id: string, personId: string, consent: string): Promise<void> {
+    await this.#call(`/meetings/${encodeURIComponent(id)}/notices`, this.#json('POST', { personId, notified: false, consent }))
+  }
+
+  async identify(id: string, kind: 'voice' | 'face'): Promise<unknown> {
+    return this.#call(`/meetings/${encodeURIComponent(id)}/${kind === 'voice' ? 'voiceprints' : 'faces'}/identify`, { method: 'POST' })
+  }
+
+  async enroll(id: string, kind: 'voice' | 'face', label: string, personId: string): Promise<unknown> {
+    const body = kind === 'voice' ? { label, personId } : { track: label, personId }
+    return this.#call(`/meetings/${encodeURIComponent(id)}/${kind === 'voice' ? 'voiceprints' : 'faces'}/enroll`, this.#json('POST', body))
   }
 
   async report(id: string): Promise<{ notePath: string | null; actionItems: unknown[] }> {
