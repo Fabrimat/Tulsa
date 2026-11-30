@@ -204,7 +204,7 @@ Implementations follow glue over platform. None of them is trained by us.
   Other formats would need ffmpeg, which the server host doesn't have.
 - Neither enroll nor identify is on MCP, so meeting text can't trigger them.
 
-**Face (core implemented, real analyzer pending):**
+**Face (implemented):**
 - `FaceService` mirrors the voice service:
   - **enroll** is "track F2 in this meeting is Ada";
   - **identify** answers "who is on camera when".
@@ -215,10 +215,13 @@ Implementations follow glue over platform. None of them is trained by us.
   (`face_appearances`: who, which track, when, score). Embeddings of faces
   that match nobody are dropped after the call. Enroll analyzes the video
   again instead of keeping track embeddings around.
-- The real analyzer, an ONNX face detector plus an embedding model sampled at
-  a low frame rate, needs video decoding. The server host has no ffmpeg, so
-  where it runs is an open decision for the user: a container on server, or
-  analysis on the laptop. Until then only `TULSA_FACE_ANALYZER=fake` exists.
+- The real analyzer is the **face-analyzer container** on server (the user's
+  choice, 2026-11-30). It uses OpenCV Zoo models: YuNet detector (MIT) and
+  SFace embeddings (Apache-2.0).
+- Tulsa starts it once per uploaded video with no network, a read-only root
+  filesystem and the video mounted read-only. Nothing is installed on the
+  host. See [face-analyzer/README.md](../face-analyzer/README.md).
+- `TULSA_FACE_ANALYZER=docker` turns it on. `fake` remains for tests.
 
 Both have fake implementations for tests, on synthetic tones and frames only.
 

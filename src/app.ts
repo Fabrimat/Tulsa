@@ -4,6 +4,7 @@ import { FakeVoiceEmbedder, SherpaVoiceEmbedder, type VoiceEmbedder } from './bi
 import { VoiceprintService } from './biometrics/voiceprints.ts'
 import { FaceService } from './biometrics/faces.ts'
 import { FakeFaceAnalyzer, type FaceAnalyzer } from './biometrics/face-analyzer.ts'
+import { DockerFaceAnalyzer } from './biometrics/docker-face-analyzer.ts'
 import { TemplateCipher } from './privacy/template-cipher.ts'
 import { createLlmProvider } from './report/index.ts'
 import type { LlmProvider } from './report/llm.ts'
@@ -46,7 +47,13 @@ export function createApp(
     (config.voice.model === 'fake' ? new FakeVoiceEmbedder() : config.voice.model ? lazySherpa(config.voice.model) : undefined)
   const voiceprints =
     cipher && embedder ? new VoiceprintService({ store, embedder, threshold: config.voice.threshold }) : undefined
-  const analyzer = overrides.faceAnalyzer ?? (config.face.analyzer === 'fake' ? new FakeFaceAnalyzer() : undefined)
+  const analyzer =
+    overrides.faceAnalyzer ??
+    (config.face.analyzer === 'fake'
+      ? new FakeFaceAnalyzer()
+      : config.face.analyzer === 'docker'
+        ? new DockerFaceAnalyzer({ image: config.face.image, fps: config.face.fps })
+        : undefined)
   const faces = cipher && analyzer ? new FaceService({ store, analyzer, threshold: config.face.threshold }) : undefined
   return { config, store, stt, llm, ingest, report, voiceprints, faces, close: () => store.close() }
 }

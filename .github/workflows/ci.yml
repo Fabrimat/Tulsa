@@ -19,3 +19,18 @@ jobs:
       - run: pnpm lint
       - run: pnpm test
       - run: pnpm build
+
+  face-analyzer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the face analyzer image
+        run: docker build -t tulsa-face-analyzer:ci face-analyzer
+      - name: Tracker unit tests (inside the image, offline)
+        run: docker run --rm --network none --read-only --tmpfs /tmp --entrypoint python tulsa-face-analyzer:ci -m pytest -q -p no:cacheprovider /app/test_tracker.py
+      - name: Smoke test (synthetic video, no faces, offline)
+        run: docker run --rm --network none --read-only --tmpfs /tmp --entrypoint python tulsa-face-analyzer:ci /app/smoke.py
+      - uses: jdx/mise-action@v2
+      - run: pnpm install --frozen-lockfile
+      - name: Tulsa against the real image
+        run: TULSA_FACE_IMAGE_TEST=tulsa-face-analyzer:ci pnpm vitest run test/docker-face-analyzer.test.ts

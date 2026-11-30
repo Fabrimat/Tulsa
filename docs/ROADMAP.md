@@ -20,7 +20,7 @@ Delivered in small PRs, at most three open at a time.
 6. **Speaker identification** (voice implemented: sherpa-onnx, enroll and identify, CLI and HTTP). Voiceprint enrollment and matching, run locally
    on server, for notified people who did not opt out. Includes the template view and delete
    UI.
-7. **Face tracking** (core implemented: enroll, identify, appearances; the real analyzer waits on where video is decoded). Recorded video only, local ONNX models, notified people
+7. **Face tracking** (implemented: enroll, identify, appearances; analyzer container on server with YuNet and SFace). Recorded video only, local ONNX models, notified people
    who did not opt out.
 8. **Laptop capture.** Recording from Orca desktop and uploading to tulsa.
    Mic and system audio go on two channels of one WAV file (plugin, ffmpeg).
