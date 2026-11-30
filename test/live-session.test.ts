@@ -329,15 +329,17 @@ describe('LiveSessions continuity', () => {
     const ws = new WebSocket(url)
     const msgs: ServerMessage[] = []
     ws.on('message', (d) => msgs.push(JSON.parse(String(d))))
+    const closed = new Promise<number>((r) => ws.once('close', (c) => r(c)))
     await new Promise((r) => ws.once('open', r))
     ws.send(JSON.stringify({ type: 'hello', token: TOKEN, meetingId }))
     const t0 = Date.now()
     while (!msgs.some((m) => m.type === 'ready' || m.type === 'error') && Date.now() - t0 < 2000) await new Promise((r) => setTimeout(r, 10))
-    if (audioBytes) ws.send(Buffer.concat([Buffer.from([FRAME_AUDIO]), Buffer.alloc(audioBytes, 3)]))
-    await new Promise((r) => setTimeout(r, 50))
-    ws.send(JSON.stringify({ type: 'stop' }))
-    const code = await new Promise<number>((r) => ws.once('close', (c) => r(c)))
-    return { msgs, code }
+    if (msgs.some((m) => m.type === 'ready')) {
+      if (audioBytes) ws.send(Buffer.concat([Buffer.from([FRAME_AUDIO]), Buffer.alloc(audioBytes, 3)]))
+      await new Promise((r) => setTimeout(r, 50))
+      ws.send(JSON.stringify({ type: 'stop' }))
+    }
+    return { msgs, code: await closed }
   }
 
   it('a reconnect continues the same WAV and transcript instead of replacing them', async () => {
