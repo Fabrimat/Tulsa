@@ -170,6 +170,10 @@ export class Store {
     const m = this.getMeeting(id)
     if (!m) throw new Error(`Meeting ${id} not found`)
     const next = { ...m.settings, ...settings }
+    // Turning face tracking off drops what it produced for this meeting.
+    if (m.settings.faceTracking && !next.faceTracking) {
+      this.db.prepare('DELETE FROM face_appearances WHERE meeting_id = ?').run(id)
+    }
     this.db
       .prepare('UPDATE meetings SET cloud_processing = ?, voiceprints = ?, face_tracking = ? WHERE id = ?')
       .run(Number(next.cloudProcessing), Number(next.voiceprints), Number(next.faceTracking), id)
@@ -244,6 +248,8 @@ export class Store {
       this.db
         .prepare('UPDATE people SET biometric_opt_out_at = COALESCE(biometric_opt_out_at, ?) WHERE id = ?')
         .run(now, personId)
+      // Derived biometric results go with the opt-out, in every meeting.
+      this.db.prepare('DELETE FROM face_appearances WHERE person_id = ?').run(personId)
     } else if (consent === 'given') {
       // Explicit re-consent is the only thing that lifts an opt-out.
       this.db.prepare('UPDATE people SET biometric_opt_out_at = NULL WHERE id = ?').run(personId)
@@ -346,6 +352,9 @@ export class Store {
   }
 
   deleteTemplatesOf(personId: Id, kind?: BiometricKind): number {
+    if (kind === undefined || kind === 'face') {
+      this.db.prepare('DELETE FROM face_appearances WHERE person_id = ?').run(personId)
+    }
     const res = kind
       ? this.db.prepare('DELETE FROM biometric_templates WHERE person_id = ? AND kind = ?').run(personId, kind)
       : this.db.prepare('DELETE FROM biometric_templates WHERE person_id = ?').run(personId)
@@ -456,7 +465,12 @@ export class Store {
 
   listFaceAppearances(meetingId: Id): FaceAppearance[] {
     return (
-      this.db.prepare('SELECT * FROM face_appearances WHERE meeting_id = ? ORDER BY start_sec').all(meetingId) as Row[]
+      this.db
+        .prepare(
+          `SELECT f.* FROM face_appearances f JOIN people p ON p.id = f.person_id
+           WHERE f.meeting_id = ? AND p.biometric_opt_out_at IS NULL ORDER BY f.start_sec`
+        )
+        .all(meetingId) as Row[]
     ).map((r) => ({
       personId: str(r.person_id),
       track: str(r.track),

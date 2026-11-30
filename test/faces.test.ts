@@ -112,3 +112,32 @@ describe('FaceService', () => {
     expect(store.listFaceAppearances(m.id)).toEqual([])
   })
 })
+
+describe('face appearances follow privacy changes', () => {
+  async function seeded() {
+    const ada = store.createPerson('Ada Example')
+    const m = meeting([{ track: 'F1', start: 0, end: 5, embedding: ADA }])
+    store.recordNotified(m.id, ada.id, 'email')
+    await svc.enroll(m.id, 'F1', ada.id)
+    await svc.identify(m.id)
+    expect(store.listFaceAppearances(m.id)).toHaveLength(1)
+    return { ada, m }
+  }
+
+  it('are purged when the person opts out', async () => {
+    const { ada, m } = await seeded()
+    store.recordConsent(m.id, ada.id, 'withdrawn')
+    expect(store.listFaceAppearances(m.id)).toEqual([])
+    store.liftBiometricOptOut(ada.id)
+    expect(store.listFaceAppearances(m.id)).toEqual([]) // deleted, not just hidden
+  })
+
+  it('are purged with the face templates and when the switch goes off', async () => {
+    const a = await seeded()
+    store.deleteTemplatesOf(a.ada.id, 'face')
+    expect(store.listFaceAppearances(a.m.id)).toEqual([])
+    const b = await seeded()
+    store.updateSettings(b.m.id, { faceTracking: false })
+    expect(store.listFaceAppearances(b.m.id)).toEqual([])
+  })
+})
