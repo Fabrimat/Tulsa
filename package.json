@@ -14,9 +14,10 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "pnpm typecheck && pnpm lint && pnpm test",
+    "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm check:load",
     "tulsa": "node src/cli/main.ts",
-    "mcp": "node src/mcp/main.ts stdio"
+    "mcp": "node src/mcp/main.ts stdio",
+    "check:load": "node scripts/check-node-load.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",

@@ -140,7 +140,12 @@ export class LiveCapture {
   #child: ChildProcess | null = null
   #stderr = ''
 
-  constructor(readonly spawner: (cmd: string, args: string[]) => ChildProcess = (cmd, args) => spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] })) {}
+  // Plain field, no parameter property: plugin files must survive type-stripping loaders.
+  readonly spawner: (cmd: string, args: string[]) => ChildProcess
+
+  constructor(spawner: (cmd: string, args: string[]) => ChildProcess = (cmd, args) => spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] })) {
+    this.spawner = spawner
+  }
 
   get running(): boolean {
     return this.#child !== null
