@@ -12,7 +12,6 @@ import {
   KeyValue,
   List,
   ListItem,
-  Markdown,
   plugin,
   read,
   Row,
@@ -308,7 +307,15 @@ function Detail() {
           <Stack gap="sm">
             <Text size="sm">{d.report.summary}</Text>
             {d.report.decisions.length ? (
-              <Markdown content={d.report.decisions.map((x) => `- ${x.text.replace(/[\\`*_[\]<>#]/g, '\\$&')}`).join('\n')} />
+              <Stack gap="xs">
+                <Text size="sm" weight="medium">
+                  Decisions
+                </Text>
+                {/* Plain text, never Markdown: report text comes from participants. */}
+                {d.report.decisions.map((x) => (
+                  <Text size="sm">• {x.text}</Text>
+                ))}
+              </Stack>
             ) : null}
           </Stack>
         </Card>
