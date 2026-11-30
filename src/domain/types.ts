@@ -23,6 +23,8 @@ export interface ProcessingSettings {
   voiceprints: boolean
   /** Track and identify faces in recorded video (notified people who did not opt out). */
   faceTracking: boolean
+  /** Mode B: screenshots of the meeting window, described by a vision model (cloud). */
+  screenCapture: boolean
 }
 
 export type MeetingStatus =
@@ -161,6 +163,7 @@ export type ProcessingStep =
   | 'memory-note'
   | 'action-proposal'
   | 'live-pills'
+  | 'screen-describe'
 
 /**
  * Append-only ledger entry: what was done to a meeting's content and where.

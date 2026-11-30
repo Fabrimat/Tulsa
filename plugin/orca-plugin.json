@@ -64,6 +64,28 @@
         "description": "Off by default: notifications also show on a shared screen. With it off, pills appear only in the Tulsa panel and the status bar.",
         "type": "boolean",
         "default": false
+      },
+      {
+        "key": "screenWindow",
+        "title": "Meeting window title (Windows)",
+        "description": "Screen understanding captures only this window, e.g. 'Microsoft Teams' or the browser window of the meeting. Empty: no screen capture.",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "screenRegion",
+        "title": "Screen region (macOS/Linux)",
+        "description": "x,y,width,height of the area to watch, e.g. the meeting window. Empty: no screen capture.",
+        "type": "string",
+        "default": "",
+        "placeholder": "0,0,1280,720"
+      },
+      {
+        "key": "screenDisplay",
+        "title": "Screen (macOS index or Linux display)",
+        "description": "macOS: avfoundation screen index (often 1). Linux: X display, e.g. :0.0.",
+        "type": "string",
+        "default": ""
       }
     ],
     "statusBarItems": [

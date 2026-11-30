@@ -5,7 +5,7 @@ import type { Duplex } from 'node:stream'
 import { join } from 'node:path'
 import { WebSocketServer, type WebSocket, type RawData } from 'ws'
 import type { Id, Meeting, TranscriptSegment } from '../domain/types.ts'
-import { authorize, ProcessingNotAllowedError } from '../privacy/policy.ts'
+import { authorize, ProcessingNotAllowedError, type Authorization } from '../privacy/policy.ts'
 import type { Store } from '../store/store.ts'
 import { MIC_LABEL } from '../stt/provider.ts'
 import { nowIso } from '../util/ids.ts'
@@ -14,10 +14,12 @@ import type { Secret } from '../util/secret.ts'
 import { PillEngine } from './engine.ts'
 import { MemoryIndex } from './memory-index.ts'
 import type { PillModel } from './pill-model.ts'
+import { isJpeg, type ScreenDescriber } from './screen-describer.ts'
 import {
   AUDIO_BYTES_PER_SEC,
   ClientMessage,
   FRAME_AUDIO,
+  FRAME_SCREEN,
   LIVE_CHANNELS,
   LIVE_SAMPLE_RATE,
   type ServerMessage
@@ -30,6 +32,8 @@ export interface LiveOptions {
   store: Store
   stt: StreamingStt
   pillModel: PillModel
+  /** Describes screenshots when the meeting allows screen capture. */
+  screen?: ScreenDescriber
   token: Secret
   memoryRoot?: string
   ownerName?: string
@@ -41,6 +45,10 @@ export interface LiveOptions {
 }
 
 const MAX_FRAME = 64 * 1024
+/** Screenshots are bigger than audio frames. */
+const MAX_SCREEN_FRAME = 1024 * 1024
+/** At most one screen description per this interval. */
+const SCREEN_MIN_INTERVAL_MS = 5000
 const digest = (s: string) => createHash('sha256').update(s).digest()
 
 /**
@@ -56,7 +64,7 @@ export class LiveSessions {
 
   constructor(opts: LiveOptions) {
     this.#o = opts
-    this.#wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME + 1 })
+    this.#wss = new WebSocketServer({ noServer: true, maxPayload: MAX_SCREEN_FRAME + 1 })
   }
 
   get activeMeetings(): Id[] {
@@ -143,6 +151,10 @@ class LiveSession {
   readonly #segments: TranscriptSegment[] = []
   readonly #pills: Pill[] = []
   #audioBytes = 0
+  #screenAuth: Authorization | null = null
+  #screenBusy = false
+  #screenLastAt = -Infinity
+  #screenCount = 0
   #durationTimer: NodeJS.Timeout | null = null
 
   constructor(
@@ -158,6 +170,15 @@ class LiveSession {
     // Every live step is authorized up front; the ledger gets one row per step per session.
     const sttAuth = authorize({ meeting: m, step: 'stt', location: stt.location })
     authorize({ meeting: m, step: 'live-pills', location: pillModel.name.startsWith('claude') ? 'cloud:anthropic' : 'local' })
+
+    if (this.o.screen && m.settings.screenCapture) {
+      try {
+        this.#screenAuth = authorize({ meeting: m, step: 'screen-describe', location: this.o.screen.location })
+      } catch (err) {
+        // Screen understanding is optional: the session runs without it.
+        this.send({ type: 'status', message: (err as Error).message })
+      }
+    }
 
     const dir = join(store.mediaDir, m.id)
     await mkdir(dir, { recursive: true, mode: 0o700 })
@@ -198,8 +219,10 @@ class LiveSession {
     if (this.#ended) return
     const buf = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer)
     if (isBinary) {
-      if (buf.length === 0 || buf.length > MAX_FRAME) return void this.ws.close(4013, 'frame too large')
-      if (buf[0] !== FRAME_AUDIO) return // screen and face frames arrive in later slices
+      if (buf.length === 0) return
+      if (buf[0] === FRAME_SCREEN) return this.#screen(buf.subarray(1))
+      if (buf.length > MAX_FRAME) return void this.ws.close(4013, 'frame too large')
+      if (buf[0] !== FRAME_AUDIO) return // face frames arrive in a later slice
       const pcm = buf.subarray(1)
       this.#audioBytes += pcm.length
       // Audio may not outrun real time by much (2x plus a 10 s allowance).
@@ -219,6 +242,32 @@ class LiveSession {
     else if (msg.type === 'dismiss') {
       if (this.o.store.updateLivePill(this.meeting.id, msg.pillId, { dismissed: true })) this.#engine?.dismiss(msg.pillId, Date.now() - this.#startedAt)
     } else if (msg.type === 'feedback') this.o.store.updateLivePill(this.meeting.id, msg.pillId, { useful: msg.useful })
+  }
+
+  /** A changed-screen JPEG: described (cloud) at most every 5 s, one at a time; never stored. */
+  #screen(jpeg: Buffer): void {
+    const describer = this.o.screen
+    const auth = this.#screenAuth
+    if (!describer || !auth || !isJpeg(jpeg)) return
+    const at = Date.now() - this.#startedAt
+    if (this.#screenBusy || at - this.#screenLastAt < SCREEN_MIN_INTERVAL_MS) return
+    this.#screenBusy = true
+    this.#screenLastAt = at
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), 15_000)
+    describer
+      .describe(auth, Buffer.from(jpeg), ctrl.signal)
+      .then((text) => {
+        if (!text || this.#ended) return
+        this.#screenCount++
+        this.o.store.saveScreenDescription(this.meeting.id, at, text)
+        void this.#engine?.push({ type: 'screen', at: Date.now() - this.#startedAt, description: text })
+      })
+      .catch(() => this.send({ type: 'status', message: 'a screen description failed' }))
+      .finally(() => {
+        clearTimeout(timer)
+        this.#screenBusy = false
+      })
   }
 
   #utterance(u: LiveUtterance): void {
@@ -267,6 +316,9 @@ class LiveSession {
         location: this.o.pillModel.name.startsWith('claude') ? 'cloud:anthropic' : 'local',
         detail: `${this.#pills.length} pill(s), ${this.#engine.stats.modelCalls} model call(s), ${this.#engine.stats.dropped.late} late`
       })
+    }
+    if (this.#screenCount > 0 && this.o.screen) {
+      store.recordProcessing({ meetingId: m.id, step: 'screen-describe', location: this.o.screen.location, detail: `${this.#screenCount} screen(s) described (${this.o.screen.name}), images not kept` })
     }
     const seconds = Math.round(this.#audioBytes / AUDIO_BYTES_PER_SEC)
     this.send({ type: 'ended', segments: this.#segments.length, pills: this.#pills.length, seconds })

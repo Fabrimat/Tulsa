@@ -45,6 +45,20 @@ Live mode needs:
 
 You can't record and run live at the same time.
 
+### Screen understanding (optional)
+
+When the meeting's **Screen understanding** switch is on, and cloud processing
+is too, the live session also watches the screen. It captures **only the
+meeting window**:
+- **Windows:** the "Meeting window title" setting, for example
+  `Microsoft Teams`;
+- **macOS and Linux:** a region (`x,y,width,height`).
+
+It never captures the whole desktop. ffmpeg's scene-change filter keeps only
+frames where the screen changed, and the worker sends at most one every 5 s.
+Tulsa describes each one with a vision model and keeps **only the text**; the
+image is never stored. With no window or region set, screen capture stays off.
+
 ## People and identification
 
 Each meeting's **People** card does the following:

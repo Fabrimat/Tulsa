@@ -13,7 +13,7 @@ describe('Store meetings', () => {
     ).toThrow(/cloudProcessing/)
     const m = s.createMeeting({ title: 'x', clientTag: 'Acme Corp', settings: { cloudProcessing: true } })
     expect(m.clientTag).toBe('acme-corp')
-    expect(m.settings).toEqual({ cloudProcessing: true, voiceprints: false, faceTracking: false })
+    expect(m.settings).toEqual({ cloudProcessing: true, voiceprints: false, faceTracking: false, screenCapture: false })
     expect(s.getMeeting(m.id)).toEqual(m)
   })
 

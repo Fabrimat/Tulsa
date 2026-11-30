@@ -3,6 +3,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 
 export const FRAME_AUDIO = 0x01
+export const FRAME_SCREEN = 0x02
 /** Biggest audio frame sent (the server accepts up to 64 KiB). */
 const CHUNK = 32 * 1024
 
@@ -108,6 +109,15 @@ export class LiveConnection {
       frame.set(part, 1)
       this.#ws.send(frame)
     }
+  }
+
+  /** A changed-screen JPEG (Tulsa describes it and keeps only the text). */
+  sendScreen(jpeg: Uint8Array): void {
+    if (this.#closed || jpeg.length > 1024 * 1024) return
+    const frame = new Uint8Array(jpeg.length + 1)
+    frame[0] = FRAME_SCREEN
+    frame.set(jpeg, 1)
+    this.#ws.send(frame)
   }
 
   send(message: { type: 'stop' } | { type: 'dismiss'; pillId: string } | { type: 'feedback'; pillId: string; useful: boolean }): void {

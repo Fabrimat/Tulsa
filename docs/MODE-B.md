@@ -230,6 +230,23 @@ deterministic rule-based model. Tuning needs paid runs on a real Claude model.
 the user has been asked for a budget; until then the engine is reported as
 untuned.
 
+## Screen understanding (implemented in B5)
+
+- **Laptop:** `plugin/src/screen-capture.ts`. ffmpeg captures the meeting
+  window (Windows: `gdigrab title=`) or a region (macOS: avfoundation plus
+  crop; Linux: x11grab). The scene-change filter
+  (`select='eq(n,0)+gt(scene,0.08)'`) emits JPEGs only when the screen changes,
+  and the worker sends at most one every 5 s.
+- **tulsa:** `src/live/screen-describer.ts`. The session describes each
+  screenshot with Claude vision (structured output: `relevant` and
+  `description`; text in the image is treated as data).
+  - Only the text is stored (`screen_descriptions`, migration 4). The image is
+    not kept.
+  - Descriptions feed the pill engine as screen events.
+  - `authorize('screen-describe')` needs both `screenCapture` and
+    `cloudProcessing`.
+  - The ledger gets one row per session.
+
 ## Display (overlay check)
 
 Orca plugins cannot draw an always-on-top window outside the app. The manifest

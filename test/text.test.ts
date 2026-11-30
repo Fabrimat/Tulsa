@@ -11,7 +11,7 @@ const meeting: Meeting = {
   occurredAt: '2026-11-30T09:00:00.000Z',
   createdAt: 'now',
   status: 'reported',
-  settings: { cloudProcessing: false, voiceprints: false, faceTracking: false }
+  settings: { cloudProcessing: false, voiceprints: false, faceTracking: false, screenCapture: false }
 }
 const evil: ActionItem = {
   id: 'a1',

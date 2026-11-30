@@ -8,10 +8,12 @@ import { TulsaApiError, TulsaClient } from './client'
 import type { RecordingStatus, TulsaStatus } from './protocol'
 import { buildLiveFfmpegArgs, defaultDevices, Recorder, type Platform } from './recorder'
 import { LiveCapture, LiveConnection, type LiveServerMessage } from './live-client'
+import { buildScreenFfmpegArgs, parseRegion, ScreenCapture, type ScreenTarget } from './screen-capture'
 import type { LiveStatus } from './protocol'
 
 const recorder = new Recorder()
 const capture = new LiveCapture()
+const screen = new ScreenCapture()
 let live: { conn: LiveConnection; meetingId: string; startedAt: number } | null = null
 let liveState: LiveStatus = { live: false, pills: [], lines: [] }
 
@@ -36,6 +38,23 @@ async function showRecording(orca: OrcaWorkerApi, recording: boolean): Promise<v
   } catch {
     // The status bar is a nicety; recording works without it.
   }
+}
+
+/** The meeting window (Windows) or region (macOS/Linux) from settings; never the whole desktop. */
+async function screenTarget(orca: OrcaWorkerApi): Promise<ScreenTarget | null> {
+  const get = async (k: string) => {
+    const v = await orca.settings.get(k)
+    return typeof v === 'string' ? v.trim() : ''
+  }
+  const p = platform()
+  if (p === 'win32') {
+    const title = await get('screenWindow')
+    return title ? { platform: 'win32', windowTitle: title } : null
+  }
+  const region = parseRegion(await get('screenRegion'))
+  if (!region) return null
+  if (p === 'darwin') return { platform: 'darwin', screen: Number((await get('screenDisplay')) || '1'), region }
+  return { platform: 'linux', display: (await get('screenDisplay')) || ':0.0', region }
 }
 
 function recordingStatus(): RecordingStatus {
@@ -99,6 +118,7 @@ function guard<I, O>(fn: (input: I) => Promise<O>): (input: I) => Promise<O> {
 export function deactivate(): void {
   recorder.abort()
   capture.abort()
+  screen.abort()
   void live?.conn.stop(2000)
 }
 
@@ -302,6 +322,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           onMessage: (m) => void onLiveMessage(m),
           onClose: () => {
             capture.abort()
+            screen.abort()
             live = null
             pushLive({ live: false })
             void showRecording(orca, false)
@@ -329,6 +350,19 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       live = { conn, meetingId, startedAt: Date.now() }
       liveState = { live: true, meetingId, startedAt: live.startedAt, pills: [], lines: [] }
+      // Screen understanding: only when the meeting allows it and a window or region is set.
+      const meeting = (await (await client(orca)).getMeeting(meetingId)).meeting
+      if (meeting.settings.screenCapture) {
+        const target = await screenTarget(orca)
+        if (target) {
+          try {
+            screen.start({ ffmpeg: await setting('ffmpegPath', 'ffmpeg'), args: buildScreenFfmpegArgs(target), sink: conn })
+            liveState.note = 'Listening, and watching the meeting window for screen changes.'
+          } catch (err) {
+            liveState.note = `Screen capture not started: ${(err as Error).message}`
+          }
+        } else liveState.note = 'Screen understanding is on, but no meeting window or region is set in the plugin settings.'
+      }
       await showRecording(orca, true)
       orca.panels.post('live.changed', liveState)
       return liveState
@@ -340,6 +374,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     guard(async () => {
       const current = live
       if (!current) return liveState
+      await screen.stop()
       await capture.stop()
       await current.conn.stop()
       return liveState

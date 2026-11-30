@@ -70,7 +70,7 @@ export function renderNote(
   body.push('', '## Processing', '')
   const s = meeting.settings
   body.push(
-    `Switches: cloud processing ${s.cloudProcessing ? 'on' : 'off'}, voiceprints ${s.voiceprints ? 'on' : 'off'}, face tracking ${s.faceTracking ? 'on' : 'off'}.`,
+    `Switches: cloud processing ${s.cloudProcessing ? 'on' : 'off'}, voiceprints ${s.voiceprints ? 'on' : 'off'}, face tracking ${s.faceTracking ? 'on' : 'off'}, screen capture ${s.screenCapture ? 'on' : 'off'}.`,
     ''
   )
   const seen = new Set<string>()

@@ -71,6 +71,7 @@ async function main(argv: string[]): Promise<number> {
           store: app.store,
           stt: app.live.stt,
           pillModel: app.live.pillModel,
+          screen: app.live.screen,
           token: app.config.apiToken,
           memoryRoot: app.config.memoryRoot,
           ownerName: app.config.ownerName

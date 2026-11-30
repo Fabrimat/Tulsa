@@ -121,15 +121,16 @@ export class Store {
       settings: {
         cloudProcessing: input.settings.cloudProcessing,
         voiceprints: input.settings.voiceprints ?? false,
-        faceTracking: input.settings.faceTracking ?? false
+        faceTracking: input.settings.faceTracking ?? false,
+        screenCapture: input.settings.screenCapture ?? false
       },
       source: input.source
     }
     this.db
       .prepare(
         `INSERT INTO meetings (id, title, client_tag, project_tag, occurred_at, created_at, status,
-           cloud_processing, voiceprints, face_tracking, source)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           cloud_processing, voiceprints, face_tracking, screen_capture, source)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         meeting.id,
@@ -142,6 +143,7 @@ export class Store {
         Number(meeting.settings.cloudProcessing),
         Number(meeting.settings.voiceprints),
         Number(meeting.settings.faceTracking),
+        Number(meeting.settings.screenCapture),
         meeting.source ?? null
       )
     return meeting
@@ -175,8 +177,8 @@ export class Store {
       this.db.prepare('DELETE FROM face_appearances WHERE meeting_id = ?').run(id)
     }
     this.db
-      .prepare('UPDATE meetings SET cloud_processing = ?, voiceprints = ?, face_tracking = ? WHERE id = ?')
-      .run(Number(next.cloudProcessing), Number(next.voiceprints), Number(next.faceTracking), id)
+      .prepare('UPDATE meetings SET cloud_processing = ?, voiceprints = ?, face_tracking = ?, screen_capture = ? WHERE id = ?')
+      .run(Number(next.cloudProcessing), Number(next.voiceprints), Number(next.faceTracking), Number(next.screenCapture), id)
     return { ...m, settings: next }
   }
 
@@ -518,6 +520,18 @@ export class Store {
     }))
   }
 
+  // ---- screen descriptions (Mode B) ---------------------------------------
+
+  saveScreenDescription(meetingId: Id, atMs: number, text: string): void {
+    this.db.prepare('INSERT INTO screen_descriptions (meeting_id, at_ms, text) VALUES (?, ?, ?)').run(meetingId, Math.round(atMs), text)
+  }
+
+  listScreenDescriptions(meetingId: Id): { at: number; text: string }[] {
+    return (
+      this.db.prepare('SELECT at_ms, text FROM screen_descriptions WHERE meeting_id = ? ORDER BY at_ms').all(meetingId) as Row[]
+    ).map((r) => ({ at: Number(r.at_ms), text: str(r.text) }))
+  }
+
   // ---- search -------------------------------------------------------------
 
   /**
@@ -599,7 +613,8 @@ function rowToMeeting(r: Row): Meeting {
     settings: {
       cloudProcessing: Number(r.cloud_processing) === 1,
       voiceprints: Number(r.voiceprints) === 1,
-      faceTracking: Number(r.face_tracking) === 1
+      faceTracking: Number(r.face_tracking) === 1,
+      screenCapture: Number(r.screen_capture) === 1
     },
     source: optStr(r.source)
   }

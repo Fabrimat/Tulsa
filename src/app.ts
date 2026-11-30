@@ -13,6 +13,7 @@ import { DEFAULT_MODEL } from './report/anthropic.ts'
 import { ClaudePillModel } from './live/claude-pill-model.ts'
 import { FakePillModel, type PillModel } from './live/pill-model.ts'
 import { DeepgramStreaming, FakeStreamingStt, type StreamingStt } from './live/streaming-stt.ts'
+import { ClaudeScreenDescriber, FakeScreenDescriber, type ScreenDescriber } from './live/screen-describer.ts'
 import { Store } from './store/store.ts'
 import { createSttProvider } from './stt/index.ts'
 import type { SttProvider } from './stt/provider.ts'
@@ -29,7 +30,7 @@ export interface App {
   /** Present when a template key and a face analyzer are configured. */
   faces?: FaceService
   /** Mode B: streaming STT and pill model (fakes when providers are fake or keys are missing). */
-  live: { stt: StreamingStt; pillModel: PillModel }
+  live: { stt: StreamingStt; pillModel: PillModel; screen: ScreenDescriber }
   close(): void
 }
 
@@ -73,7 +74,11 @@ export function createApp(
             model: config.pills.model ?? config.llm.model ?? DEFAULT_MODEL,
             effort: config.pills.effort
           })
-        : new FakePillModel()
+        : new FakePillModel(),
+    screen:
+      config.llm.provider === 'anthropic' && config.llm.anthropicKey
+        ? new ClaudeScreenDescriber({ apiKey: config.llm.anthropicKey, model: config.llm.model ?? DEFAULT_MODEL })
+        : new FakeScreenDescriber()
   }
   return { config, store, stt, llm, ingest, report, voiceprints, faces, live, close: () => store.close() }
 }

@@ -9,6 +9,7 @@ export interface MeetingSettings {
   cloudProcessing: boolean
   voiceprints: boolean
   faceTracking: boolean
+  screenCapture?: boolean
 }
 
 export interface MeetingRow {

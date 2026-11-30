@@ -32,7 +32,8 @@ export interface HttpDeps {
 const SettingsSchema = z.object({
   cloudProcessing: z.boolean(),
   voiceprints: z.boolean().optional(),
-  faceTracking: z.boolean().optional()
+  faceTracking: z.boolean().optional(),
+  screenCapture: z.boolean().optional()
 })
 
 const CreateMeetingSchema = z.object({

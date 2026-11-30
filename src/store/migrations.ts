@@ -117,5 +117,15 @@ export const MIGRATIONS: readonly string[] = [
     useful INTEGER
   );
   CREATE INDEX live_pills_meeting ON live_pills (meeting_id);
+  `,
+  // 4: Mode B screen understanding switch, and the descriptions it produced (no images kept).
+  `
+  ALTER TABLE meetings ADD COLUMN screen_capture INTEGER NOT NULL DEFAULT 0 CHECK (screen_capture IN (0, 1));
+  CREATE TABLE screen_descriptions (
+    meeting_id TEXT NOT NULL REFERENCES meetings (id) ON DELETE CASCADE,
+    at_ms INTEGER NOT NULL,
+    text TEXT NOT NULL
+  );
+  CREATE INDEX screen_descriptions_meeting ON screen_descriptions (meeting_id);
   `
 ]

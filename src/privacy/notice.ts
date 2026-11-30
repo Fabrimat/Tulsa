@@ -42,6 +42,16 @@ export function buildParticipantNotice(meeting: Meeting, opts: NoticeOptions): s
       '- Face identification: people on camera are recognised by a face template (biometric data), stored encrypted and deletable on request.'
     )
   }
+  if (s.cloudProcessing) {
+    lines.push(
+      '- During the meeting, a live assistant may listen and show the organizer short notes (decisions, action items, reminders) on their own screen.'
+    )
+  }
+  if (s.screenCapture && s.cloudProcessing) {
+    lines.push(
+      '- Screen capture: when the shared screen changes, a screenshot of the meeting window is described by an AI service; the image is not kept, only the description.'
+    )
+  }
   if (opts.retention) lines.push(`- Retention: ${opts.retention}.`)
   lines.push('')
   if (s.voiceprints || s.faceTracking) {

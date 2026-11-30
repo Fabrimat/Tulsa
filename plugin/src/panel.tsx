@@ -54,6 +54,7 @@ const clientDraft = atom('clientDraft', 'internal')
 const cloudChoice = atom<'yes' | 'no' | null>('cloudChoice', null)
 const voiceDraft = atom('voiceDraft', false)
 const faceDraft = atom('faceDraft', false)
+const screenDraft = atom('screenDraft', false)
 const pathDraft = atom('pathDraft', '')
 
 function message(err: unknown): string {
@@ -185,6 +186,7 @@ function NewMeeting() {
         </Row>
         <Switch label="Voice identification (notified people only)" checked={read(voiceDraft)} onChange={(v) => set(voiceDraft, v)} />
         <Switch label="Face identification (notified people only)" checked={read(faceDraft)} onChange={(v) => set(faceDraft, v)} />
+        <Switch label="Screen understanding during live sessions (cloud)" checked={read(screenDraft)} onChange={(v) => set(screenDraft, v)} />
         <Row gap="xs">
           <Button
             tone="accent"
@@ -194,12 +196,13 @@ function NewMeeting() {
                 const { meeting } = await plugin.request('meeting.create', {
                   title: read(titleDraft).trim(),
                   clientTag: read(clientDraft).trim(),
-                  settings: { cloudProcessing: read(cloudChoice) === 'yes', voiceprints: read(voiceDraft), faceTracking: read(faceDraft) }
+                  settings: { cloudProcessing: read(cloudChoice) === 'yes', voiceprints: read(voiceDraft), faceTracking: read(faceDraft), screenCapture: read(screenDraft) }
                 })
                 set(titleDraft, '')
                 set(cloudChoice, null)
                 set(voiceDraft, false)
                 set(faceDraft, false)
+                set(screenDraft, false)
                 await refreshList()
                 await open(meeting.id)
               })
@@ -249,6 +252,14 @@ function Detail() {
             checked={m.settings.voiceprints}
             onChange={(v) => run('Saving', async () => {
               await plugin.request('meeting.settings', { id: m.id, settings: { voiceprints: v } })
+              await reloadSelected()
+            })}
+          />
+          <Switch
+            label="Screen understanding (live: describes the shared screen, cloud)"
+            checked={m.settings.screenCapture ?? false}
+            onChange={(v) => run('Saving', async () => {
+              await plugin.request('meeting.settings', { id: m.id, settings: { screenCapture: v } })
               await reloadSelected()
             })}
           />
