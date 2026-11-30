@@ -33,4 +33,8 @@ export interface EngineStats {
   pills: number
   dropped: Record<DropReason, number>
   latenciesMs: number[]
+  /** Times the context was cut back (long meetings). */
+  checkpoints: number
+  /** Largest meeting context sent, in characters (prompt size driver). */
+  maxContextChars: number
 }
