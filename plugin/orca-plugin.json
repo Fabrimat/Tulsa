@@ -59,6 +59,27 @@
         "default": ""
       },
       {
+        "key": "meetingApp",
+        "title": "Meeting app",
+        "description": "Which meeting window to watch for screen understanding and face frames: found automatically when no region or window title is set. Windows and Linux (Xorg). Auto tries Teams, then Google Meet (browser tab), then Discord.",
+        "type": "string",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "teams",
+          "meet",
+          "discord",
+          "off"
+        ],
+        "enumLabels": [
+          "Auto (Teams, Meet, Discord)",
+          "Microsoft Teams",
+          "Google Meet (browser)",
+          "Discord",
+          "Off"
+        ]
+      },
+      {
         "key": "screenWindow",
         "title": "Meeting window title (Windows)",
         "description": "Windows: the exact title of the meeting window (gdigrab needs an exact match; meeting apps often put the meeting name in it). The screen region below is easier and wins if set. Empty: no screen capture.",

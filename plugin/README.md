@@ -44,6 +44,31 @@ Live mode needs:
 
 You can't record and run live at the same time.
 
+### Which window is watched (Teams, Meet, Discord)
+
+Screen understanding and face frames watch **one meeting window**, chosen in
+this order:
+
+1. A **screen region** (`x,y,width,height`), if set.
+2. On Windows, an exact **window title**, if set.
+3. Otherwise the open **Teams, Google Meet or Discord window**, found by its
+   title ("Meeting app": Auto, Teams, Meet, Discord or Off).
+   - On Windows the title comes from PowerShell's window list.
+   - On Linux, `xwininfo` gives the window's position (the `x11-utils`
+     package).
+   - Call windows are preferred over the app's main window, for example
+     "Weekly sync | Microsoft Teams".
+
+Limits:
+- **Linux needs an Xorg session.** Under Wayland, `x11grab` only records black
+  frames, so screen and face capture are refused with a clear message. Audio
+  works either way.
+- The window is located when the live session starts. Moving it afterwards
+  means stopping and starting live again.
+- On Windows, `gdigrab` records a minimized window as black.
+
+macOS stays best-effort: set a region.
+
 ### Screen understanding (optional)
 
 When the meeting's **Screen understanding** switch is on, and cloud processing

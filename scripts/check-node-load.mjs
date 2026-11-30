@@ -15,7 +15,7 @@ const walk = (d) => {
 }
 walk('src')
 // Plugin files without Orca imports (the others need Orca's loader).
-for (const f of ['client.ts', 'recorder.ts', 'live-client.ts', 'screen-capture.ts']) {
+for (const f of ['client.ts', 'recorder.ts', 'live-client.ts', 'screen-capture.ts', 'window-finder.ts']) {
   try {
     statSync(join('plugin/src', f))
     files.push(join('plugin/src', f))

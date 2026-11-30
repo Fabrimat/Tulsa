@@ -9,6 +9,7 @@ import type { RecordingStatus, TulsaStatus } from './protocol'
 import { buildLiveFfmpegArgs, defaultDevices, Recorder, type Platform } from './recorder'
 import { LiveCapture, LiveConnection, type LiveServerMessage } from './live-client'
 import { buildScreenFfmpegArgs, parseRegion, ScreenCapture, type ScreenTarget } from './screen-capture'
+import { findMeetingWindow, MEETING_APPS, type MeetingApp } from './window-finder'
 import type { LiveStatus } from './protocol'
 
 const recorder = new Recorder()
@@ -53,7 +54,17 @@ async function screenTarget(orca: OrcaWorkerApi): Promise<ScreenTarget | null> {
     // A region wins over the title: titles must match exactly, which meeting apps make hard.
     if (region) return { platform: 'win32', region }
     const title = await get('screenWindow')
-    return title ? { platform: 'win32', windowTitle: title } : null
+    if (title) return { platform: 'win32', windowTitle: title }
+  }
+  if (p === 'linux' && region) return { platform: 'linux', display: (await get('screenDisplay')) || ':0.0', region }
+  // Otherwise find the open Teams, Meet or Discord window (setting "Meeting app").
+  const app = await get('meetingApp')
+  if ((p === 'win32' || p === 'linux') && app !== 'off') {
+    const apps: readonly MeetingApp[] = (MEETING_APPS as readonly string[]).includes(app) ? [app as MeetingApp] : MEETING_APPS
+    const found = await findMeetingWindow(p, apps)
+    if (found?.platform === 'win32') return { platform: 'win32', windowTitle: found.title }
+    if (found?.platform === 'linux') return { platform: 'linux', display: (await get('screenDisplay')) || ':0.0', region: found.region }
+    return null
   }
   if (!region) return null
   if (p === 'darwin') return { platform: 'darwin', screen: Number((await get('screenDisplay')) || '1'), region }
@@ -351,7 +362,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       // Screen understanding: only when the meeting allows it and a window or region is set.
       const meeting = (await (await client(orca)).getMeeting(meetingId)).meeting
       if (meeting.settings.screenCapture) {
-        const target = await screenTarget(orca)
+        const target = await screenTarget(orca).catch((err: unknown) => {
+          liveState.note = (err as Error).message
+          return null
+        })
         if (target) {
           try {
             await screen.start({
@@ -368,7 +382,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       // Live face identification: one frame of the meeting window every 10 s, when the meeting allows it.
       if (meeting.settings.faceTracking) {
-        const target = await screenTarget(orca)
+        const target = await screenTarget(orca).catch((err: unknown) => {
+          liveState.note = (err as Error).message
+          return null
+        })
         if (target) {
           try {
             await faceFrames.start({
