@@ -146,7 +146,7 @@ async function main(argv: string[]): Promise<number> {
         console.log(`model: ${model.name}`)
         for (const f of r.fixtures) {
           console.log(
-            `  ${f.name.padEnd(20)} pills ${String(f.pills.length).padStart(2)}  matched ${f.matched}/${f.expected}  false ${f.falsePills}  forbidden ${f.forbiddenHits.length}  calls ${f.stats.modelCalls}  late ${f.stats.dropped.late}`
+            `  ${f.name.padEnd(20)} pills ${String(f.pills.length).padStart(2)}  matched ${f.matched}/${f.expected}  false ${f.falsePills}  forbidden ${f.forbiddenHits.length}  calls ${f.stats.modelCalls}  late ${f.stats.dropped.late}  max context ${f.stats.maxContextChars} chars`
           )
           for (const p of f.pills) console.log(`      [${Math.round(p.triggerAt / 1000)}s +${p.latencyMs}ms] ${p.kind}: ${p.text}`)
         }

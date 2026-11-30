@@ -40,11 +40,13 @@ describe('ClaudePillModel', () => {
     expect(p.model).toBe('claude-opus-5-5')
     expect(p.output_config.effort).toBe('low')
     expect(p.system[0]?.cache_control).toEqual({ type: 'ephemeral' })
-    const [prefix, tail] = p.messages[0]!.content
-    expect(prefix?.cache_control).toEqual({ type: 'ephemeral' })
-    expect(prefix?.text).toContain('<meeting>\n[00:01] S1: hello')
-    expect(tail?.text).toContain('<trigger>')
-    expect(tail?.cache_control).toBeUndefined()
+    const content = p.messages[0]!.content
+    // Header block (breakpoint while no 40-line chunk is complete), meeting tail, trigger.
+    expect(content[0]?.cache_control).toEqual({ type: 'ephemeral' })
+    expect(content[0]?.text).toContain('<meeting>')
+    expect(content[1]?.text).toContain('[00:01] S1: hello')
+    expect(content.at(-1)?.text).toContain('<trigger>')
+    expect(content.at(-1)?.cache_control).toBeUndefined()
     expect((seen.options as { signal: AbortSignal }).signal).toBe(ctrl.signal)
   })
 
@@ -65,5 +67,20 @@ describe('delimiter breakout', () => {
     expect(all.match(/<\/meeting>/g)).toHaveLength(1)
     expect(all.match(/<trigger>/g)).toHaveLength(1)
     expect(all).toContain('‹/meeting›')
+  })
+})
+
+describe('meetingBlocks (prompt cache layout)', () => {
+  it('freezes completed 40-line chunks so the cached prefix survives appends', async () => {
+    const { meetingBlocks, CHUNK_LINES } = await import('../src/live/claude-pill-model.ts')
+    const lines = (n: number) => Array.from({ length: n }, (_, i) => `[l${i}] x`)
+    const a = meetingBlocks('H', lines(CHUNK_LINES * 2 + 5))
+    const b = meetingBlocks('H', lines(CHUNK_LINES * 2 + 17))
+    // Same stable blocks, breakpoint on the last complete chunk, only the tail differs.
+    expect(a.slice(0, 3)).toEqual(b.slice(0, 3))
+    expect(a[2]?.cache_control).toEqual({ type: 'ephemeral' })
+    expect(a.filter((x) => x.cache_control)).toHaveLength(1)
+    expect(a.at(-1)?.text.endsWith('</meeting>')).toBe(true)
+    expect(a.at(-1)?.text).not.toEqual(b.at(-1)?.text)
   })
 })
