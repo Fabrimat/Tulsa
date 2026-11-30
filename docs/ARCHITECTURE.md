@@ -248,10 +248,18 @@ Tulsa doesn't depend on MCP gateway and needs no changes to it.
 
 ## Orca plugin
 
-A thin plugin built with the `orca-plugin-authoring` skill. It has a sidebar
-panel (meetings list with status, a processing-ledger badge and settings
-toggles; upload) and a palette command ("Tulsa: upload meeting"). It talks to
-the service over HTTP with the token. Laptop-side recording is a follow-up.
+The plugin lives in [`plugin/`](../plugin/README.md). It has a sidebar panel
+and a palette command:
+
+- The panel lists meetings and creates them, with an explicit cloud choice and
+  the voice and face switches. It uploads a local file, writes the report, and
+  shows the summary, decisions, action items and the processing ledger.
+- The command is **Tulsa: Status**.
+
+Panels have no network access, so the plugin's worker, running on the laptop,
+calls Tulsa's HTTP API. The URL is a plugin setting, and the token is an
+encrypted plugin secret. Approvals happen on the Orca bot items, not in the
+panel. Laptop-side recording is a follow-up.
 
 ## Configuration
 

@@ -1,0 +1,154 @@
+// Plain HTTP client for Tulsa's API. Used by the worker; no Orca imports, so the main repo's
+// vitest suite tests it directly (test/plugin-client.test.ts).
+import { createReadStream } from 'node:fs'
+import { stat } from 'node:fs/promises'
+import { basename } from 'node:path'
+import { Readable } from 'node:stream'
+
+export interface MeetingSettings {
+  cloudProcessing: boolean
+  voiceprints: boolean
+  faceTracking: boolean
+}
+
+export interface MeetingRow {
+  id: string
+  title: string
+  clientTag: string
+  occurredAt: string
+  status: string
+  settings: MeetingSettings
+}
+
+export interface ProcessingRow {
+  step: string
+  location: string
+  at: string
+  detail?: string
+}
+
+export interface ActionItemRow {
+  id: string
+  text: string
+  owner?: string
+  due?: string
+  status: string
+  proposalRef?: string
+}
+
+export interface MeetingDetail {
+  meeting: MeetingRow
+  report: { summary: string; decisions: { text: string }[] } | null
+  actionItems: ActionItemRow[]
+  processing: ProcessingRow[]
+  transcript: { segments: unknown[]; producedBy: string } | null
+}
+
+export class TulsaApiError extends Error {
+  readonly status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'TulsaApiError'
+    this.status = status
+  }
+}
+
+/** Biggest file the panel may upload, matching the service's default limit. */
+export const MAX_UPLOAD_BYTES = 2 * 1024 ** 3
+
+export class TulsaClient {
+  readonly #base: string
+  readonly #token: string
+  readonly #fetch: typeof fetch
+
+  constructor(opts: { url: string; token: string; fetchImpl?: typeof fetch }) {
+    const url = new URL(opts.url)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('Tulsa URL must be http(s)')
+    this.#base = url.toString().replace(/\/+$/, '')
+    this.#token = opts.token
+    this.#fetch = opts.fetchImpl ?? fetch
+  }
+
+  async #call<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const res = await this.#fetch(`${this.#base}${path}`, {
+      ...init,
+      headers: { authorization: `Bearer ${this.#token}`, ...(init.headers as Record<string, string> | undefined) }
+    })
+    const text = await res.text()
+    let body: unknown = undefined
+    try {
+      body = text ? JSON.parse(text) : undefined
+    } catch {
+      // Not JSON: keep the status only.
+    }
+    if (!res.ok) {
+      const message = (body as { error?: string } | undefined)?.error ?? `HTTP ${res.status}`
+      throw new TulsaApiError(res.status, message)
+    }
+    return body as T
+  }
+
+  #json(method: string, value: unknown): RequestInit {
+    return { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(value) }
+  }
+
+  async health(): Promise<boolean> {
+    const res = await this.#fetch(`${this.#base}/health`)
+    return res.ok
+  }
+
+  async listMeetings(limit = 50): Promise<MeetingRow[]> {
+    return (await this.#call<{ meetings: MeetingRow[] }>(`/meetings?limit=${limit}`)).meetings
+  }
+
+  async getMeeting(id: string): Promise<MeetingDetail> {
+    return this.#call<MeetingDetail>(`/meetings/${encodeURIComponent(id)}`)
+  }
+
+  async createMeeting(input: {
+    title: string
+    clientTag: string
+    settings: MeetingSettings
+  }): Promise<MeetingRow> {
+    return (await this.#call<{ meeting: MeetingRow }>('/meetings', this.#json('POST', input))).meeting
+  }
+
+  async updateSettings(id: string, settings: Partial<MeetingSettings>): Promise<MeetingRow> {
+    return (await this.#call<{ meeting: MeetingRow }>(`/meetings/${encodeURIComponent(id)}/settings`, this.#json('PATCH', settings))).meeting
+  }
+
+  /** Streams a local file (on this computer) to Tulsa. */
+  async upload(id: string, path: string): Promise<{ producedBy: string; segments: number }> {
+    const info = await stat(path)
+    if (!info.isFile()) throw new Error('Not a file')
+    if (info.size > MAX_UPLOAD_BYTES) throw new Error('File is larger than 2 GiB')
+    const name = basename(path)
+    return this.#call(`/meetings/${encodeURIComponent(id)}/upload?filename=${encodeURIComponent(name)}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/octet-stream', 'content-length': String(info.size) },
+      body: Readable.toWeb(createReadStream(path)) as ReadableStream,
+      duplex: 'half'
+    } as RequestInit)
+  }
+
+  async report(id: string): Promise<{ notePath: string | null; actionItems: unknown[] }> {
+    return this.#call(`/meetings/${encodeURIComponent(id)}/report`, { method: 'POST' })
+  }
+}
+
+/** One line per processing step, for the panel: "llm-report · cloud:anthropic". */
+export function ledgerLines(rows: ProcessingRow[]): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const r of rows) {
+    const line = `${r.step} · ${r.location}`
+    if (!seen.has(line)) out.push(line)
+    seen.add(line)
+  }
+  return out
+}
+
+/** True when any step ran outside the Tulsa host. */
+export function leftHost(rows: ProcessingRow[]): boolean {
+  return rows.some((r) => r.location !== 'local')
+}
