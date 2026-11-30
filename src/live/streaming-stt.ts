@@ -50,7 +50,11 @@ interface DgResults {
 export class UtteranceBuilder {
   readonly #open = new Map<number, { words: DgWord[]; text: string[] }>()
 
-  constructor(readonly emit: (u: LiveUtterance) => void) {}
+  readonly emit: (u: LiveUtterance) => void
+
+  constructor(emit: (u: LiveUtterance) => void) {
+    this.emit = emit
+  }
 
   results(msg: DgResults): void {
     const ch = msg.channel_index?.[0] ?? 0
@@ -204,7 +208,11 @@ export class FakeStreamingStt implements StreamingStt {
   readonly location = 'local' as const
   bytes = 0
 
-  constructor(readonly script: (LiveUtterance & { afterBytes: number })[] = []) {}
+  readonly script: (LiveUtterance & { afterBytes: number })[]
+
+  constructor(script: (LiveUtterance & { afterBytes: number })[] = []) {
+    this.script = script
+  }
 
   async open(auth: Authorization, handlers: { onUtterance: (u: LiveUtterance) => void }): Promise<StreamingSession> {
     requireStep(auth, 'stt')
