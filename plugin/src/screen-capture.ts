@@ -5,7 +5,9 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 
 export type ScreenTarget =
+  /** gdigrab needs the window's exact title (Teams titles look like "Meeting with X | Microsoft Teams"). */
   | { platform: 'win32'; windowTitle: string }
+  | { platform: 'win32'; region: Region }
   | { platform: 'darwin'; screen: number; region: Region }
   | { platform: 'linux'; display: string; region: Region }
 
@@ -30,7 +32,11 @@ export const SCENE_THRESHOLD = 0.08
 export function buildScreenFfmpegArgs(target: ScreenTarget): string[] {
   let input: string[]
   let crop = ''
-  if (target.platform === 'win32') {
+  if (target.platform === 'win32' && 'region' in target) {
+    const r = target.region
+    // A region of the desktop (where the meeting window is), never the whole desktop.
+    input = ['-f', 'gdigrab', '-framerate', '1', '-offset_x', String(r.x), '-offset_y', String(r.y), '-video_size', `${r.width}x${r.height}`, '-i', 'desktop']
+  } else if (target.platform === 'win32') {
     if (!target.windowTitle.trim()) throw new Error('Set the meeting window title to capture')
     input = ['-f', 'gdigrab', '-framerate', '1', '-i', `title=${target.windowTitle.trim()}`]
   } else if (target.platform === 'darwin') {
@@ -118,10 +124,15 @@ export class ScreenCapture {
     return this.#child !== null
   }
 
-  start(opts: { ffmpeg: string; args: string[]; sink: ScreenSink }): void {
+  /**
+   * Starts ffmpeg and waits briefly: a wrong window title or device makes ffmpeg exit at once,
+   * and that error is thrown here instead of failing silently. `onExit` reports a later stop.
+   */
+  async start(opts: { ffmpeg: string; args: string[]; sink: ScreenSink; onExit?: (message: string) => void }): Promise<void> {
     if (this.#child) throw new Error('Screen capture is already running')
     const child = this.spawner(opts.ffmpeg, opts.args)
     this.#child = child
+    let stderr = ''
     const splitter = new JpegSplitter()
     child.stdout?.on('data', (d: Buffer) => {
       for (const jpeg of splitter.push(d)) {
@@ -131,12 +142,24 @@ export class ScreenCapture {
         opts.sink.sendScreen(new Uint8Array(jpeg.buffer, jpeg.byteOffset, jpeg.length))
       }
     })
-    child.stderr?.on('data', () => undefined)
-    child.once('exit', () => {
-      if (this.#child === child) this.#child = null
+    child.stderr?.on('data', (d: Buffer) => {
+      stderr = (stderr + d.toString('utf8')).slice(-2000)
     })
-    child.once('error', () => {
+    const last = () => stderr.trim().split('\n').pop() ?? ''
+    const exited = new Promise<number | null>((r) => {
+      child.once('exit', (code) => r(code))
+      child.once('error', () => r(-1))
+    })
+    const early = await Promise.race([exited, new Promise<'running'>((r) => setTimeout(() => r('running'), 800))])
+    if (early !== 'running') {
       if (this.#child === child) this.#child = null
+      throw new Error(`ffmpeg stopped right away${last() ? `: ${last()}` : ''}`)
+    }
+    void exited.then(() => {
+      if (this.#child === child) {
+        this.#child = null
+        opts.onExit?.(`screen capture stopped${last() ? `: ${last()}` : ''}`)
+      }
     })
   }
 

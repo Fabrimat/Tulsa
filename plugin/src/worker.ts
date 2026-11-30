@@ -47,11 +47,13 @@ async function screenTarget(orca: OrcaWorkerApi): Promise<ScreenTarget | null> {
     return typeof v === 'string' ? v.trim() : ''
   }
   const p = platform()
+  const region = parseRegion(await get('screenRegion'))
   if (p === 'win32') {
+    // A region wins over the title: titles must match exactly, which meeting apps make hard.
+    if (region) return { platform: 'win32', region }
     const title = await get('screenWindow')
     return title ? { platform: 'win32', windowTitle: title } : null
   }
-  const region = parseRegion(await get('screenRegion'))
   if (!region) return null
   if (p === 'darwin') return { platform: 'darwin', screen: Number((await get('screenDisplay')) || '1'), region }
   return { platform: 'linux', display: (await get('screenDisplay')) || ':0.0', region }
@@ -356,7 +358,12 @@ export default function activate(orca: OrcaWorkerApi): void {
         const target = await screenTarget(orca)
         if (target) {
           try {
-            screen.start({ ffmpeg: await setting('ffmpegPath', 'ffmpeg'), args: buildScreenFfmpegArgs(target), sink: conn })
+            await screen.start({
+              ffmpeg: await setting('ffmpegPath', 'ffmpeg'),
+              args: buildScreenFfmpegArgs(target),
+              sink: conn,
+              onExit: (message) => pushLive({ note: message })
+            })
             liveState.note = 'Listening, and watching the meeting window for screen changes.'
           } catch (err) {
             liveState.note = `Screen capture not started: ${(err as Error).message}`
