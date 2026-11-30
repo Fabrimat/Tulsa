@@ -218,6 +218,14 @@ export class Store {
            consent_recorded_at = excluded.consent_recorded_at, note = COALESCE(excluded.note, notices.note)`
       )
       .run(meetingId, personId, consent, now, note ?? null)
+    if (consent === 'refused' || consent === 'withdrawn') {
+      this.db
+        .prepare('UPDATE people SET biometric_opt_out_at = COALESCE(biometric_opt_out_at, ?) WHERE id = ?')
+        .run(now, personId)
+    } else if (consent === 'given') {
+      // Explicit re-consent is the only thing that lifts an opt-out.
+      this.db.prepare('UPDATE people SET biometric_opt_out_at = NULL WHERE id = ?').run(personId)
+    }
     return this.getNotice(meetingId, personId) as ParticipantNotice
   }
 
@@ -239,15 +247,15 @@ export class Store {
     return this.#cipher
   }
 
-  /** People who refused or withdrew biometric consent in any meeting. */
+  /** People who refused or withdrew biometric consent (person-level, survives meeting deletion). */
   biometricOptOuts(): Id[] {
     return (
       this.db
         .prepare(
-          "SELECT DISTINCT person_id FROM notices WHERE biometric_consent IN ('refused', 'withdrawn')"
+          'SELECT id FROM people WHERE biometric_opt_out_at IS NOT NULL'
         )
         .all() as Row[]
-    ).map((r) => str(r.person_id))
+    ).map((r) => str(r.id))
   }
 
   saveTemplate(input: {

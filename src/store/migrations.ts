@@ -20,7 +20,10 @@ export const MIGRATIONS: readonly string[] = [
     id TEXT PRIMARY KEY,
     display_name TEXT NOT NULL,
     email TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    -- Person-level biometric opt-out. Not tied to any meeting, so deleting a
+    -- meeting can never erase it. Cleared only by an explicit 'given'.
+    biometric_opt_out_at TEXT
   );
 
   CREATE TABLE participants (
