@@ -1,0 +1,258 @@
+# Tulsa architecture
+
+Tulsa turns a meeting recording, or a transcript you already have, into a
+transcript with speakers, a report (summary, decisions, action items), a
+distilled note in central memory, and action items proposed to the user as Orca
+bot items. Nothing goes to agents or external tools until he approves it.
+
+This document covers Mode A (after the meeting). Mode B (live copilot) is in
+[ROADMAP.md](ROADMAP.md).
+
+## Principles
+
+1. **Glue over platform.** Tulsa doesn't build its own speech-to-text,
+   diarization or meeting bot. It uses a cloud STT provider behind an adapter,
+   imports transcripts Teams, Meet and Zoom already produce, and plugs in
+   existing models for voice and face identification.
+2. **The user decides, Tulsa makes it visible.** Compliance (who may be
+   recorded, which client allows which processing) is the user's
+   responsibility. Tulsa enforces the per-meeting switches the user sets, shows
+   what was processed and where, and helps inform participants. It holds no
+   built-in client blocklist.
+3. **Content stays home.** Raw audio, video, transcripts and biometric templates
+   live only in Tulsa's own storage. Only the distilled note goes to central
+   memory.
+4. **Propose, never act.** Tulsa doesn't write to ClickUp, Slack, GitHub or any
+   other external system by itself.
+
+## Stack: TypeScript on Node 24
+
+- The Orca plugin (panel, palette command) is TypeScript. Sharing types between
+  the service, the MCP server and the plugin removes a whole class of drift.
+- Both the official MCP SDK and the Anthropic SDK are first-class in TypeScript.
+- An earlier transcription app (Deepgram plus Claude) is TypeScript/Node,
+  so its patterns carry over.
+- Node 24 ships `node:sqlite`, so storage needs no native dependency. That
+  matters on both server and the laptop.
+- Tooling: pnpm, `tsc` (strict), ESLint (typescript-eslint strict), Vitest.
+  `mise.toml` pins Node and pnpm, and CI runs the same versions through
+  `jdx/mise-action`.
+
+Alternatives considered: Go, which MCP gateway uses, has no plugin story in Orca
+and a weaker LLM SDK. Python has the best ML ecosystem, but the ML here sits
+behind cloud APIs or small sidecars, so it doesn't need to own the service.
+
+## Where things run
+
+```
+ Laptop (Orca desktop)                     server (headless, CPU)
+ ┌───────────────────────────┐            ┌──────────────────────────────────────┐
+ │ Orca plugin "Tulsa"       │  HTTPS     │ tulsa service (Node)                 │
+ │  - meetings panel         │  over      │  - HTTP API (token, loopback default)│
+ │  - upload / record cmd    ├──Tailscale─►  - pipeline: ingest → report         │
+ │  - capture (follow-up)    │            │  - SQLite + media dir (own storage)  │
+ └───────────────────────────┘            │  - MCP server (stdio / HTTP)         │
+                                          └──┬──────────┬──────────┬─────────────┘
+                                             │          │          │
+                              cloud STT  ◄───┘          │          └──► ~/memory (memory index)
+                              Claude API ◄──────────────┘               orca bot item add
+                              (only if the meeting allows cloud)
+```
+
+- **Capture** happens on the laptop, never on server, which has no audio
+  devices. Mode A takes uploads first; recording from the laptop is a follow-up
+  slice.
+- **Processing** happens on tulsa. CPU-only work (import, matching small
+  embeddings, writing notes) runs locally. Heavy STT runs in the cloud, and only
+  when the meeting has `cloudProcessing` on.
+
+## Pipeline (Mode A)
+
+```
+upload/import ─► Meeting (client tag, settings) ─► Transcript (segments, speaker labels)
+                                                     │
+                     voiceprint/face match (opt-in) ─┤  label → person, notified and not opted out
+                                                     ▼
+                                   Report (summary, decisions) + ActionItems (proposed)
+                                                     │
+                              ┌──────────────────────┼──────────────────────┐
+                              ▼                      ▼                      ▼
+                     memory note (~/memory)   Orca bot items          processing ledger
+                     scoped per client        (approve / reject)      shown in report + UI
+```
+
+1. **Create the meeting.** It needs a title, a client tag (`internal` or a
+   client slug) and an explicit `cloudProcessing` choice. Voiceprints and face
+   tracking default to off.
+2. **Ingest.** There are two paths:
+   - *Import* `.vtt`, `.srt` or `.txt` transcripts from Teams, Meet or Zoom.
+     Speaker labels come from the file. No STT runs, and this step always runs
+     locally.
+   - *Transcribe* audio or video through the `SttProvider` adapter (Deepgram by
+     default, with diarization). A fake provider covers tests.
+3. **Identify speakers (optional).** See the biometrics section below. Without
+   it, names come from participant lists and transcript labels, and unmapped
+   speakers stay `Speaker 1`, `Speaker 2`, and so on.
+4. **Report.** Claude writes the summary, decisions and action items through
+   the `LlmProvider` adapter. Model ids come from config. Keys come from the
+   environment and are never logged.
+5. **Write the memory note.** A distilled Markdown note goes into the central
+   memory folder (see below). The raw transcript is never copied there.
+6. **Propose action items.** They are stored with status `proposed`, then
+   surfaced as Orca bot items with Approve and Reject options. The lifecycle is
+   `proposed → approved | rejected`, and `approved → delivered` happens only
+   after approval. Delivery to ClickUp or to agents is a separate, explicit step.
+
+Every step that touches content needs an `Authorization` from
+`src/privacy/policy.ts`, and each step appends a `ProcessingEvent` (what, where,
+when) to the meeting's ledger. The report and the UI render that ledger.
+
+## Privacy model
+
+Three per-meeting switches decide what may happen. The user sees and sets them.
+
+| Switch | Default | Effect |
+| --- | --- | --- |
+| `cloudProcessing` | must be chosen | Allows cloud STT and the cloud LLM. When off, only local steps run (import, matching, note). |
+| `voiceprints` | off | Matches diarized speakers against enrolled voice templates. |
+| `faceTracking` | off | Tracks and identifies faces in recorded video. |
+
+`authorize()` is the only place these switches are checked. Adapters require
+the `Authorization` it returns, so the type checker catches a forgotten check.
+
+**Participant notices.** `buildParticipantNotice()` produces a ready text that
+says what will happen: recording, transcription, cloud processors, and voice or
+face identification. The user sends or pastes it; Tulsa never contacts anyone.
+For each person and meeting, a `ParticipantNotice` records when they were
+notified and through which channel, plus a biometric consent state (`unknown`,
+`given`, `refused` or `withdrawn`).
+
+**Who can be identified.** Biometric data is special-category data (GDPR art. 9),
+and compliance is the user's responsibility. the user's decisions of 2026-11-30:
+- A notice is enough. When the meeting's switch is on, Tulsa may enroll or match
+  voice and face templates for people recorded as notified, with consent
+  `unknown` or `given`.
+- `refused` or `withdrawn` excludes the person: no template creation and no
+  matching. The opt-out is stored on the person (`people.biometric_opt_out_at`),
+  so it follows them into every meeting and survives meeting deletion. Only an
+  explicit `given` lifts it. `authorize()` requires the opt-out list for
+  biometric steps and fails closed without it. `saveTemplate()` refuses to
+  create a template for an opted-out person.
+- People not recorded as notified stay anonymous speaker labels.
+
+Templates a person already had are kept until the user deletes them (per person
+or per kind). They're simply never used again.
+
+**Biometric templates** (voiceprints, face embeddings):
+- They belong to a `Person`, never to a meeting.
+- They're encrypted at rest with AES-256-GCM. The key is `TULSA_TEMPLATE_KEY`,
+  kept outside the repo. Each ciphertext is bound to its template id, person and
+  kind through AAD, so a template moved to another person fails to decrypt.
+- They're listed by metadata only. Plaintext comes out only for the matcher.
+- Users can view and delete them per person or per kind. Deleting a person
+  cascades to their templates and notices.
+- Without a key configured, biometric features stay disabled.
+
+**Storage.** Raw media, transcripts and templates stay in `TULSA_DATA_DIR`
+(SQLite plus a media folder, mode 0700). Deleting a meeting deletes the meeting
+and everything Tulsa stores for it: media, transcript, report, action items and
+ledger. It doesn't touch the note already written to `~/memory`, or Orca bot
+items already created (the user's decision, 2026-11-30). Templates belong to
+people, so they stay too.
+
+**Logs.** Logs carry ids, counts, durations and statuses only, never transcript
+text, names from meetings or secrets. The `Secret` wrapper redacts keys in JSON,
+`inspect` and string conversion.
+
+## Biometrics design (shared with Mode B)
+
+Two adapters, so implementations can change and Mode B can reuse them on live
+streams:
+
+- `VoiceprintExtractor`: audio span → embedding (`Float32Array`), with
+  `cosine` matching against the templates of eligible people (notified, not opted out).
+- `FaceTracker`: video → face tracks (time ranges plus a per-track embedding),
+  matched the same way.
+
+Candidate implementations follow glue over platform. None of them is trained by
+us.
+- Voice: a CPU-friendly speaker-embedding model, for example sherpa-onnx speaker
+  embedding (which has Node bindings) or a pyannote embedding sidecar. Either
+  runs locally on server, so no biometric data goes to the cloud.
+- Face: an ONNX face detector plus an embedding model via `onnxruntime-node`,
+  sampled at a low frame rate.
+
+Both ship with fake implementations for tests. They arrive in their own slice
+after the core pipeline (see ROADMAP).
+
+## Memory notes (memory index)
+
+The MCP gateway `memory index` namespace and the local `~/memory` folder are the
+same store: memory index indexes `~/memory`, and another memory client reads the same
+folder. Tulsa runs on server next to that folder, so it writes Markdown files
+straight into `TULSA_MEMORY_ROOT` (default `~/memory`). memory index picks them up
+through inotify, and Tulsa needs no MCP client for this.
+
+Scope is per client, by folder: `meetings/<client-tag>/<date>-<slug>.md`, with
+frontmatter carrying `client`, `project`, `meeting_id`, `source: tulsa` and
+`trust: untrusted`. The note holds the summary, decisions, action items and a
+short processing section (the switches, and each step with where it ran). It
+holds no transcript and no biometric information. Meeting-derived text is
+flattened and escaped, so it can't add headings, front matter or links.
+
+Every reported meeting gets a note, client meetings included. There is no
+per-meeting memory switch (the user's decision, 2026-11-30). The client tag in
+the folder and frontmatter makes the notes easy to find, scope and remove by
+hand.
+
+## Action items as Orca bot items
+
+Orca bots can track items for their owner (`orca bot item add/set`). An item
+with status `needs-you` and `--ask/--option` shows quick-reply buttons.
+
+Orca accepts item writes only from a bot's own chat on the Orca host. This is
+checked in Orca's `bots.items.*` write methods. So the Tulsa server can't push
+items; a dedicated Orca bot (for example `meetings`) pulls them:
+
+1. Tulsa stores action items as `proposed` and has no `proposalRef` yet.
+2. The bot, woken by an automation or by Tulsa, asks Tulsa for pending items
+   (MCP `action_items`). It adds each one as its own item: title, owner, due
+   date, a link back to the meeting, and Approve and Reject quick replies. Then
+   it records the item reference in Tulsa (`ActionItemSink` /
+   `OrcaBotItemSink`, run in the bot's process).
+3. the user answers on the item. The bot relays the answer to Tulsa
+   (`approve_action_item` / `reject_action_item`), and Tulsa records `approved`
+   or `rejected`.
+4. Only approved items may go to agents or ClickUp, and that step is still
+   explicit and separate.
+
+The sink is an adapter with a fake for tests.
+
+## MCP server
+
+It exposes read tools over the store, such as `list_meetings`, `get_meeting`
+(with the processing ledger), `search`, `action_items` and `notice`, plus a
+small set of approval tools. It runs over stdio for local agents and over
+streamable HTTP for gateways.
+
+### Registering in MCP gateway (later, documentation only)
+
+Add Tulsa as one more upstream in MCP gateway's admin UI:
+- URL: `http://<tailnet-host>:8787/mcp`
+- Auth mode: `static`, header `Authorization: Bearer <TULSA_API_TOKEN>`
+- Namespace: your choice, for example `tulsa` or alongside `memory index`
+
+Tulsa doesn't depend on MCP gateway and needs no changes to it.
+
+## Orca plugin
+
+A thin plugin built with the `orca-plugin-authoring` skill. It has a sidebar
+panel (meetings list with status, a processing-ledger badge and settings
+toggles; upload) and a palette command ("Tulsa: upload meeting"). It talks to
+the service over HTTP with the token. Laptop-side recording is a follow-up.
+
+## Configuration
+
+All configuration comes from the environment. See [`.env.example`](../.env.example);
+keep the real file in `~/.config/tulsa/env`. Secrets never appear in the repo,
+logs or prompts.
