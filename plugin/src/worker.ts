@@ -292,14 +292,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       } catch {
         // optional
       }
-      // OS notifications are opt-in: they also appear on a shared screen.
-      if ((await orca.settings.get('liveNotifications')) === true) {
-        try {
-          await orca.host.call('notifications.show', { title: `Tulsa: ${m.pill.kind}`, body: m.pill.text })
-        } catch {
-          // optional
-        }
-      }
+      // No OS notifications (the user, 2026-11-30): they would also show on a shared screen.
     } else if (m.type === 'utterance') {
       pushLive({ lines: [...liveState.lines, `${m.name ?? m.speaker}: ${m.text}`].slice(-6) })
     } else if (m.type === 'ended') {

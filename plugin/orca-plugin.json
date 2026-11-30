@@ -59,13 +59,6 @@
         "default": ""
       },
       {
-        "key": "liveNotifications",
-        "title": "Live pills as OS notifications",
-        "description": "Off by default: notifications also show on a shared screen. With it off, pills appear only in the Tulsa panel and the status bar.",
-        "type": "boolean",
-        "default": false
-      },
-      {
         "key": "screenWindow",
         "title": "Meeting window title (Windows)",
         "description": "Windows: the exact title of the meeting window (gdigrab needs an exact match; meeting apps often put the meeting name in it). The screen region below is easier and wins if set. Empty: no screen capture.",
@@ -104,9 +97,6 @@
     },
     {
       "kind": "secrets:own"
-    },
-    {
-      "kind": "notifications:show"
     }
   ]
 }

@@ -31,9 +31,8 @@ Tulsa transcribes the audio live and sends **pills** back. Each pill shows:
 - **why**, and its sources;
 - **Useful**, **Not useful** and **Dismiss** buttons.
 
-The status bar shows the latest pill. **OS notifications are off by default**,
-because they also appear on a shared screen. Turn on "Live pills as OS
-notifications" in the plugin settings if you want them.
+The status bar shows the latest pill. Tulsa never shows OS notifications,
+because they would also appear on a shared screen.
 
 **Stop live** ends the session. Tulsa keeps the WAV and writes the transcript,
 so the meeting continues as a normal Mode A meeting (report, memory note,
@@ -111,8 +110,6 @@ recorded as notified.
 - `settings:own`: the Tulsa URL;
 - `secrets:own`: the Tulsa API token, kept in Orca's encrypted secrets file. It
   never appears in settings or logs.
-- `notifications:show`: live pills as OS notifications, only when you turn that
-  setting on.
 
 ## Set up
 

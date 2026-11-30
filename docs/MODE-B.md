@@ -46,7 +46,7 @@ report, memory note and proposed action items, all through the same pipeline.
  │   └─ change detect → screenshot (JPEG) │           │  ├─ WAV writer (session = Mode A)      │
  │   └─ every 10 s → face frame (JPEG)    │           │  ├─ screen describer (vision model)    │
  │ panel: Live view, pills, why, dismiss  │◄──pills───┤  ├─ face analyzer container (batch)    │
- │ status bar: last pill; OS notification │           │  ├─ voiceprints (sherpa-onnx)          │
+ │ status bar: last pill                  │           │  ├─ voiceprints (sherpa-onnx)          │
  └────────────────────────────────────────┘           │  └─ pill engine (Claude)               │
                                                       └────────────────────────────────────────┘
 ```
@@ -283,9 +283,8 @@ API has no such method (`references/host-api.md`). So v1 uses:
 - **The plugin panel's Live view:** pills with their "why", plus dismiss,
   useful and not useful.
 - **The status bar item:** the latest pill, short.
-- **OS notifications** (`notifications.show`). These are **off by default**,
-  because notifications also show on a shared screen. With them off, Tulsa is
-  panel-only.
+- **No OS notifications** (the user, 2026-11-30): they would also show on a
+  shared screen. Pills appear only in the panel and the status bar.
 
 A tiny tray or overlay app (Windows) is a later option, if the panel proves too
 easy to miss.
@@ -318,7 +317,7 @@ Live listening uses the existing switches:
 | B1 | This design doc | - | - |
 | B2 | Pill engine and offline harness (fake model, synthetic fixtures) | Plumbing, rate limits, deadlines, scoping, injection fixtures | - |
 | B3 | Live session on tulsa: `/live` WebSocket, Deepgram streaming adapter (fake streaming server in tests), WAV writer, session ends as Mode A | Protocol, auth, limits, transcript and WAV | Real Deepgram once a key is set |
-| B4 | Laptop: live capture (PCM streaming), Live view, status bar, notifications | Unit tests with fake ffmpeg and fake server | Everything real: devices, latency, UI |
+| B4 | Laptop: live capture (PCM streaming), Live view, status bar | Unit tests with fake ffmpeg and fake server | Everything real: devices, latency, UI |
 | B5 | Screen understanding: `screenCapture` switch (migration), window capture with change detection, vision description | Describer with a fake model, migration, notice | Window capture on Windows |
 | B6 | Live identification: rolling voiceprints, batched face frames | Services with fakes | Real voices and faces |
 
