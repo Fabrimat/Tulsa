@@ -159,6 +159,8 @@ export class DeepgramStreaming implements StreamingStt {
       ws.once('unexpected-response', (_req, res) => reject(new Error(`Deepgram live refused: HTTP ${res.statusCode}`)))
       ws.once('error', () => reject(new Error('Deepgram live connection failed')))
     })
+    // Errors after open are reported, never thrown at the process.
+    ws.on('error', () => handlers.onError(new Error('Deepgram live connection error')))
     let lastAudio = Date.now()
     const keepAlive = setInterval(() => {
       if (Date.now() - lastAudio > 3000 && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'KeepAlive' }))

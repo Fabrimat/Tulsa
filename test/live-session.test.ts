@@ -225,3 +225,73 @@ describe('LiveSessions over WebSocket', () => {
   })
 })
 
+
+describe('LiveSessions robustness', () => {
+  it('a client that disconnects during start leaves nothing running and nothing recorded', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tulsa-live-race-'))
+    const store = new Store({ dataDir: dir })
+    let closedStt = 0
+    let release!: () => void
+    const slow: StreamingStt = {
+      name: 'slow',
+      location: 'local',
+      open: async () => {
+        await new Promise<void>((r) => (release = r))
+        return { send: () => undefined, close: async () => void closedStt++ }
+      }
+    }
+    const live = new LiveSessions({ store, stt: slow, pillModel: new FakePillModel(), token: new Secret(TOKEN) })
+    const server = createServer()
+    server.on('upgrade', (req, socket, head) => {
+      if (!live.handleUpgrade(req, socket, head)) socket.destroy()
+    })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    const m = store.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const ws = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/live`)
+    await new Promise((r) => ws.once('open', r))
+    ws.send(JSON.stringify({ type: 'hello', token: TOKEN, meetingId: m.id }))
+    await new Promise((r) => setTimeout(r, 50))
+    ws.terminate()
+    await new Promise((r) => setTimeout(r, 50))
+    release()
+    await new Promise((r) => setTimeout(r, 100))
+    expect(closedStt).toBe(1)
+    expect(live.activeMeetings).toEqual([])
+    expect(store.listProcessing(m.id)).toEqual([])
+    await live.close()
+    await new Promise((r) => server.close(r))
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('a malformed frame does not crash the server', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tulsa-live-bad-'))
+    const store = new Store({ dataDir: dir })
+    const live = new LiveSessions({ store, stt: new FakeStreamingStt(), pillModel: new FakePillModel(), token: new Secret(TOKEN) })
+    const server = createServer()
+    server.on('upgrade', (req, socket, head) => {
+      if (!live.handleUpgrade(req, socket, head)) socket.destroy()
+    })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    const port = (server.address() as AddressInfo).port
+    const { connect } = await import('node:net')
+    const sock = connect(port, '127.0.0.1')
+    await new Promise((r) => sock.once('connect', r))
+    sock.write('GET /live HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n')
+    await new Promise((r) => setTimeout(r, 50))
+    sock.write(Buffer.from([0x8f, 0x80, 0, 0, 0, 0])) // invalid opcode, masked
+    await new Promise((r) => setTimeout(r, 100))
+    sock.destroy()
+    // Still serving: a fresh client gets refused for a bad token, not a dead server.
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/live`)
+    ws.on('error', () => undefined)
+    await new Promise((r) => ws.once('open', r))
+    ws.send(JSON.stringify({ type: 'hello', token: 'y'.repeat(32), meetingId: '00000000-0000-4000-8000-000000000000' }))
+    const code = await new Promise<number>((r) => ws.once('close', (c) => r(c)))
+    expect(code).toBe(4003)
+    await live.close()
+    await new Promise((r) => server.close(r))
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+})

@@ -77,6 +77,11 @@ export class LiveSessions {
   }
 
   #accept(ws: WebSocket): void {
+    // A socket error (malformed frame, oversize payload, reset) must never crash the server.
+    ws.on('error', (err) => {
+      log('warn', 'live.socket_error', { error: err.name })
+      ws.terminate()
+    })
     const send = (m: ServerMessage) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(m))
     const fail = (message: string, code = 4000) => {
       send({ type: 'error', message })
@@ -99,7 +104,7 @@ export class LiveSessions {
       if (this.#active.has(meeting.id)) return fail('a live session is already running for this meeting', 4009)
       const session = new LiveSession(this.#o, meeting, ws, send)
       this.#active.set(meeting.id, session)
-      session
+      session.starting = session
         .start()
         .catch((err: unknown) => {
           const message = err instanceof ProcessingNotAllowedError ? err.message : 'could not start the live session'
@@ -132,6 +137,8 @@ class LiveSession {
   #engine: PillEngine | null = null
   #startedAt = 0
   #started = false
+  /** Set by LiveSessions: end() waits for start() to settle before it cleans up. */
+  starting: Promise<void> = Promise.resolve()
   #ended = false
   readonly #segments: TranscriptSegment[] = []
   readonly #pills: Pill[] = []
@@ -171,14 +178,17 @@ class LiveSession {
       }
     })
     this.#startedAt = Date.now()
+    if (this.#ended) throw new Error('closed during start')
     this.#stt = await stt.open(sttAuth, {
       onUtterance: (u) => this.#utterance(u),
       onError: () => this.send({ type: 'status', message: 'speech-to-text reported an error' })
     })
+    if (this.#ended) throw new Error('closed during start')
     store.recordProcessing({ meetingId: m.id, step: 'stt', location: stt.location, detail: `${stt.name}, live session` })
     store.setMeetingStatus(m.id, 'ingesting')
     this.#durationTimer = setTimeout(() => this.ws.close(4008, 'maximum duration reached'), this.o.maxDurationMs ?? 4 * 3_600_000)
     this.ws.on('message', (data, isBinary) => this.#message(data, isBinary))
+    if (this.#ended) throw new Error('closed during start')
     this.#started = true
     this.send({ type: 'ready', meetingId: m.id, startedAt: this.#startedAt })
     log('info', 'live.started', { meetingId: m.id, stt: stt.name, model: pillModel.name })
@@ -225,6 +235,8 @@ class LiveSession {
   async end(): Promise<void> {
     if (this.#ended) return
     this.#ended = true
+    // A close during start must not race the resources start is still opening.
+    await this.starting.catch(() => undefined)
     if (this.#durationTimer) clearTimeout(this.#durationTimer)
     if (!this.#started) {
       // Refused or failed before any audio: nothing to finalize but the empty file.
