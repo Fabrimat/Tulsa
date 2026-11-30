@@ -29,5 +29,7 @@ export type ServerMessage =
   | { type: 'pill'; pill: Pill }
   | { type: 'utterance'; at: number; speaker: string; name?: string; text: string }
   | { type: 'status'; message: string }
+  /** Speaker labels identified so far (voice), and people seen on camera (faces). */
+  | { type: 'names'; names: Record<string, string>; onCamera: string[] }
   | { type: 'error'; message: string }
   | { type: 'ended'; segments: number; pills: number; seconds: number }

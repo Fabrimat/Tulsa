@@ -465,6 +465,14 @@ export class Store {
     }
   }
 
+  /** Live mode: appends a batch's appearances (identified, eligible people only). */
+  addFaceAppearances(meetingId: Id, rows: FaceAppearance[]): void {
+    const ins = this.db.prepare(
+      'INSERT INTO face_appearances (meeting_id, person_id, track, start_sec, end_sec, score) VALUES (?, ?, ?, ?, ?, ?)'
+    )
+    for (const r of rows) ins.run(meetingId, r.personId, r.track, r.start, r.end, r.score)
+  }
+
   listFaceAppearances(meetingId: Id): FaceAppearance[] {
     return (
       this.db

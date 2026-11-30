@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import sys
 
 import cv2
@@ -27,7 +29,8 @@ def log(msg: str) -> None:
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("video")
+    p.add_argument("video", help="a video file, or with --frames a directory of frame-<ms>.jpg")
+    p.add_argument("--frames", action="store_true", help="input is a directory of still frames (live mode)")
     p.add_argument("--fps", type=float, default=1.0, help="frames analyzed per second of video")
     p.add_argument("--min-score", type=float, default=0.85, help="face detection confidence")
     p.add_argument("--min-size", type=int, default=40, help="smallest face side, pixels")
@@ -37,49 +40,65 @@ def main() -> int:
     p.add_argument("--max-seconds", type=float, default=6 * 3600)
     a = p.parse_args()
 
-    cap = cv2.VideoCapture(a.video)
-    if not cap.isOpened():
-        log("cannot open video")
-        return 2
-    video_fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
-    step = max(1, round(video_fps / a.fps))
     detector = cv2.FaceDetectorYN.create(DETECTOR, "", (320, 320), a.min_score, 0.3, 5000)
     recognizer = cv2.FaceRecognizerSF.create(RECOGNIZER, "")
     tracker = Tracker(a.threshold)
+    stats = {"analyzed": 0, "faces": 0}
 
-    index = 0
-    analyzed = 0
-    faces_seen = 0
-    while True:
-        if not cap.grab():
-            break
-        t = index / video_fps
-        if t > a.max_seconds:
-            break
-        if index % step == 0:
-            ok, frame = cap.retrieve()
-            if ok:
-                h, w = frame.shape[:2]
-                if w > a.max_width:
-                    scale = a.max_width / w
-                    frame = cv2.resize(frame, (a.max_width, int(h * scale)))
-                    h, w = frame.shape[:2]
-                detector.setInputSize((w, h))
-                _, faces = detector.detect(frame)
-                embeddings = []
-                for face in faces if faces is not None else []:
-                    if min(face[2], face[3]) < a.min_size:
-                        continue
-                    aligned = recognizer.alignCrop(frame, face)
-                    embeddings.append(np.asarray(recognizer.feature(aligned)).reshape(-1))
-                faces_seen += len(embeddings)
-                tracker.add_frame(t, embeddings)
-                analyzed += 1
-        index += 1
-    cap.release()
+    def process(frame, t: float) -> None:
+        h, w = frame.shape[:2]
+        if w > a.max_width:
+            scale = a.max_width / w
+            frame = cv2.resize(frame, (a.max_width, int(h * scale)))
+            h, w = frame.shape[:2]
+        detector.setInputSize((w, h))
+        _, faces = detector.detect(frame)
+        embeddings = []
+        for face in faces if faces is not None else []:
+            if min(face[2], face[3]) < a.min_size:
+                continue
+            aligned = recognizer.alignCrop(frame, face)
+            embeddings.append(np.asarray(recognizer.feature(aligned)).reshape(-1))
+        stats["faces"] += len(embeddings)
+        tracker.add_frame(t, embeddings)
+        stats["analyzed"] += 1
 
-    tracks = tracker.result(min_frames=a.min_frames, frame_step=step / video_fps)
-    log(f"analyzed {analyzed} frames, {faces_seen} faces, {len(tracks)} tracks")
+    if a.frames:
+        # Live mode: still frames named frame-<ms since session start>.jpg, sampled by the laptop.
+        names = sorted(
+            (int(m.group(1)), f)
+            for f in os.listdir(a.video)
+            if (m := re.fullmatch(r"frame-(\d{1,10})\.jpg", f))
+        )
+        for ms, f in names[:2000]:
+            frame = cv2.imread(os.path.join(a.video, f))
+            if frame is not None:
+                process(frame, ms / 1000.0)
+        step_seconds = 1.0
+    else:
+        cap = cv2.VideoCapture(a.video)
+        if not cap.isOpened():
+            log("cannot open video")
+            return 2
+        video_fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+        step = max(1, round(video_fps / a.fps))
+        index = 0
+        while True:
+            if not cap.grab():
+                break
+            t = index / video_fps
+            if t > a.max_seconds:
+                break
+            if index % step == 0:
+                ok, frame = cap.retrieve()
+                if ok:
+                    process(frame, t)
+            index += 1
+        cap.release()
+        step_seconds = step / video_fps
+
+    tracks = tracker.result(min_frames=1 if a.frames else a.min_frames, frame_step=step_seconds)
+    log(f"analyzed {stats['analyzed']} frames, {stats['faces']} faces, {len(tracks)} tracks")
     json.dump({"model": "opencv-zoo:yunet-2023mar+sface-2021dec", "tracks": tracks}, sys.stdout)
     return 0
 

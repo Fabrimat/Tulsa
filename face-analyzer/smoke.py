@@ -17,3 +17,12 @@ res = subprocess.run([sys.executable, "/app/analyze.py", path, "--fps", "5"], ca
 data = json.loads(res.stdout)
 assert data["tracks"] == [], data
 print("smoke ok:", res.stderr.strip())
+
+# Live mode: a directory of still frames (still no faces) gives zero tracks too.
+import os
+os.makedirs("/tmp/frames", exist_ok=True)
+for ms in (0, 5000, 10000):
+    cv2.imwrite(f"/tmp/frames/frame-{ms}.jpg", np.full((240, 320, 3), 90, dtype=np.uint8))
+res = subprocess.run([sys.executable, "/app/analyze.py", "/tmp/frames", "--frames"], capture_output=True, text=True, check=True)
+assert json.loads(res.stdout)["tracks"] == [], res.stdout
+print("smoke frames ok:", res.stderr.strip())

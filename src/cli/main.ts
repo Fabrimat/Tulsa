@@ -72,6 +72,8 @@ async function main(argv: string[]): Promise<number> {
           stt: app.live.stt,
           pillModel: app.live.pillModel,
           screen: app.live.screen,
+          voiceprints: app.voiceprints,
+          faces: app.faces,
           token: app.config.apiToken,
           memoryRoot: app.config.memoryRoot,
           ownerName: app.config.ownerName

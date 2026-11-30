@@ -27,7 +27,11 @@ export function parseRegion(text: string | undefined): Region | null {
 /** How different a frame must be (ffmpeg scene score, 0..1) to count as a new screen. */
 export const SCENE_THRESHOLD = 0.08
 
-export function buildScreenFfmpegArgs(target: ScreenTarget): string[] {
+/**
+ * `changes`: first frame, then only frames that differ (screen understanding).
+ * `faces`: one frame every 10 s, smaller (live face identification).
+ */
+export function buildScreenFfmpegArgs(target: ScreenTarget, mode: 'changes' | 'faces' = 'changes'): string[] {
   let input: string[]
   let crop = ''
   if (target.platform === 'win32') {
@@ -49,7 +53,9 @@ export function buildScreenFfmpegArgs(target: ScreenTarget): string[] {
     ...input,
     // First frame, then only frames that differ enough from the previous one.
     '-vf',
-    `${crop}select='eq(n\\,0)+gt(scene\\,${SCENE_THRESHOLD})',scale='min(1280\\,iw)':-2`,
+    mode === 'faces'
+      ? `${crop}fps=1/10,scale='min(960\\,iw)':-2`
+      : `${crop}select='eq(n\\,0)+gt(scene\\,${SCENE_THRESHOLD})',scale='min(1280\\,iw)':-2`,
     '-fps_mode',
     'vfr',
     '-c:v',

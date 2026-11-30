@@ -4,6 +4,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 
 export const FRAME_AUDIO = 0x01
 export const FRAME_SCREEN = 0x02
+export const FRAME_FACE = 0x03
 /** Biggest audio frame sent (the server accepts up to 64 KiB). */
 const CHUNK = 32 * 1024
 
@@ -116,6 +117,15 @@ export class LiveConnection {
     if (this.#closed || jpeg.length > 1024 * 1024) return
     const frame = new Uint8Array(jpeg.length + 1)
     frame[0] = FRAME_SCREEN
+    frame.set(jpeg, 1)
+    this.#ws.send(frame)
+  }
+
+  /** A meeting-window frame for live face identification (Tulsa deletes it after analysis). */
+  sendFace(jpeg: Uint8Array): void {
+    if (this.#closed || jpeg.length > 1024 * 1024) return
+    const frame = new Uint8Array(jpeg.length + 1)
+    frame[0] = FRAME_FACE
     frame.set(jpeg, 1)
     this.#ws.send(frame)
   }

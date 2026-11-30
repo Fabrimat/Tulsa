@@ -50,3 +50,13 @@ describe('ScreenCapture', () => {
     expect(sent).toEqual(['Slide A: roadmap', 'Slide C: dates'])
   })
 })
+
+describe('face frame capture args', () => {
+  it('samples the meeting window every 10 s, no scene filter', () => {
+    const a = buildScreenFfmpegArgs({ platform: 'win32', windowTitle: 'Zoom Meeting' }, 'faces')
+    const vf = a[a.indexOf('-vf') + 1]!
+    expect(vf).toContain('fps=1/10')
+    expect(vf).not.toContain('scene')
+    expect(a).toContain('title=Zoom Meeting')
+  })
+})

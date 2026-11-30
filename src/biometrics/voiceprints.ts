@@ -130,6 +130,36 @@ export class VoiceprintService {
   }
 
   /** Matches every speaker label against eligible people's templates and names the matches. */
+  /**
+   * Live variant (Mode B): matches the given labels against eligible people's templates using
+   * audio read so far, without saving anything. The caller decides what to do with the names.
+   * Ledger: the caller records one row per session.
+   */
+  async matchLive(
+    meeting: Meeting,
+    segments: Transcript['segments'],
+    wavPath: string,
+    labels: string[]
+  ): Promise<(Assignment & { name: string })[]> {
+    const { store, embedder } = this.#o
+    const auth = this.#authorize(meeting)
+    const candidates = auth.eligiblePersonIds.flatMap((personId) =>
+      store
+        .listTemplates(personId)
+        .filter((t) => t.kind === 'voiceprint' && t.model === embedder.model)
+        .map((t) => ({ personId, embedding: fromBytes(store.loadTemplateData(t.id)) }))
+    )
+    if (candidates.length === 0 || labels.length === 0) return []
+    const audio = await readWav(wavPath)
+    const transcript: Transcript = { meetingId: meeting.id, segments, speakerNames: {}, producedBy: 'live', layout: 'mic-system', createdAt: '' }
+    const embedded: { label: string; embedding: Float32Array }[] = []
+    for (const label of labels) {
+      const speech = this.#speech(audio, transcript, label)
+      if (speech.length >= this.#o.minSeconds * audio.sampleRate) embedded.push({ label, embedding: await embedder.embed(speech, audio.sampleRate) })
+    }
+    return assign(embedded, candidates, this.#o.threshold).map((a) => ({ ...a, name: store.getPerson(a.personId)?.displayName ?? a.personId }))
+  }
+
   async identify(meetingId: Id): Promise<IdentifyResult> {
     const { store, embedder } = this.#o
     const { meeting, transcript } = this.#load(meetingId)

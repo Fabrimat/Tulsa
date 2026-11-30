@@ -90,6 +90,27 @@ export class FaceService {
     return info
   }
 
+  /**
+   * Live variant (Mode B): analyzes a directory of still frames (frame-<ms>.jpg) and returns who
+   * was on camera, without saving. Unmatched faces are dropped, as in Mode A.
+   */
+  async matchLive(meeting: Meeting, framesDir: string): Promise<(FaceAppearance & { name: string })[]> {
+    const auth = this.#authorize(meeting)
+    const candidates = auth.eligiblePersonIds.flatMap((personId) =>
+      this.#store
+        .listTemplates(personId)
+        .filter((t) => t.kind === 'face' && t.model === this.#analyzer.model)
+        .map((t) => ({ personId, embedding: fromBytes(this.#store.loadTemplateData(t.id)) }))
+    )
+    if (candidates.length === 0) return []
+    const tracks = await this.#analyzer.analyze(auth, { path: framesDir })
+    const byTrack = new Map(tracks.map((t) => [t.track, t]))
+    return assign(tracks.map((t) => ({ label: t.track, embedding: t.embedding })), candidates, this.#threshold).map((m) => {
+      const t = byTrack.get(m.label)!
+      return { personId: m.personId, track: m.label, start: t.start, end: t.end, score: m.score, name: this.#store.getPerson(m.personId)?.displayName ?? m.personId }
+    })
+  }
+
   /** Who is on camera when: matches every track against eligible people's face templates. */
   async identify(meetingId: Id): Promise<FaceIdentifyResult> {
     const meeting = this.#meeting(meetingId)

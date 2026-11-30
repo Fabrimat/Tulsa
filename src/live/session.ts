@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { join } from 'node:path'
@@ -15,11 +15,14 @@ import { PillEngine } from './engine.ts'
 import { MemoryIndex } from './memory-index.ts'
 import type { PillModel } from './pill-model.ts'
 import { isJpeg, type ScreenDescriber } from './screen-describer.ts'
+import type { VoiceprintService } from '../biometrics/voiceprints.ts'
+import type { FaceService } from '../biometrics/faces.ts'
 import {
   AUDIO_BYTES_PER_SEC,
   ClientMessage,
   FRAME_AUDIO,
   FRAME_SCREEN,
+  FRAME_FACE,
   LIVE_CHANNELS,
   LIVE_SAMPLE_RATE,
   type ServerMessage
@@ -34,6 +37,12 @@ export interface LiveOptions {
   pillModel: PillModel
   /** Describes screenshots when the meeting allows screen capture. */
   screen?: ScreenDescriber
+  /** Live speaker names from voice (meeting switch, notified and not opted out only). */
+  voiceprints?: VoiceprintService
+  /** Live "on camera" from face frames (meeting switch, notified and not opted out only). */
+  faces?: FaceService
+  /** How often live identification runs. Default 60 s. */
+  identifyEveryMs?: number
   token: Secret
   memoryRoot?: string
   ownerName?: string
@@ -157,6 +166,15 @@ class LiveSession {
   #screenBusy = false
   #screenLastAt = -Infinity
   #screenCount = 0
+  /** Live voice matches: label -> person. Re-checked against current eligibility before every use. */
+  readonly #voice = new Map<string, { personId: Id; name: string }>()
+  readonly #onCamera = new Set<string>()
+  #identifyTimer: NodeJS.Timeout | null = null
+  #identifyBusy = false
+  #voiceRuns = 0
+  #faceRuns = 0
+  #framesDir: string | null = null
+  #lastFaceFrameAt = -Infinity
   #durationTimer: NodeJS.Timeout | null = null
   #policyTimer: NodeJS.Timeout | null = null
 
@@ -210,6 +228,12 @@ class LiveSession {
     if (this.#ended) throw new Error('closed during start')
     store.recordProcessing({ meetingId: m.id, step: 'stt', location: stt.location, detail: `${stt.name}, live session` })
     store.setMeetingStatus(m.id, 'ingesting')
+    if (m.settings.faceTracking && this.o.faces) {
+      this.#framesDir = await mkdtemp(join(dir, 'live-frames-'))
+    }
+    if ((m.settings.voiceprints && this.o.voiceprints) || this.#framesDir) {
+      this.#identifyTimer = setInterval(() => void this.#identify(), this.o.identifyEveryMs ?? 60_000)
+    }
     // Switches can change during the session: if cloud processing is turned off, stop at once.
     this.#policyTimer = setInterval(() => this.#recheck(), this.o.policyCheckMs ?? 5000)
     this.#durationTimer = setTimeout(() => this.ws.close(4008, 'maximum duration reached'), this.o.maxDurationMs ?? 4 * 3_600_000)
@@ -226,8 +250,9 @@ class LiveSession {
     if (isBinary) {
       if (buf.length === 0) return
       if (buf[0] === FRAME_SCREEN) return this.#screen(buf.subarray(1))
+      if (buf[0] === FRAME_FACE) return this.#faceFrame(buf.subarray(1))
       if (buf.length > MAX_FRAME) return void this.ws.close(4013, 'frame too large')
-      if (buf[0] !== FRAME_AUDIO) return // face frames arrive in a later slice
+      if (buf[0] !== FRAME_AUDIO) return
       const pcm = buf.subarray(1)
       this.#audioBytes += pcm.length
       // Audio may not outrun real time by much (2x plus a 10 s allowance).
@@ -285,6 +310,90 @@ class LiveSession {
       })
   }
 
+  /** A meeting-window frame for faces: kept in a private temp folder until the next batch, then deleted. */
+  #faceFrame(jpeg: Buffer): void {
+    if (!this.#framesDir || !isJpeg(jpeg) || jpeg.length > MAX_SCREEN_FRAME) return
+    const at = Date.now() - this.#startedAt
+    if (at - this.#lastFaceFrameAt < 5000) return
+    this.#lastFaceFrameAt = at
+    void writeFile(join(this.#framesDir, `frame-${Math.round(at)}.jpg`), jpeg, { mode: 0o600 }).catch(() => undefined)
+  }
+
+  /**
+   * Periodic, best-effort identification. Never blocks pills: names arrive when they arrive.
+   * Each run re-checks the switches and eligibility (authorize inside the services).
+   */
+  async #identify(): Promise<void> {
+    if (this.#identifyBusy || this.#ended) return
+    this.#identifyBusy = true
+    const m = this.o.store.getMeeting(this.meeting.id) ?? this.meeting
+    try {
+      if (m.settings.voiceprints && this.o.voiceprints && this.#wav) {
+        const unnamed = [...new Set(this.#segments.map((s) => s.speaker))].filter((l) => !this.#voice.has(l))
+        const matches = await this.o.voiceprints.matchLive(m, this.#segments, this.#wav.path, unnamed).catch(() => [])
+        this.#voiceRuns++
+        for (const x of matches) this.#voice.set(x.label, { personId: x.personId, name: x.name })
+        if (matches.length) this.#announce()
+      }
+      if (m.settings.faceTracking && this.o.faces && this.#framesDir) {
+        const files = (await readdir(this.#framesDir).catch(() => [] as string[])).filter((f) => f.endsWith('.jpg'))
+        if (files.length > 0) {
+          const batch = await mkdtemp(join(this.#framesDir, '..', 'live-batch-'))
+          for (const f of files) await rename(join(this.#framesDir, f), join(batch, f)).catch(() => undefined)
+          try {
+            const found = await this.o.faces.matchLive(m, batch).catch(() => [])
+            this.#faceRuns++
+            // The analysis took time: only write people still eligible right now.
+            const eligible = new Set(this.#eligible('face-track'))
+            const seen = found.filter((s) => eligible.has(s.personId))
+            if (seen.length) {
+              this.o.store.addFaceAppearances(m.id, seen)
+              for (const s of seen) this.#onCamera.add(s.name)
+              this.#announce()
+            }
+          } finally {
+            // Frames are biometric source data: gone as soon as the batch is analyzed.
+            await rm(batch, { recursive: true, force: true })
+          }
+        }
+      }
+    } finally {
+      this.#identifyBusy = false
+    }
+  }
+
+  /** People eligible for a biometric step right now (switch on, notified, not opted out); [] otherwise. */
+  #eligible(step: 'voiceprint-match' | 'face-track'): Id[] {
+    const current = this.o.store.getMeeting(this.meeting.id)
+    if (!current) return []
+    try {
+      return [
+        ...authorize({
+          meeting: current,
+          step,
+          location: 'local',
+          notices: this.o.store.listNotices(current.id),
+          optedOut: this.o.store.biometricOptOuts()
+        }).eligiblePersonIds
+      ]
+    } catch {
+      return []
+    }
+  }
+
+  /** Voice names that still hold: a switch-off or an opt-out removes them at once. */
+  #voiceNames(): Record<string, string> {
+    if (this.#voice.size === 0) return {}
+    const eligible = new Set(this.#eligible('voiceprint-match'))
+    const out: Record<string, string> = {}
+    for (const [label, v] of this.#voice) if (eligible.has(v.personId)) out[label] = v.name
+    return out
+  }
+
+  #announce(): void {
+    this.send({ type: 'names', names: this.#voiceNames(), onCamera: [...this.#onCamera] })
+  }
+
   #recheck(): void {
     if (this.#ended) return
     const current = this.o.store.getMeeting(this.meeting.id)
@@ -300,7 +409,7 @@ class LiveSession {
 
   #utterance(u: LiveUtterance): void {
     if (this.#ended) return
-    const names = this.o.store.getTranscript(this.meeting.id)?.speakerNames ?? {}
+    const names = { ...(this.o.store.getTranscript(this.meeting.id)?.speakerNames ?? {}), ...this.#voiceNames() }
     const name = u.speaker === MIC_LABEL ? (this.o.ownerName ?? names[MIC_LABEL]) : names[u.speaker]
     this.#segments.push({ speaker: u.speaker, start: u.start, end: u.end, text: u.text })
     const at = Date.now() - this.#startedAt
@@ -315,6 +424,9 @@ class LiveSession {
     // A close during start must not race the resources start is still opening.
     await this.starting.catch(() => undefined)
     if (this.#durationTimer) clearTimeout(this.#durationTimer)
+    if (this.#identifyTimer) clearInterval(this.#identifyTimer)
+    while (this.#identifyBusy) await new Promise((r) => setTimeout(r, 20))
+    if (this.#framesDir) await rm(this.#framesDir, { recursive: true, force: true }).catch(() => undefined)
     if (this.#policyTimer) clearInterval(this.#policyTimer)
     if (!this.#started) {
       // Refused or failed before any audio: nothing to finalize but the empty file.
@@ -332,7 +444,7 @@ class LiveSession {
       store.saveTranscript({
         meetingId: m.id,
         segments: this.#segments,
-        speakerNames: this.o.ownerName ? { [MIC_LABEL]: this.o.ownerName } : {},
+        speakerNames: { ...(this.o.ownerName ? { [MIC_LABEL]: this.o.ownerName } : {}), ...this.#voiceNames() },
         producedBy: `stt:${this.o.stt.name}`,
         layout: 'mic-system',
         createdAt: nowIso()
@@ -346,6 +458,12 @@ class LiveSession {
         location: this.o.pillModel.name.startsWith('claude') ? 'cloud:anthropic' : 'local',
         detail: `${this.#pills.length} pill(s), ${this.#engine.stats.modelCalls} model call(s), ${this.#engine.stats.dropped.late} late`
       })
+    }
+    if (this.#voiceRuns > 0) {
+      store.recordProcessing({ meetingId: m.id, step: 'voiceprint-match', location: 'local', detail: `live: ${Object.keys(this.#voiceNames()).length} speaker(s) identified in ${this.#voiceRuns} run(s)` })
+    }
+    if (this.#faceRuns > 0) {
+      store.recordProcessing({ meetingId: m.id, step: 'face-track', location: 'local', detail: `live: ${this.#onCamera.size} person(s) seen in ${this.#faceRuns} batch(es), frames deleted` })
     }
     if (this.#screenCount > 0 && this.o.screen) {
       store.recordProcessing({ meetingId: m.id, step: 'screen-describe', location: this.o.screen.location, detail: `${this.#screenCount} screen(s) described (${this.o.screen.name}), images not kept` })

@@ -247,6 +247,25 @@ untuned.
     `cloudProcessing`.
   - The ledger gets one row per session.
 
+## Live identification (implemented in B6)
+
+- **Voice.** Every 60 s, the session runs
+  `VoiceprintService.matchLive` on the WAV written so far, for labels still
+  unnamed. Matches are announced to the laptop as a `names` message and used
+  for the pills that follow.
+- **Faces.** The laptop sends one meeting-window frame every 10 s (frame
+  `0x03`, ffmpeg `fps=1/10`). server keeps the frames in a private temp folder
+  and analyzes them in batches in the face-analyzer container (`--frames`
+  mode). The frames are deleted right after each batch. Only appearances of
+  eligible people are stored.
+- **Privacy changes take effect immediately.**
+  - Names are kept as label → person.
+  - Eligibility (switch on, notified, not opted out) is re-checked before
+    every use: in pills, in the `names` message, and in the saved transcript.
+  - Face rows are re-checked right before they are written.
+  - An opt-out during the session removes the name.
+- The ledger gets one row per session for each step.
+
 ## Display (overlay check)
 
 Orca plugins cannot draw an always-on-top window outside the app. The manifest

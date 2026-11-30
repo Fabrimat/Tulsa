@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { realpath } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import { z } from 'zod'
 import { requireStep, type Authorization } from '../privacy/policy.ts'
 import type { FaceAnalyzer, FaceTrack } from './face-analyzer.ts'
@@ -79,6 +79,8 @@ export class DockerFaceAnalyzer implements FaceAnalyzer {
     requireStep(auth, 'face-track')
     const video = await realpath(input.path)
     if (video.includes(',')) throw new Error('Video path must not contain commas')
+    // A directory holds live still frames (frame-<ms>.jpg); a file is a video.
+    const frames = (await stat(video)).isDirectory()
     const o = this.#o
     const args = [
       'run',
@@ -102,8 +104,7 @@ export class DockerFaceAnalyzer implements FaceAnalyzer {
       `type=bind,source=${video},target=/in/video,readonly`,
       o.image,
       '/in/video',
-      '--fps',
-      String(o.fps)
+      ...(frames ? ['--frames'] : ['--fps', String(o.fps)])
     ]
     const res = await o.runner(o.docker, args, o.timeoutMs)
     if (res.code !== 0) {

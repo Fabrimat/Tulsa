@@ -14,6 +14,7 @@ import type { LiveStatus } from './protocol'
 const recorder = new Recorder()
 const capture = new LiveCapture()
 const screen = new ScreenCapture()
+const faceFrames = new ScreenCapture(undefined, 9000)
 let live: { conn: LiveConnection; meetingId: string; startedAt: number } | null = null
 let liveState: LiveStatus = { live: false, pills: [], lines: [] }
 
@@ -119,6 +120,7 @@ export function deactivate(): void {
   recorder.abort()
   capture.abort()
   screen.abort()
+  faceFrames.abort()
   void live?.conn.stop(2000)
 }
 
@@ -323,6 +325,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           onClose: () => {
             capture.abort()
             screen.abort()
+            faceFrames.abort()
             live = null
             pushLive({ live: false })
             void showRecording(orca, false)
@@ -363,6 +366,17 @@ export default function activate(orca: OrcaWorkerApi): void {
           }
         } else liveState.note = 'Screen understanding is on, but no meeting window or region is set in the plugin settings.'
       }
+      // Live face identification: one frame of the meeting window every 10 s, when the meeting allows it.
+      if (meeting.settings.faceTracking) {
+        const target = await screenTarget(orca)
+        if (target) {
+          try {
+            faceFrames.start({ ffmpeg: await setting('ffmpegPath', 'ffmpeg'), args: buildScreenFfmpegArgs(target, 'faces'), sink: { sendScreen: (j) => conn.sendFace(j) } })
+          } catch {
+            // Optional: the session runs without it.
+          }
+        }
+      }
       await showRecording(orca, true)
       orca.panels.post('live.changed', liveState)
       return liveState
@@ -375,6 +389,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       const current = live
       if (!current) return liveState
       await screen.stop()
+      await faceFrames.stop()
       await capture.stop()
       await current.conn.stop()
       return liveState
