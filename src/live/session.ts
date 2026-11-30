@@ -145,12 +145,17 @@ class LiveSession {
   #audioBytes = 0
   #durationTimer: NodeJS.Timeout | null = null
 
-  constructor(
-    readonly o: LiveOptions,
-    readonly meeting: Meeting,
-    readonly ws: WebSocket,
-    readonly send: (m: ServerMessage) => void
-  ) {}
+  readonly o: LiveOptions
+  readonly meeting: Meeting
+  readonly ws: WebSocket
+  readonly send: (m: ServerMessage) => void
+
+  constructor(o: LiveOptions, meeting: Meeting, ws: WebSocket, send: (m: ServerMessage) => void) {
+    this.o = o
+    this.meeting = meeting
+    this.ws = ws
+    this.send = send
+  }
 
   async start(): Promise<void> {
     const { store, stt, pillModel } = this.o

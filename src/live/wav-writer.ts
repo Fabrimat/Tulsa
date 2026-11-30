@@ -9,11 +9,15 @@ export class WavWriter {
   #bytes = 0
   #queue: Promise<unknown> = Promise.resolve()
 
-  constructor(
-    readonly path: string,
-    readonly sampleRate: number,
-    readonly channels: number
-  ) {}
+  readonly path: string
+  readonly sampleRate: number
+  readonly channels: number
+
+  constructor(path: string, sampleRate: number, channels: number) {
+    this.path = path
+    this.sampleRate = sampleRate
+    this.channels = channels
+  }
 
   async open(): Promise<void> {
     this.#fh = await open(this.path, 'wx', 0o600)
