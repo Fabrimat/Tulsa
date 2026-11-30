@@ -39,6 +39,8 @@ export interface LiveOptions {
   ownerName?: string
   /** Default 4 hours. */
   maxDurationMs?: number
+  /** How often the meeting switches are re-checked during a session. Default 5 s. */
+  policyCheckMs?: number
   /** First message must arrive within this. Default 5 s. */
   helloTimeoutMs?: number
   engine?: { budgetMs?: number; minIntervalMs?: number; maxPerHour?: number }
@@ -156,6 +158,7 @@ class LiveSession {
   #screenLastAt = -Infinity
   #screenCount = 0
   #durationTimer: NodeJS.Timeout | null = null
+  #policyTimer: NodeJS.Timeout | null = null
 
   constructor(
     readonly o: LiveOptions,
@@ -207,6 +210,8 @@ class LiveSession {
     if (this.#ended) throw new Error('closed during start')
     store.recordProcessing({ meetingId: m.id, step: 'stt', location: stt.location, detail: `${stt.name}, live session` })
     store.setMeetingStatus(m.id, 'ingesting')
+    // Switches can change during the session: if cloud processing is turned off, stop at once.
+    this.#policyTimer = setInterval(() => this.#recheck(), this.o.policyCheckMs ?? 5000)
     this.#durationTimer = setTimeout(() => this.ws.close(4008, 'maximum duration reached'), this.o.maxDurationMs ?? 4 * 3_600_000)
     this.ws.on('message', (data, isBinary) => this.#message(data, isBinary))
     if (this.#ended) throw new Error('closed during start')
@@ -247,8 +252,18 @@ class LiveSession {
   /** A changed-screen JPEG: described (cloud) at most every 5 s, one at a time; never stored. */
   #screen(jpeg: Buffer): void {
     const describer = this.o.screen
-    const auth = this.#screenAuth
-    if (!describer || !auth || !isJpeg(jpeg)) return
+    if (!describer || !this.#screenAuth || !isJpeg(jpeg)) return
+    // Re-check the switches for every frame: turning screen capture off takes effect at once.
+    let auth: Authorization
+    try {
+      const current = this.o.store.getMeeting(this.meeting.id)
+      if (!current) return
+      auth = authorize({ meeting: current, step: 'screen-describe', location: describer.location })
+    } catch {
+      this.#screenAuth = null
+      this.send({ type: 'status', message: 'screen capture was turned off for this meeting' })
+      return
+    }
     const at = Date.now() - this.#startedAt
     if (this.#screenBusy || at - this.#screenLastAt < SCREEN_MIN_INTERVAL_MS) return
     this.#screenBusy = true
@@ -270,6 +285,19 @@ class LiveSession {
       })
   }
 
+  #recheck(): void {
+    if (this.#ended) return
+    const current = this.o.store.getMeeting(this.meeting.id)
+    try {
+      if (!current) throw new Error('meeting deleted')
+      authorize({ meeting: current, step: 'stt', location: this.o.stt.location })
+      authorize({ meeting: current, step: 'live-pills', location: this.o.pillModel.name.startsWith('claude') ? 'cloud:anthropic' : 'local' })
+    } catch {
+      this.send({ type: 'error', message: 'the meeting settings no longer allow the live session' })
+      void this.end().finally(() => this.ws.close(4005, 'settings changed'))
+    }
+  }
+
   #utterance(u: LiveUtterance): void {
     if (this.#ended) return
     const names = this.o.store.getTranscript(this.meeting.id)?.speakerNames ?? {}
@@ -287,6 +315,7 @@ class LiveSession {
     // A close during start must not race the resources start is still opening.
     await this.starting.catch(() => undefined)
     if (this.#durationTimer) clearTimeout(this.#durationTimer)
+    if (this.#policyTimer) clearInterval(this.#policyTimer)
     if (!this.#started) {
       // Refused or failed before any audio: nothing to finalize but the empty file.
       await this.#stt?.close().catch(() => undefined)
@@ -297,6 +326,7 @@ class LiveSession {
     const m = this.meeting
     await this.#stt?.close().catch(() => undefined)
     await this.#wav?.close().catch(() => undefined)
+    if (!store.getMeeting(m.id)) return // deleted during the session: nothing to attach to
     if (this.#segments.length > 0) {
       this.#segments.sort((a, b) => a.start - b.start)
       store.saveTranscript({

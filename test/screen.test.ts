@@ -105,3 +105,35 @@ describe('screen understanding', () => {
     expect(isJpeg(Buffer.from('GIF89a'))).toBe(false)
   })
 })
+
+describe('switch changes during a live session', () => {
+  it('turning screen capture off stops descriptions at once', async () => {
+    const m = store.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false, screenCapture: true } })
+    const { ws, msgs } = await session(m.id)
+    store.updateSettings(m.id, { screenCapture: false })
+    ws.send(Buffer.concat([Buffer.from([FRAME_SCREEN]), jpeg('Slide after switch-off')]))
+    await settle()
+    expect(describer.calls).toBe(0)
+    expect(msgs.some((x) => x.type === 'status' && /turned off/.test(x.message ?? ''))).toBe(true)
+    ws.close()
+    await new Promise((r) => ws.once('close', r))
+  })
+})
+
+describe('cloud switch turned off during a live session', () => {
+  it('ends the session', async () => {
+    await live.close()
+    live = new LiveSessions({
+      store,
+      stt: { name: 'c', location: 'cloud:deepgram', open: async () => ({ send: () => undefined, close: async () => undefined }) },
+      pillModel: new FakePillModel(),
+      token: new Secret(TOKEN),
+      policyCheckMs: 50
+    })
+    const m = store.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: true } })
+    const { ws } = await session(m.id)
+    const code = new Promise<number>((r) => ws.once('close', (c) => r(c)))
+    store.updateSettings(m.id, { cloudProcessing: false })
+    expect(await code).toBe(4005)
+  })
+})
