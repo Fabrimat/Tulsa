@@ -28,11 +28,11 @@ describe('authorize', () => {
     expect(authorize({ meeting: m, step: 'stt', location: 'cloud:deepgram' }).location).toBe('cloud:deepgram')
   })
 
-  it('refuses biometric steps when the toggle is off, even with consent', () => {
+  it('refuses biometric steps when the toggle is off, even for notified people', () => {
     const s = memoryStore()
     const m = s.createMeeting({ title: 'Sync', clientTag: 'internal', settings: { cloudProcessing: false } })
     const p = s.createPerson('Ada Example')
-    s.recordConsent(m.id, p.id, 'given')
+    s.recordNotified(m.id, p.id, 'email')
     expect(() =>
       authorize({ meeting: m, step: 'voiceprint-match', location: 'local', notices: s.listNotices(m.id) })
     ).toThrow(/voiceprints are off/)
@@ -41,25 +41,26 @@ describe('authorize', () => {
     ).toThrow(/face tracking is off/)
   })
 
-  it('limits biometric steps to people with recorded consent', () => {
+  it('limits biometric steps to notified people; consent is information only', () => {
     const s = memoryStore()
     const m = s.createMeeting({
       title: 'Sync',
       clientTag: 'internal',
       settings: { cloudProcessing: false, voiceprints: true }
     })
-    const yes = s.createPerson('Ada Example')
-    const no = s.createPerson('Bob Example')
-    const unknown = s.createPerson('Cy Example')
-    s.recordConsent(m.id, yes.id, 'given')
-    s.recordConsent(m.id, no.id, 'refused')
-    s.recordNotified(m.id, unknown.id, 'email')
+    const notified = s.createPerson('Ada Example')
+    const notifiedRefused = s.createPerson('Bob Example')
+    const consentOnly = s.createPerson('Cy Example')
+    s.recordNotified(m.id, notified.id, 'email')
+    s.recordNotified(m.id, notifiedRefused.id, 'chat')
+    s.recordConsent(m.id, notifiedRefused.id, 'refused')
+    s.recordConsent(m.id, consentOnly.id, 'given')
 
     const a = authorize({ meeting: m, step: 'voiceprint-match', location: 'local', notices: s.listNotices(m.id) })
-    expect(a.consentedPersonIds).toEqual([yes.id])
+    expect([...a.eligiblePersonIds].sort()).toEqual([notified.id, notifiedRefused.id].sort())
   })
 
-  it('refuses biometric steps when nobody consented', () => {
+  it('refuses biometric steps when nobody was notified', () => {
     const s = memoryStore()
     const m = s.createMeeting({
       title: 'Sync',
@@ -67,23 +68,8 @@ describe('authorize', () => {
       settings: { cloudProcessing: false, faceTracking: true }
     })
     expect(() => authorize({ meeting: m, step: 'face-track', location: 'local', notices: [] })).toThrow(
-      /no participant has recorded biometric consent/
+      /no participant has been notified/
     )
-  })
-
-  it('treats withdrawn consent as no consent', () => {
-    const s = memoryStore()
-    const m = s.createMeeting({
-      title: 'Sync',
-      clientTag: 'internal',
-      settings: { cloudProcessing: false, voiceprints: true }
-    })
-    const p = s.createPerson('Ada Example')
-    s.recordConsent(m.id, p.id, 'given')
-    s.recordConsent(m.id, p.id, 'withdrawn')
-    expect(() =>
-      authorize({ meeting: m, step: 'voiceprint-match', location: 'local', notices: s.listNotices(m.id) })
-    ).toThrow(ProcessingNotAllowedError)
   })
 
   it('requireStep rejects an authorization for another step', () => {

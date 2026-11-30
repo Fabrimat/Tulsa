@@ -5,7 +5,7 @@
 Delivered in small PRs, at most three open at a time.
 
 1. **Skeleton.** Stack, toolchain, CI, data model, store, per-meeting
-   processing switches, participant notices and consent records, encrypted
+   processing switches, participant notices and notified records, encrypted
    biometric template storage.
 2. **Ingest.** File upload, the transcript importer (`.vtt`, `.srt`, `.txt`)
    and the STT adapter (Deepgram with diarization, plus a fake), producing a
@@ -18,9 +18,9 @@ Delivered in small PRs, at most three open at a time.
 5. **Orca plugin.** Panel (meetings, switches, ledger, upload) and a palette
    command.
 6. **Speaker identification.** Voiceprint enrollment and matching, run locally
-   on server, for consented people only. Includes the template view and delete
+   on server, for notified people only. Includes the template view and delete
    UI.
-7. **Face tracking.** Recorded video only, local ONNX models, consented people
+7. **Face tracking.** Recorded video only, local ONNX models, notified people
    only.
 8. **Laptop capture.** Recording from Orca desktop and uploading to tulsa.
 
@@ -39,7 +39,7 @@ What Mode A already keeps open for it:
   incrementally.
 - **Speaker identification.** `VoiceprintExtractor` and `FaceTracker` work on
   spans or frames, not whole files, so live audio and video frames can reuse
-  them. Enrolled templates and consent records are shared with Mode A.
+  them. Enrolled templates and notified records are shared with Mode A.
 - **The same switches and ledger.** A live session is a `Meeting` with the same
   `ProcessingSettings`. Each live step goes through `authorize()` and writes
   `ProcessingEvent`s, so Mode B gets the same visibility.
