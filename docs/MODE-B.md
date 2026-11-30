@@ -148,7 +148,8 @@ a candidate signal:
 
 - a commitment ("I'll", "lo faccio io");
 - a decision ("we agreed", "decidiamo");
-- a question that is still unanswered after about 20 s;
+- a direct question. The model judges whether it stays open; a timed
+  "still unanswered after N s" check is a later addition;
 - a date or number that conflicts with something in context;
 - a mention of a person, project or client term found in memory;
 - a new screen.
@@ -172,15 +173,22 @@ the deadline passes. **A late pill is dropped, never shown late.**
 - The meeting header comes next: client, project, participant labels and
   names known.
 - Then the meeting so far, **append-only**: new transcript lines and screen
-  descriptions are only ever added at the end, so each call hits the prompt
-  cache.
-- When the transcript gets long, a periodic summary checkpoint starts a new
-  prefix. A sliding window that drops its head is never used.
+  descriptions are only ever added at the end.
+- The meeting goes out as frozen 40-line blocks, with the cache marker on the
+  last completed block (`meetingBlocks`). Prompt caching matches prefixes at
+  block boundaries, so only the partial tail changes between calls. **Not yet
+  verified with a real run:** check that `cache_read_input_tokens` is above 0
+  in the first paid harness run.
+- **Checkpoint:** past 800 lines (about 80 minutes of speech), the oldest part
+  is replaced by one line listing the pills shown so far, and a new cached
+  prefix starts. This is rare. A sliding window that drops its head on every
+  call is never used. The harness has a 75-minute synthetic meeting that checks
+  model calls per hour and prompt size stay bounded.
 
 **Grounding.**
 - Memory notes are searched only inside **the meeting's client scope**
-  (`meetings/<client>/` and the project folder). Notes of another client never
-  reach the prompt.
+  (`meetings/<client>/`). Notes of another client never reach the prompt.
+  Project-folder notes are a later addition.
 - ClickUp and Orca items are read through MCP later, read-only and scoped the
   same way.
 - Every pill names its sources: a transcript time, a note path, a screen time.
