@@ -17,6 +17,11 @@ export interface EngineOptions {
   maxPerHour?: number
   /** Pills too similar to one shown within this window are dropped. Default 15 minutes. */
   dedupeWindowMs?: number
+  /**
+   * Context checkpoint: past this many lines, the oldest part is replaced by one line and a new
+   * cached prefix starts (rare, so caching still pays). Default 800 lines, keeping the last 300.
+   */
+  maxContextLines?: number
   onPill?: (pill: Pill) => void
 }
 
@@ -52,7 +57,7 @@ const KINDS: readonly PillKind[] = ['decision', 'action', 'open-question', 'memo
  */
 export class PillEngine {
   readonly #o: Required<Omit<EngineOptions, 'onPill'>> & Pick<EngineOptions, 'onPill'>
-  readonly #context: string[] = []
+  #context: string[] = []
   readonly #shown: Pill[] = []
   readonly #muted = new Map<PillKind, number>()
   #busyUntil = 0
@@ -66,11 +71,13 @@ export class PillEngine {
     coalesced: 0,
     pills: 0,
     dropped: { late: 0, 'rate-limited': 0, duplicate: 0, muted: 0, 'model-declined': 0, 'model-error': 0 },
-    latenciesMs: []
+    latenciesMs: [],
+    checkpoints: 0,
+    maxContextChars: 0
   }
 
   constructor(opts: EngineOptions) {
-    this.#o = { budgetMs: 5000, minIntervalMs: 3 * 60_000, maxPerHour: 8, dedupeWindowMs: 15 * 60_000, ...opts }
+    this.#o = { budgetMs: 5000, minIntervalMs: 3 * 60_000, maxPerHour: 8, dedupeWindowMs: 15 * 60_000, maxContextLines: 800, ...opts }
   }
 
   get pills(): readonly Pill[] {
@@ -90,8 +97,17 @@ export class PillEngine {
   /** Feeds one event. Resolves when any work it caused is finished (or coalesced). */
   async push(e: LiveEvent): Promise<Pill[]> {
     this.stats.events++
-    // Append-only context: lines are only ever added at the end (prompt cache friendly).
+    // Append-only context: lines are only ever added at the end (prompt cache friendly)...
     this.#context.push(this.#line(e))
+    // ...except at a rare checkpoint that bounds prompt size in long meetings.
+    if (this.#context.length > this.#o.maxContextLines) {
+      const keep = Math.min(300, Math.floor(this.#o.maxContextLines / 2))
+      const dropped = this.#context.length - keep
+      const shown = this.#shown.map((p) => p.text).join(' | ') || 'none'
+      this.#context = [`[${dropped} earlier lines omitted. Pills shown so far: ${shown}]`, ...this.#context.slice(-keep)]
+      this.stats.checkpoints++
+    }
+    this.stats.maxContextChars = Math.max(this.stats.maxContextChars, this.#context.reduce((n, l) => n + l.length + 1, 0))
     const sig = signals(e, this.#o.memory.terms)
     if (sig.length === 0) return []
     this.stats.candidates++
