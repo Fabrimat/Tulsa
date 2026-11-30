@@ -18,6 +18,7 @@ const EnvSchema = z.object({
   TULSA_LLM_PROVIDER: z.enum(['anthropic', 'fake']).default('anthropic'),
   TULSA_ANTHROPIC_MODEL: z.string().optional(),
   TULSA_ORCA_BOT: z.string().optional(),
+  TULSA_OWNER_NAME: z.string().max(120).optional(),
   DEEPGRAM_API_KEY: z.string().optional(),
   DEEPGRAM_BASE_URL: z.string().url().default('https://api.deepgram.com'),
   ANTHROPIC_API_KEY: z.string().optional()
@@ -34,6 +35,8 @@ export interface TulsaConfig {
   llm: { provider: 'anthropic' | 'fake'; anthropicKey?: Secret; model?: string }
   /** Orca bot that receives proposed action items as bot items. */
   orcaBot?: string
+  /** Display name of the person recording (the mic channel of laptop recordings). */
+  ownerName?: string
 }
 
 function expandHome(p: string): string {
@@ -73,6 +76,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TulsaConfig {
       anthropicKey: secret(e.ANTHROPIC_API_KEY),
       model: e.TULSA_ANTHROPIC_MODEL
     },
-    orcaBot: e.TULSA_ORCA_BOT
+    orcaBot: e.TULSA_ORCA_BOT,
+    ownerName: e.TULSA_OWNER_NAME
   }
 }

@@ -90,6 +90,12 @@ upload/import ─► Meeting (client tag, settings) ─► Transcript (segments,
      locally.
    - *Transcribe* audio or video through the `SttProvider` adapter (Deepgram by
      default, with diarization). A fake provider covers tests.
+   - *Laptop recordings* use the `mic-system` layout: channel 0 is the
+     organizer's microphone, channel 1 the system audio. Deepgram runs with
+     `multichannel=true`. The mic channel becomes one speaker, `M1`, named
+     `TULSA_OWNER_NAME`. The system channel is diarized into `S1`, `S2`, and so
+     on. Separating "me" from "them" this way needs no biometrics. Headphones
+     avoid the other participants leaking into the mic channel.
 3. **Identify speakers (optional).** See the biometrics section below. Without
    it, names come from participant lists and transcript labels, and unmapped
    speakers stay `Speaker 1`, `Speaker 2`, and so on.

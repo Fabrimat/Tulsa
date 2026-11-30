@@ -141,7 +141,9 @@ export function createHttpServer(deps: HttpDeps): Server {
     if (sub === 'upload' && method === 'POST') {
       const fileName = url.searchParams.get('filename')
       if (!fileName) throw new HttpError(400, 'filename query parameter is required')
-      const transcript = await ingest.ingestUpload(id, fileName, req)
+      const layoutParam = url.searchParams.get('layout') ?? 'mixed'
+      if (layoutParam !== 'mixed' && layoutParam !== 'mic-system') throw new HttpError(400, 'layout must be mixed or mic-system')
+      const transcript = await ingest.ingestUpload(id, fileName, req, { layout: layoutParam })
       return send(res, 201, {
         meetingId: id,
         producedBy: transcript.producedBy,

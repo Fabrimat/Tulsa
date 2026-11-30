@@ -31,7 +31,7 @@ export function createApp(
   const store = overrides.store ?? new Store({ dataDir: config.dataDir, cipher })
   const stt = overrides.stt ?? createSttProvider(config)
   const llm = overrides.llm ?? createLlmProvider(config)
-  const ingest = new IngestService({ store, stt })
+  const ingest = new IngestService({ store, stt, ownerName: config.ownerName })
   const report = new ReportService({ store, llm, memoryRoot: config.memoryRoot })
   return { config, store, stt, llm, ingest, report, close: () => store.close() }
 }

@@ -1,7 +1,7 @@
 import { stat } from 'node:fs/promises'
 import type { TranscriptSegment } from '../domain/types.ts'
 import { requireStep, type Authorization } from '../privacy/policy.ts'
-import type { SttInput, SttProvider, SttResult } from './provider.ts'
+import { MIC_LABEL, type SttInput, type SttProvider, type SttResult } from './provider.ts'
 
 /** Deterministic provider for tests and local demos. Runs locally, reads only file size. */
 export class FakeSttProvider implements SttProvider {
@@ -22,6 +22,11 @@ export class FakeSttProvider implements SttProvider {
     requireStep(auth, 'stt')
     await stat(input.path)
     this.calls.push(input)
-    return { segments: this.#segments.map((s) => ({ ...s })), language: 'en', durationSec: 13 }
+    // With the laptop layout, the first speaker is the organizer's own microphone.
+    const segments = this.#segments.map((s) => ({
+      ...s,
+      speaker: input.layout === 'mic-system' && s.speaker === 'S1' ? MIC_LABEL : s.speaker
+    }))
+    return { segments, language: 'en', durationSec: 13 }
   }
 }

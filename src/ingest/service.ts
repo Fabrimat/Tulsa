@@ -6,7 +6,7 @@ import { pipeline } from 'node:stream/promises'
 import type { Id, Meeting, Transcript } from '../domain/types.ts'
 import { authorize } from '../privacy/policy.ts'
 import type { Store } from '../store/store.ts'
-import type { SttProvider } from '../stt/provider.ts'
+import { MIC_LABEL, type ChannelLayout, type SttProvider } from '../stt/provider.ts'
 import { nowIso } from '../util/ids.ts'
 import { log } from '../util/log.ts'
 import { importTranscript } from './importers.ts'
@@ -55,6 +55,8 @@ export interface IngestDeps {
   stt: SttProvider
   /** Default 2 GiB. */
   maxUploadBytes?: number
+  /** Name for the mic channel of laptop recordings (TULSA_OWNER_NAME). */
+  ownerName?: string
 }
 
 /**
@@ -134,7 +136,7 @@ export class IngestService {
    * cloud processing off; the meeting is left as is so the user can change the
    * switch or import a transcript instead.
    */
-  async transcribe(meetingId: Id, path: string): Promise<Transcript> {
+  async transcribe(meetingId: Id, path: string, opts: { layout?: ChannelLayout } = {}): Promise<Transcript> {
     const { store, stt } = this.#deps
     const meeting = this.#meeting(meetingId)
     const auth = authorize({ meeting, step: 'stt', location: stt.location })
@@ -142,12 +144,14 @@ export class IngestService {
     store.setMeetingStatus(meetingId, 'ingesting')
     const started = Date.now()
     try {
-      const result = await stt.transcribe(auth, { path, mimeType })
+      const layout = opts.layout ?? 'mixed'
+      const result = await stt.transcribe(auth, { path, mimeType, layout })
       const transcript: Transcript = {
         meetingId,
         language: result.language,
         segments: result.segments,
-        speakerNames: {},
+        // The mic channel is the organizer; other names come from participant lists later.
+        speakerNames: layout === 'mic-system' && this.#deps.ownerName ? { [MIC_LABEL]: this.#deps.ownerName } : {},
         producedBy: `stt:${stt.name}`,
         createdAt: nowIso()
       }
@@ -156,7 +160,7 @@ export class IngestService {
         meetingId,
         step: 'stt',
         location: stt.location,
-        detail: `${stt.name}, ${result.segments.length} segments`
+        detail: `${stt.name}, ${layout}, ${result.segments.length} segments`
       })
       store.setMeetingStatus(meetingId, 'transcribed')
       log('info', 'ingest.transcribed', {
@@ -174,7 +178,12 @@ export class IngestService {
   }
 
   /** One call for an upload: save it, then import or transcribe by type. */
-  async ingestUpload(meetingId: Id, fileName: string, body: Readable): Promise<Transcript> {
+  async ingestUpload(
+    meetingId: Id,
+    fileName: string,
+    body: Readable,
+    opts: { layout?: ChannelLayout } = {}
+  ): Promise<Transcript> {
     const kind = classifyUpload(fileName)
     if (kind === 'transcript') {
       const chunks: Buffer[] = []
@@ -187,7 +196,7 @@ export class IngestService {
       return this.importTranscript(meetingId, fileName, Buffer.concat(chunks).toString('utf8'))
     }
     const path = await this.saveUpload(meetingId, fileName, body)
-    return this.transcribe(meetingId, path)
+    return this.transcribe(meetingId, path, opts)
   }
 
   /** Sets transcript speaker names (label -> name), e.g. from a participant list. */

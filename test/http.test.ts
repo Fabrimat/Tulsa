@@ -123,3 +123,13 @@ describe('HTTP hardening', () => {
     expect(res.status).toBe(415)
   })
 })
+
+describe('HTTP upload layout', () => {
+  it('accepts layout=mic-system and rejects unknown layouts', async () => {
+    const m = store.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const bad = await fetch(`${base}/meetings/${m.id}/upload?filename=a.wav&layout=weird`, { method: 'POST', headers: auth, body: Buffer.alloc(16) })
+    expect(bad.status).toBe(400)
+    const ok = await fetch(`${base}/meetings/${m.id}/upload?filename=a.wav&layout=mic-system`, { method: 'POST', headers: auth, body: Buffer.alloc(16) })
+    expect(ok.status).toBe(201)
+  })
+})
