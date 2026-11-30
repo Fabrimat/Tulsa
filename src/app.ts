@@ -64,7 +64,7 @@ export function createApp(
   const live = {
     stt:
       config.stt.provider === 'deepgram' && config.stt.deepgramKey
-        ? new DeepgramStreaming({ apiKey: config.stt.deepgramKey })
+        ? new DeepgramStreaming({ apiKey: config.stt.deepgramKey, language: config.liveLanguage })
         : new FakeStreamingStt(),
     pillModel:
       config.llm.provider === 'anthropic' && config.llm.anthropicKey

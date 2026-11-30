@@ -1,10 +1,10 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, rm } from 'node:fs/promises'
 import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { join } from 'node:path'
 import { WebSocketServer, type WebSocket, type RawData } from 'ws'
-import type { Id, Meeting, TranscriptSegment } from '../domain/types.ts'
+import type { Id, Meeting, Transcript, TranscriptSegment } from '../domain/types.ts'
 import { authorize, ProcessingNotAllowedError } from '../privacy/policy.ts'
 import type { Store } from '../store/store.ts'
 import { MIC_LABEL } from '../stt/provider.ts'
@@ -41,6 +41,8 @@ export interface LiveOptions {
 }
 
 const MAX_FRAME = 64 * 1024
+/** The meeting's live audio file (continued on reconnect). */
+const LIVE_WAV = 'live.wav'
 const digest = (s: string) => createHash('sha256').update(s).digest()
 
 /**
@@ -143,6 +145,9 @@ class LiveSession {
   readonly #segments: TranscriptSegment[] = []
   readonly #pills: Pill[] = []
   #audioBytes = 0
+  /** Seconds of audio from earlier sessions of this meeting (reconnects). */
+  #offset = 0
+  #previous: Transcript | null = null
   #durationTimer: NodeJS.Timeout | null = null
 
   readonly o: LiveOptions
@@ -166,8 +171,15 @@ class LiveSession {
 
     const dir = join(store.mediaDir, m.id)
     await mkdir(dir, { recursive: true, mode: 0o700 })
-    this.#wav = new WavWriter(join(dir, `live-${Date.now()}.wav`), LIVE_SAMPLE_RATE, LIVE_CHANNELS)
+    // One live WAV per meeting: a session that reconnects after a drop continues it.
+    const previous = store.getTranscript(m.id)
+    if (previous && previous.audioFile !== LIVE_WAV) {
+      throw new ProcessingNotAllowedError(m.id, 'stt', 'this meeting already has a transcript from an upload or import; use a new meeting for live')
+    }
+    this.#previous = previous ?? null
+    this.#wav = new WavWriter(join(dir, LIVE_WAV), LIVE_SAMPLE_RATE, LIVE_CHANNELS)
     await this.#wav.open()
+    this.#offset = this.#wav.existingSeconds
 
     const memory = this.o.memoryRoot ? await MemoryIndex.load(this.o.memoryRoot, m.clientTag, { excludeMeetingId: m.id }) : MemoryIndex.empty()
     const names = store.getTranscript(m.id)?.speakerNames ?? {}
@@ -230,7 +242,7 @@ class LiveSession {
     if (this.#ended) return
     const names = this.o.store.getTranscript(this.meeting.id)?.speakerNames ?? {}
     const name = u.speaker === MIC_LABEL ? (this.o.ownerName ?? names[MIC_LABEL]) : names[u.speaker]
-    this.#segments.push({ speaker: u.speaker, start: u.start, end: u.end, text: u.text })
+    this.#segments.push({ speaker: u.speaker, start: u.start + this.#offset, end: u.end + this.#offset, text: u.text })
     const at = Date.now() - this.#startedAt
     this.send({ type: 'utterance', at, speaker: u.speaker, name, text: u.text })
     void this.#engine?.push({ type: 'utterance', at, speaker: u.speaker, name, text: u.text })
@@ -247,20 +259,24 @@ class LiveSession {
       // Refused or failed before any audio: nothing to finalize but the empty file.
       await this.#stt?.close().catch(() => undefined)
       await this.#wav?.close().catch(() => undefined)
+      if (this.#wav && this.#wav.bytes === 0) await rm(this.#wav.path, { force: true }).catch(() => undefined)
       return
     }
     const { store } = this.o
     const m = this.meeting
     await this.#stt?.close().catch(() => undefined)
     await this.#wav?.close().catch(() => undefined)
+    if (this.#wav && this.#wav.bytes === 0) await rm(this.#wav.path, { force: true }).catch(() => undefined)
     if (this.#segments.length > 0) {
-      this.#segments.sort((a, b) => a.start - b.start)
+      // A reconnect continues the meeting: earlier segments are kept, new ones follow them.
+      const segments = [...(this.#previous?.segments ?? []), ...this.#segments].sort((a, b) => a.start - b.start)
       store.saveTranscript({
         meetingId: m.id,
-        segments: this.#segments,
-        speakerNames: this.o.ownerName ? { [MIC_LABEL]: this.o.ownerName } : {},
+        segments,
+        speakerNames: { ...(this.#previous?.speakerNames ?? {}), ...(this.o.ownerName ? { [MIC_LABEL]: this.o.ownerName } : {}) },
         producedBy: `stt:${this.o.stt.name}`,
         layout: 'mic-system',
+        audioFile: LIVE_WAV,
         createdAt: nowIso()
       })
       store.setMeetingStatus(m.id, 'transcribed')

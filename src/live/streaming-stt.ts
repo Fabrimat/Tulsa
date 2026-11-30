@@ -118,6 +118,10 @@ export interface DeepgramStreamingOptions {
   /** wss://api.deepgram.com (no EU streaming endpoint is documented). */
   baseUrl?: string
   model?: string
+  /**
+   * Streaming has no language detection: Deepgram defaults to English. "multi" (nova-3) handles
+   * meetings that mix languages (Italian and English included); a fixed code is more accurate.
+   */
   language?: string
 }
 
