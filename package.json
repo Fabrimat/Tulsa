@@ -34,5 +34,8 @@
   "bin": {
     "tulsa": "dist/cli/main.js",
     "tulsa-mcp": "dist/mcp/main.js"
+  },
+  "optionalDependencies": {
+    "sherpa-onnx-node": "2.0.3"
   }
 }

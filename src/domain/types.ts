@@ -117,6 +117,8 @@ export interface Transcript {
   speakerNames: Record<string, string>
   /** "stt:<provider>" or "import:<format>". */
   producedBy: string
+  /** Audio channel layout: "mic-system" for laptop recordings (channel 0 mic, 1 system). */
+  layout?: 'mixed' | 'mic-system'
   createdAt: Timestamp
 }
 

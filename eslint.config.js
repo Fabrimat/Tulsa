@@ -13,7 +13,8 @@ export default tseslint.config(
     }
   },
   {
-    files: ['test/**/*.ts'],
+    // Typed-array hot loops index within bounds they just checked.
+    files: ['test/**/*.ts', 'src/biometrics/**/*.ts'],
     rules: { '@typescript-eslint/no-non-null-assertion': 'off' }
   },
   {

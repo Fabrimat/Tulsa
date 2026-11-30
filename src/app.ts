@@ -1,5 +1,7 @@
 import { loadConfig, type TulsaConfig } from './config/config.ts'
 import { IngestService } from './ingest/service.ts'
+import { FakeVoiceEmbedder, SherpaVoiceEmbedder, type VoiceEmbedder } from './biometrics/voice-embedder.ts'
+import { VoiceprintService } from './biometrics/voiceprints.ts'
 import { TemplateCipher } from './privacy/template-cipher.ts'
 import { createLlmProvider } from './report/index.ts'
 import type { LlmProvider } from './report/llm.ts'
@@ -15,6 +17,8 @@ export interface App {
   llm: LlmProvider
   ingest: IngestService
   report: ReportService
+  /** Present when a template key and a voice model are configured. */
+  voiceprints?: VoiceprintService
   close(): void
 }
 
@@ -25,7 +29,7 @@ export interface App {
  */
 export function createApp(
   config: TulsaConfig = loadConfig(),
-  overrides: { stt?: SttProvider; llm?: LlmProvider; store?: Store } = {}
+  overrides: { stt?: SttProvider; llm?: LlmProvider; store?: Store; voiceEmbedder?: VoiceEmbedder } = {}
 ): App {
   const cipher = config.templateKey ? TemplateCipher.fromBase64(config.templateKey.reveal()) : undefined
   const store = overrides.store ?? new Store({ dataDir: config.dataDir, cipher })
@@ -33,5 +37,24 @@ export function createApp(
   const llm = overrides.llm ?? createLlmProvider(config)
   const ingest = new IngestService({ store, stt, ownerName: config.ownerName })
   const report = new ReportService({ store, llm, memoryRoot: config.memoryRoot })
-  return { config, store, stt, llm, ingest, report, close: () => store.close() }
+  const embedder =
+    overrides.voiceEmbedder ??
+    (config.voice.model === 'fake' ? new FakeVoiceEmbedder() : config.voice.model ? lazySherpa(config.voice.model) : undefined)
+  const voiceprints =
+    cipher && embedder ? new VoiceprintService({ store, embedder, threshold: config.voice.threshold }) : undefined
+  return { config, store, stt, llm, ingest, report, voiceprints, close: () => store.close() }
+}
+
+/** Loads the native model only on first use, so startup never fails on it. */
+function lazySherpa(modelPath: string): VoiceEmbedder {
+  let real: SherpaVoiceEmbedder | undefined
+  return {
+    get model() {
+      return `sherpa-onnx:${modelPath.split('/').pop() ?? modelPath}`
+    },
+    embed(samples, rate) {
+      real ??= new SherpaVoiceEmbedder(modelPath)
+      return real.embed(samples, rate)
+    }
+  }
 }

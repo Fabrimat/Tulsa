@@ -21,6 +21,9 @@ Commands:
 Human-only privacy actions (deliberately not available over MCP):
   people                                  List people, opt-outs and template metadata
   lift-opt-out <person-id>                Lift a person's biometric opt-out
+  voice-enroll <meeting-id> <label> <person-id>
+                                          Create a voice template from what <label> said
+  voice-identify <meeting-id>             Name speakers by voice (notified people only)
   delete-templates <person-id> [voiceprint|face]
                                           Delete a person's biometric templates
 
@@ -55,7 +58,7 @@ async function main(argv: string[]): Promise<number> {
     switch (command) {
       case 'serve': {
         if (!app.config.apiToken) throw new Error('serve needs TULSA_API_TOKEN (e.g. openssl rand -hex 32)')
-        const server = createHttpServer({ store: app.store, ingest: app.ingest, report: app.report, token: app.config.apiToken })
+        const server = createHttpServer({ store: app.store, ingest: app.ingest, report: app.report, voiceprints: app.voiceprints, token: app.config.apiToken })
         const { host, port } = app.config.bind
         await new Promise<void>((resolve) => server.listen(port, host, resolve))
         log('info', 'http.listening', { host, port })
@@ -137,6 +140,20 @@ async function main(argv: string[]): Promise<number> {
         if (!personId || !app.store.getPerson(personId)) throw new Error('person not found')
         app.store.liftBiometricOptOut(personId)
         console.log(JSON.stringify({ personId, biometricOptOut: false }))
+        return 0
+      }
+      case 'voice-enroll': {
+        const [id, label, personId] = positionals
+        if (!id || !label || !personId) throw new Error('usage: tulsa voice-enroll <meeting-id> <label> <person-id>')
+        if (!app.voiceprints) throw new Error('voiceprints need TULSA_TEMPLATE_KEY and TULSA_VOICE_MODEL')
+        console.log(JSON.stringify(await app.voiceprints.enroll(id, label, personId), null, 2))
+        return 0
+      }
+      case 'voice-identify': {
+        const [id] = positionals
+        if (!id) throw new Error('usage: tulsa voice-identify <meeting-id>')
+        if (!app.voiceprints) throw new Error('voiceprints need TULSA_TEMPLATE_KEY and TULSA_VOICE_MODEL')
+        console.log(JSON.stringify(await app.voiceprints.identify(id), null, 2))
         return 0
       }
       case 'delete-templates': {

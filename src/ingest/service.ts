@@ -153,6 +153,7 @@ export class IngestService {
         // The mic channel is the organizer; other names come from participant lists later.
         speakerNames: layout === 'mic-system' && this.#deps.ownerName ? { [MIC_LABEL]: this.#deps.ownerName } : {},
         producedBy: `stt:${stt.name}`,
+        layout,
         createdAt: nowIso()
       }
       store.saveTranscript(transcript)

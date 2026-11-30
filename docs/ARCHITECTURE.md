@@ -180,16 +180,36 @@ streams:
 - `FaceTracker`: video → face tracks (time ranges plus a per-track embedding),
   matched the same way.
 
-Candidate implementations follow glue over platform. None of them is trained by
-us.
-- Voice: a CPU-friendly speaker-embedding model, for example sherpa-onnx speaker
-  embedding (which has Node bindings) or a pyannote embedding sidecar. Either
-  runs locally on server, so no biometric data goes to the cloud.
-- Face: an ONNX face detector plus an embedding model via `onnxruntime-node`,
-  sampled at a low frame rate.
+Implementations follow glue over platform. None of them is trained by us.
 
-Both ship with fake implementations for tests. They arrive in their own slice
-after the core pipeline (see ROADMAP).
+**Voice (implemented):**
+- `src/biometrics/` holds `VoiceEmbedder` and `VoiceprintService`.
+- The real embedder is **sherpa-onnx** (`sherpa-onnx-node`, a prebuilt CPU
+  addon, installed as an optional dependency). It runs a speaker-verification
+  ONNX model chosen with `TULSA_VOICE_MODEL`, for example 3D-Speaker ERes2Net
+  (512 dimensions, about 40 MB). Embedding runs locally on server, so no
+  biometric data goes to the cloud.
+- **Enroll** (`tulsa voice-enroll`, or `POST /meetings/:id/voiceprints/enroll`)
+  is a human action: "speaker S2 in this meeting is Ada". It reads that
+  speaker's speech (up to 30 s) from the meeting's WAV, from the right channel
+  for laptop recordings, and stores the embedding encrypted.
+- **Identify** (`tulsa voice-identify`, or
+  `POST /meetings/:id/voiceprints/identify`) embeds each speaker label and
+  compares it, by cosine similarity, with the templates of the people eligible
+  for this meeting: notified, and not opted out. It assigns at most one person
+  per label (threshold `TULSA_VOICE_THRESHOLD`, default 0.6) and names the
+  matched labels in the transcript.
+- Templates from a different model are never compared.
+- Voice needs the audio as 16-bit PCM WAV, which the laptop recorder writes.
+  Other formats would need ffmpeg, which the server host doesn't have.
+- Neither enroll nor identify is on MCP, so meeting text can't trigger them.
+
+**Face (planned):** an ONNX face detector plus an embedding model, sampled at a
+low frame rate from recorded video. It reuses the same eligibility, template
+storage and `assign()` matching. Decoding video on server needs ffmpeg in a
+container (the host has none). The laptop recorder captures audio only today.
+
+Both have fake implementations for tests, on synthetic tones and frames only.
 
 ## Memory notes (memory index)
 

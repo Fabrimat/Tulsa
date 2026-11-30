@@ -9,6 +9,8 @@ import { ImportError } from '../ingest/importers.ts'
 import type { Secret } from '../util/secret.ts'
 import { log } from '../util/log.ts'
 import { ReportError, type ReportService } from '../report/service.ts'
+import { VoiceprintError, type VoiceprintService } from '../biometrics/voiceprints.ts'
+import { WavError } from '../biometrics/wav.ts'
 
 export interface HttpDeps {
   store: Store
@@ -20,6 +22,8 @@ export interface HttpDeps {
   token: Secret
   /** Enables POST /meetings/:id/report. */
   report?: ReportService
+  /** Enables /meetings/:id/voiceprints/{identify,enroll}. */
+  voiceprints?: VoiceprintService
 }
 
 const SettingsSchema = z.object({
@@ -37,6 +41,7 @@ const CreateMeetingSchema = z.object({
 })
 
 const UpdateSettingsSchema = SettingsSchema.partial()
+const EnrollSchema = z.object({ label: z.string().min(1).max(16), personId: z.string().uuid() })
 const SpeakerNamesSchema = z.record(z.string().max(16), z.string().min(1).max(120))
 
 class HttpError extends Error {
@@ -155,6 +160,13 @@ export function createHttpServer(deps: HttpDeps): Server {
       const r = await deps.report.generate(id)
       return send(res, 201, { report: r.report, actionItems: r.actionItems, notePath: r.notePath ?? null })
     }
+    if (sub === 'voiceprints/identify' && method === 'POST' && deps.voiceprints) {
+      return send(res, 200, await deps.voiceprints.identify(id))
+    }
+    if (sub === 'voiceprints/enroll' && method === 'POST' && deps.voiceprints) {
+      const body = EnrollSchema.parse(await readJson(req))
+      return send(res, 201, { template: await deps.voiceprints.enroll(id, body.label, body.personId) })
+    }
     if (sub === 'speakers' && method === 'PUT') {
       const names = SpeakerNamesSchema.parse(await readJson(req))
       return send(res, 200, { transcript: ingest.nameSpeakers(id, names) })
@@ -184,6 +196,8 @@ function errorStatus(err: unknown): number {
   if (err instanceof HttpError) return err.status
   if (err instanceof UploadError) return err.status
   if (err instanceof ReportError) return err.status
+  if (err instanceof VoiceprintError) return err.status
+  if (err instanceof WavError) return 400
   if (err instanceof z.ZodError || err instanceof ImportError) return 400
   if (err instanceof ProcessingNotAllowedError) return 409
   return 500

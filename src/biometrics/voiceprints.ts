@@ -1,0 +1,175 @@
+import { readdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { Id, Meeting, Transcript } from '../domain/types.ts'
+import { authorize, type Authorization } from '../privacy/policy.ts'
+import type { Store } from '../store/store.ts'
+import { MIC_LABEL } from '../stt/provider.ts'
+import { log } from '../util/log.ts'
+import { assign, fromBytes, toBytes, type Assignment } from './embedding.ts'
+import type { VoiceEmbedder } from './voice-embedder.ts'
+import { readWav, type PcmAudio } from './wav.ts'
+
+export class VoiceprintError extends Error {
+  readonly status: number
+  constructor(message: string, status = 400) {
+    super(message)
+    this.name = 'VoiceprintError'
+    this.status = status
+  }
+}
+
+export interface VoiceprintOptions {
+  store: Store
+  embedder: VoiceEmbedder
+  /** Cosine similarity needed to call it a match. Default 0.6. */
+  threshold?: number
+  /** Least speech per speaker label to try, in seconds. Default 3. */
+  minSeconds?: number
+  /** Most speech used per label, in seconds. Default 30. */
+  maxSeconds?: number
+}
+
+export interface IdentifyResult {
+  /** Labels that now carry a person's name. */
+  matches: (Assignment & { name: string })[]
+  /** Labels with too little speech to try. */
+  skipped: string[]
+}
+
+/**
+ * Speaker identification by voice, for Mode A (recorded audio) and, later, Mode B (live spans).
+ * Every call goes through `authorize('voiceprint-match')`: the meeting switch must be on, and only
+ * people recorded as notified who did not opt out can be enrolled or matched. Runs locally.
+ */
+export class VoiceprintService {
+  readonly #o: Required<Omit<VoiceprintOptions, 'store' | 'embedder'>> & Pick<VoiceprintOptions, 'store' | 'embedder'>
+
+  constructor(opts: VoiceprintOptions) {
+    this.#o = { threshold: 0.6, minSeconds: 3, maxSeconds: 30, ...opts }
+  }
+
+  #authorize(meeting: Meeting): Authorization {
+    const { store } = this.#o
+    return authorize({
+      meeting,
+      step: 'voiceprint-match',
+      location: 'local',
+      notices: store.listNotices(meeting.id),
+      optedOut: store.biometricOptOuts()
+    })
+  }
+
+  #load(meetingId: Id): { meeting: Meeting; transcript: Transcript } {
+    const meeting = this.#o.store.getMeeting(meetingId)
+    if (!meeting) throw new VoiceprintError(`Meeting ${meetingId} not found`, 404)
+    const transcript = this.#o.store.getTranscript(meetingId)
+    if (!transcript) throw new VoiceprintError('The meeting has no transcript yet', 409)
+    return { meeting, transcript }
+  }
+
+  async #audio(meetingId: Id): Promise<PcmAudio> {
+    const dir = join(this.#o.store.mediaDir, meetingId)
+    const files = await readdir(dir).catch(() => [] as string[])
+    const wav = files.find((f) => f.toLowerCase().endsWith('.wav'))
+    if (!wav) {
+      throw new VoiceprintError('Voice identification needs the meeting audio as WAV (the laptop recorder writes it)', 409)
+    }
+    return readWav(join(dir, wav))
+  }
+
+  /** The label's speech, from the right channel, capped at maxSeconds. */
+  #speech(audio: PcmAudio, transcript: Transcript, label: string): Float32Array {
+    const twoChannel =
+      audio.channels.length >= 2 &&
+      (transcript.layout === 'mic-system' || (transcript.layout === undefined && transcript.segments.some((s) => s.speaker === MIC_LABEL)))
+    const channel = twoChannel ? (label === MIC_LABEL ? audio.channels[0]! : audio.channels[1]!) : audio.channels[0]!
+    const rate = audio.sampleRate
+    const max = Math.floor(this.#o.maxSeconds * rate)
+    const parts: Float32Array[] = []
+    let total = 0
+    for (const s of transcript.segments) {
+      if (s.speaker !== label || total >= max) continue
+      const from = Math.max(0, Math.floor(s.start * rate))
+      const to = Math.min(channel.length, Math.ceil(s.end * rate), from + (max - total))
+      if (to > from) {
+        parts.push(channel.subarray(from, to))
+        total += to - from
+      }
+    }
+    const out = new Float32Array(total)
+    let at = 0
+    for (const p of parts) {
+      out.set(p, at)
+      at += p.length
+    }
+    return out
+  }
+
+  /**
+   * Creates a voice template for `personId` from what speaker `label` said in this meeting.
+   * A human action (the user says "S2 is Ada"); never triggered by meeting content.
+   */
+  async enroll(meetingId: Id, label: string, personId: Id) {
+    const { store, embedder } = this.#o
+    const { meeting, transcript } = this.#load(meetingId)
+    const auth = this.#authorize(meeting)
+    if (!auth.eligiblePersonIds.includes(personId)) {
+      throw new VoiceprintError('This person is not eligible: record that they were notified, and they must not have opted out', 403)
+    }
+    if (!transcript.segments.some((s) => s.speaker === label)) throw new VoiceprintError(`Unknown speaker label "${label}"`)
+    const audio = await this.#audio(meetingId)
+    const speech = this.#speech(audio, transcript, label)
+    if (speech.length < this.#o.minSeconds * audio.sampleRate) {
+      throw new VoiceprintError(`Speaker ${label} says too little (needs ${this.#o.minSeconds}s)`)
+    }
+    const embedding = await embedder.embed(speech, audio.sampleRate)
+    const info = store.saveTemplate({ personId, kind: 'voiceprint', model: embedder.model, data: toBytes(embedding), sourceMeetingId: meetingId })
+    store.recordProcessing({ meetingId, step: 'voiceprint-match', location: 'local', detail: `enrolled 1 voiceprint (${embedder.model})` })
+    log('info', 'voiceprint.enrolled', { meetingId, templateId: info.id })
+    return info
+  }
+
+  /** Matches every speaker label against eligible people's templates and names the matches. */
+  async identify(meetingId: Id): Promise<IdentifyResult> {
+    const { store, embedder } = this.#o
+    const { meeting, transcript } = this.#load(meetingId)
+    const auth = this.#authorize(meeting)
+    const candidates = auth.eligiblePersonIds.flatMap((personId) =>
+      store
+        .listTemplates(personId)
+        .filter((t) => t.kind === 'voiceprint' && t.model === embedder.model)
+        .map((t) => ({ personId, embedding: fromBytes(store.loadTemplateData(t.id)) }))
+    )
+    const labels = [...new Set(transcript.segments.map((s) => s.speaker))]
+    if (candidates.length === 0) return { matches: [], skipped: labels }
+
+    const audio = await this.#audio(meetingId)
+    const embedded: { label: string; embedding: Float32Array }[] = []
+    const skipped: string[] = []
+    for (const label of labels) {
+      const speech = this.#speech(audio, transcript, label)
+      if (speech.length < this.#o.minSeconds * audio.sampleRate) skipped.push(label)
+      else embedded.push({ label, embedding: await embedder.embed(speech, audio.sampleRate) })
+    }
+    const assignments = assign(embedded, candidates, this.#o.threshold)
+    const matches = assignments.map((a) => ({ ...a, name: store.getPerson(a.personId)?.displayName ?? a.personId }))
+
+    if (matches.length > 0) {
+      const speakerNames = { ...transcript.speakerNames }
+      for (const m of matches) speakerNames[m.label] = m.name
+      store.saveTranscript({ ...transcript, speakerNames })
+      const linked = new Set(store.listParticipants(meetingId).map((p) => p.personId).filter(Boolean))
+      for (const m of matches) {
+        if (!linked.has(m.personId)) store.addParticipant({ meetingId, personId: m.personId, name: m.name })
+      }
+    }
+    store.recordProcessing({
+      meetingId,
+      step: 'voiceprint-match',
+      location: 'local',
+      detail: `${matches.length}/${labels.length} speakers identified (${embedder.model})`
+    })
+    log('info', 'voiceprint.identified', { meetingId, matched: matches.length, labels: labels.length })
+    return { matches, skipped }
+  }
+}

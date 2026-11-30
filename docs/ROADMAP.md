@@ -17,7 +17,7 @@ Delivered in small PRs, at most three open at a time.
    `notice`, and approval tools.
 5. **Orca plugin.** Panel (meetings, switches, ledger, upload) and a palette
    command.
-6. **Speaker identification.** Voiceprint enrollment and matching, run locally
+6. **Speaker identification** (voice implemented: sherpa-onnx, enroll and identify, CLI and HTTP). Voiceprint enrollment and matching, run locally
    on server, for notified people who did not opt out. Includes the template view and delete
    UI.
 7. **Face tracking.** Recorded video only, local ONNX models, notified people

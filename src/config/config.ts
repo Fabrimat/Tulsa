@@ -19,6 +19,8 @@ const EnvSchema = z.object({
   TULSA_ANTHROPIC_MODEL: z.string().optional(),
   TULSA_ORCA_BOT: z.string().optional(),
   TULSA_OWNER_NAME: z.string().max(120).optional(),
+  TULSA_VOICE_MODEL: z.string().optional(),
+  TULSA_VOICE_THRESHOLD: z.coerce.number().min(0).max(1).default(0.6),
   DEEPGRAM_API_KEY: z.string().optional(),
   DEEPGRAM_BASE_URL: z.string().url().default('https://api.deepgram.com'),
   ANTHROPIC_API_KEY: z.string().optional()
@@ -37,6 +39,8 @@ export interface TulsaConfig {
   orcaBot?: string
   /** Display name of the person recording (the mic channel of laptop recordings). */
   ownerName?: string
+  /** Speaker-embedding ONNX model for voiceprints, or "fake" for demos. Unset: voiceprints off. */
+  voice: { model?: string; threshold: number }
 }
 
 function expandHome(p: string): string {
@@ -77,6 +81,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TulsaConfig {
       model: e.TULSA_ANTHROPIC_MODEL
     },
     orcaBot: e.TULSA_ORCA_BOT,
-    ownerName: e.TULSA_OWNER_NAME
+    ownerName: e.TULSA_OWNER_NAME,
+    voice: { model: e.TULSA_VOICE_MODEL ? expandHome(e.TULSA_VOICE_MODEL) : undefined, threshold: e.TULSA_VOICE_THRESHOLD }
   }
 }
