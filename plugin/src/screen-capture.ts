@@ -99,11 +99,20 @@ export class ScreenCapture {
   #child: ChildProcess | null = null
   #lastSent = -Infinity
 
+  // Plain fields, no parameter properties: plugin files must survive type-stripping loaders.
+  readonly spawner: (cmd: string, args: string[]) => ChildProcess
+  readonly minIntervalMs: number
+  readonly now: () => number
+
   constructor(
-    readonly spawner: (cmd: string, args: string[]) => ChildProcess = (cmd, args) => spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] }),
-    readonly minIntervalMs = 5000,
-    readonly now: () => number = Date.now
-  ) {}
+    spawner: (cmd: string, args: string[]) => ChildProcess = (cmd, args) => spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] }),
+    minIntervalMs = 5000,
+    now: () => number = Date.now
+  ) {
+    this.spawner = spawner
+    this.minIntervalMs = minIntervalMs
+    this.now = now
+  }
 
   get running(): boolean {
     return this.#child !== null
