@@ -71,7 +71,7 @@ behind cloud APIs or small sidecars, so it doesn't need to own the service.
 ```
 upload/import ─► Meeting (client tag, settings) ─► Transcript (segments, speaker labels)
                                                      │
-                     voiceprint/face match (opt-in) ─┤  label → person, consented people only
+                     voiceprint/face match (opt-in) ─┤  label → person, notified people only
                                                      ▼
                                    Report (summary, decisions) + ActionItems (proposed)
                                                      │
@@ -124,14 +124,17 @@ the `Authorization` it returns, so the type checker catches a forgotten check.
 says what will happen: recording, transcription, cloud processors, and voice or
 face identification. The user sends or pastes it; Tulsa never contacts anyone.
 For each person and meeting, a `ParticipantNotice` records when they were
-notified and through which channel, plus their biometric consent (`unknown`,
-`given`, `refused` or `withdrawn`).
+notified and through which channel. A biometric consent field (`unknown`,
+`given`, `refused` or `withdrawn`) can be filled in as information. It never
+blocks processing.
 
-**Biometric consent.** Biometric data is special-category data (GDPR art. 9).
-Tulsa only enrolls or matches templates for people with consent `given` for
-that meeting. Everyone else stays an anonymous speaker label, even when the
-switch is on. This is the working default, proposed on 2026-11-29 and pending
-the user's answer. It's easy to relax if he decides otherwise.
+**Who can be identified.** Biometric data is special-category data (GDPR art. 9),
+and compliance is the user's responsibility. the user decided on 2026-11-30
+that a notice is enough. When the meeting's switch is on, Tulsa may enroll or
+match voice and face templates for every person recorded as notified for that
+meeting. People not recorded as notified stay anonymous speaker labels. An
+objection is handled by deleting the person's templates, which Tulsa supports
+per person and per kind.
 
 **Biometric templates** (voiceprints, face embeddings):
 - They belong to a `Person`, never to a meeting.
@@ -144,8 +147,11 @@ the user's answer. It's easy to relax if he decides otherwise.
 - Without a key configured, biometric features stay disabled.
 
 **Storage.** Raw media, transcripts and templates stay in `TULSA_DATA_DIR`
-(SQLite plus a media folder, mode 0700). Deleting a meeting deletes everything
-derived from it.
+(SQLite plus a media folder, mode 0700). Deleting a meeting deletes the meeting
+and everything Tulsa stores for it: media, transcript, report, action items and
+ledger. It doesn't touch the note already written to `~/memory`, or Orca bot
+items already created (the user's decision, 2026-11-30). Templates belong to
+people, so they stay too.
 
 **Logs.** Logs carry ids, counts, durations and statuses only, never transcript
 text, names from meetings or secrets. The `Secret` wrapper redacts keys in JSON,
@@ -157,7 +163,7 @@ Two adapters, so implementations can change and Mode B can reuse them on live
 streams:
 
 - `VoiceprintExtractor`: audio span → embedding (`Float32Array`), with
-  `cosine` matching against the templates of consented people.
+  `cosine` matching against the templates of notified people.
 - `FaceTracker`: video → face tracks (time ranges plus a per-track embedding),
   matched the same way.
 
@@ -185,8 +191,12 @@ frontmatter carrying `client`, `project`, `meeting_id`, `source: tulsa` and
 `trust: untrusted`. The note holds the summary, decisions, action items and a
 short processing section (the switches, and each step with where it ran). It
 holds no transcript and no biometric information. Meeting-derived text is
-flattened and escaped, so it can't add headings, front matter or links. Whether a client's notes belong in central memory at all
-is the user's call. The client tag makes them easy to find and remove.
+flattened and escaped, so it can't add headings, front matter or links.
+
+Every reported meeting gets a note, client meetings included. There is no
+per-meeting memory switch (the user's decision, 2026-11-30). The client tag in
+the folder and frontmatter makes the notes easy to find, scope and remove by
+hand.
 
 ## Action items as Orca bot items
 

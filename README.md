@@ -30,6 +30,7 @@ Every meeting has three switches, which you set:
 - **Voiceprints.** Off by default.
 - **Face tracking.** Off by default.
 
-Biometric identification applies only to people whose consent you recorded.
+Biometric identification applies only to people you recorded as notified.
 Tulsa gives you a ready notice to send to participants, and keeps track of who
-was notified.
+was notified. Voice and face templates are encrypted; you can view and delete
+them per person.

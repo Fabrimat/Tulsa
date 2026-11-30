@@ -25,8 +25,8 @@ export interface Authorization {
   readonly meetingId: Id
   readonly step: ProcessingStep
   readonly location: ProcessingLocation
-  /** For biometric steps: the only people whose templates may be used. */
-  readonly consentedPersonIds: readonly Id[]
+  /** For biometric steps: the only people whose templates may be used (those notified). */
+  readonly eligiblePersonIds: readonly Id[]
 }
 
 export class ProcessingNotAllowedError extends Error {
@@ -46,9 +46,13 @@ export function isCloud(location: ProcessingLocation): boolean {
   return location !== 'local'
 }
 
-/** People who gave biometric consent for this meeting and have not withdrawn it. */
-export function consentedPeople(notices: readonly ParticipantNotice[]): Id[] {
-  return notices.filter((n) => n.biometricConsent === 'given').map((n) => n.personId)
+/**
+ * People who were notified about this meeting. Being notified is what makes a
+ * person eligible for biometric identification (the user's decision,
+ * 2026-11-30). The consent field is kept as information only and never blocks.
+ */
+export function notifiedPeople(notices: readonly ParticipantNotice[]): Id[] {
+  return notices.filter((n) => Boolean(n.notifiedAt)).map((n) => n.personId)
 }
 
 export interface AuthorizeInput {
@@ -71,7 +75,7 @@ export function authorize(input: AuthorizeInput): Authorization {
     )
   }
 
-  let consentedPersonIds: Id[] = []
+  let eligiblePersonIds: Id[] = []
   if (BIOMETRIC_STEPS.has(step)) {
     if (step === 'voiceprint-match' && !s.voiceprints) {
       throw new ProcessingNotAllowedError(meeting.id, step, 'voiceprints are off for this meeting')
@@ -79,12 +83,12 @@ export function authorize(input: AuthorizeInput): Authorization {
     if (step === 'face-track' && !s.faceTracking) {
       throw new ProcessingNotAllowedError(meeting.id, step, 'face tracking is off for this meeting')
     }
-    consentedPersonIds = consentedPeople(input.notices ?? [])
-    if (consentedPersonIds.length === 0) {
+    eligiblePersonIds = notifiedPeople(input.notices ?? [])
+    if (eligiblePersonIds.length === 0) {
       throw new ProcessingNotAllowedError(
         meeting.id,
         step,
-        'no participant has recorded biometric consent'
+        'no participant has been notified'
       )
     }
   }
@@ -93,7 +97,7 @@ export function authorize(input: AuthorizeInput): Authorization {
     meetingId: meeting.id,
     step,
     location,
-    consentedPersonIds
+    eligiblePersonIds
   } as unknown as Authorization
 }
 

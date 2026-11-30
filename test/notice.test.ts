@@ -30,6 +30,6 @@ describe('buildParticipantNotice', () => {
     expect(text).toContain('Voice identification')
     expect(text).toContain('Face identification')
     expect(text).toContain('Retention: 90 days')
-    expect(text).toContain('Please reply whether you agree')
+    expect(text).toContain('If you object to voice or face identification')
   })
 })
