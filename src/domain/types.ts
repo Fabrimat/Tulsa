@@ -121,6 +121,8 @@ export interface Transcript {
   producedBy: string
   /** Audio channel layout: "mic-system" for laptop recordings (channel 0 mic, 1 system). */
   layout?: 'mixed' | 'mic-system'
+  /** File name (in the meeting's media folder) of the audio this transcript was made from. */
+  audioFile?: string
   createdAt: Timestamp
 }
 

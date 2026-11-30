@@ -21,6 +21,7 @@ const EnvSchema = z.object({
   TULSA_OWNER_NAME: z.string().max(120).optional(),
   TULSA_VOICE_MODEL: z.string().optional(),
   TULSA_VOICE_THRESHOLD: z.coerce.number().min(0).max(1).default(0.6),
+  TULSA_LIVE_LANGUAGE: z.string().regex(/^[a-z]{2,3}(-[A-Za-z]{2,4})?$|^multi$/).default('multi'),
   TULSA_PILL_MODEL: z.string().optional(),
   TULSA_PILL_EFFORT: z.enum(['low', 'medium', 'high']).default('low'),
   TULSA_FACE_ANALYZER: z.enum(['fake', 'docker']).optional(),
@@ -47,6 +48,8 @@ export interface TulsaConfig {
   ownerName?: string
   /** Speaker-embedding ONNX model for voiceprints, or "fake" for demos. Unset: voiceprints off. */
   voice: { model?: string; threshold: number }
+  /** Mode B streaming speech-to-text language ("multi" or a code such as "it"). */
+  liveLanguage: string
   /** Mode B pill decisions: model id (default: the report model) and effort. */
   pills: { model?: string; effort: 'low' | 'medium' | 'high' }
   /** Face analyzer: "docker" (the face-analyzer container) or "fake". Unset: faces off. */
@@ -92,6 +95,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TulsaConfig {
     },
     orcaBot: e.TULSA_ORCA_BOT,
     ownerName: e.TULSA_OWNER_NAME,
+    liveLanguage: e.TULSA_LIVE_LANGUAGE,
     pills: { model: e.TULSA_PILL_MODEL, effort: e.TULSA_PILL_EFFORT },
     face: { analyzer: e.TULSA_FACE_ANALYZER, threshold: e.TULSA_FACE_THRESHOLD, image: e.TULSA_FACE_IMAGE, fps: e.TULSA_FACE_FPS },
     voice: { model: e.TULSA_VOICE_MODEL ? expandHome(e.TULSA_VOICE_MODEL) : undefined, threshold: e.TULSA_VOICE_THRESHOLD }
