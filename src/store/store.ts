@@ -35,6 +35,19 @@ export interface NewMeeting {
 
 type Row = Record<string, unknown>
 
+export interface SearchHit {
+  meetingId: Id
+  title: string
+  clientTag: string
+  occurredAt: string
+  field: 'title' | 'summary' | 'decision' | 'action-item' | 'transcript'
+  snippet: string
+  actionItemId?: Id
+  /** Seconds, for transcript hits. */
+  at?: number
+  speaker?: string
+}
+
 const str = (v: unknown): string => String(v)
 const optStr = (v: unknown): string | undefined => (v === null || v === undefined ? undefined : String(v))
 
@@ -404,6 +417,48 @@ export class Store {
       .prepare('UPDATE action_items SET status = ?, proposal_ref = COALESCE(?, proposal_ref), updated_at = ? WHERE id = ?')
       .run(status, proposalRef ?? null, updatedAt, id)
     return { ...item, status, proposalRef: proposalRef ?? item.proposalRef, updatedAt }
+  }
+
+  // ---- search -------------------------------------------------------------
+
+  /**
+   * Plain substring search (case-insensitive) over titles, report summaries and
+   * decisions, action items and transcript segments. Small data, no index needed.
+   */
+  search(query: string, opts: { clientTag?: string; limit?: number } = {}): SearchHit[] {
+    const q = query.trim().toLowerCase()
+    if (q.length < 2) return []
+    const limit = Math.min(Math.max(opts.limit ?? 20, 1), 100)
+    const hits: SearchHit[] = []
+    const meetings = this.listMeetings({ clientTag: opts.clientTag, limit: 500 })
+    const snippet = (text: string): string => {
+      const i = text.toLowerCase().indexOf(q)
+      const start = Math.max(0, i - 60)
+      return (start > 0 ? '...' : '') + text.slice(start, i + q.length + 60) + (i + q.length + 60 < text.length ? '...' : '')
+    }
+    const push = (m: Meeting, field: SearchHit['field'], text: string, extra: Partial<SearchHit> = {}) => {
+      if (hits.length < limit && text.toLowerCase().includes(q)) {
+        hits.push({ meetingId: m.id, title: m.title, clientTag: m.clientTag, occurredAt: m.occurredAt, field, snippet: snippet(text), ...extra })
+      }
+    }
+    for (const m of meetings) {
+      if (hits.length >= limit) break
+      push(m, 'title', m.title)
+      const report = this.getReport(m.id)
+      if (report) {
+        push(m, 'summary', report.summary)
+        for (const d of report.decisions) push(m, 'decision', d.text)
+      }
+      for (const a of this.listActionItems({ meetingId: m.id })) push(m, 'action-item', a.text, { actionItemId: a.id })
+      const t = this.getTranscript(m.id)
+      for (const seg of t?.segments ?? []) push(m, 'transcript', seg.text, { at: seg.start, speaker: t?.speakerNames[seg.speaker] ?? seg.speaker })
+    }
+    return hits
+  }
+
+  getActionItem(id: Id): ActionItem | undefined {
+    const r = this.db.prepare('SELECT * FROM action_items WHERE id = ?').get(id) as Row | undefined
+    return r ? rowToActionItem(r) : undefined
   }
 
   // ---- processing ledger --------------------------------------------------

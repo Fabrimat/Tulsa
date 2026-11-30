@@ -230,15 +230,17 @@ The sink is an adapter with a fake for tests.
 
 ## MCP server
 
-It exposes read tools over the store, such as `list_meetings`, `get_meeting`
-(with the processing ledger), `search`, `action_items` and `notice`, plus a
-small set of approval tools. It runs over stdio for local agents and over
-streamable HTTP for gateways.
+It exposes read tools over the store (`list_meetings`, `get_meeting` with the
+processing ledger, `search`, `action_items`, `participant_notice`, `people`) and
+a few writes that stay inside Tulsa: approval relay, surfaced-item references,
+notices, consent and template deletion. It runs over stdio for local agents and
+over stateless streamable HTTP for gateways. Details and setup are in
+[MCP.md](MCP.md).
 
 ### Registering in MCP gateway (later, documentation only)
 
 Add Tulsa as one more upstream in MCP gateway's admin UI:
-- URL: `http://<tailnet-host>:8787/mcp`
+- URL: `http://<tailnet-host>:8788/mcp` (see [MCP.md](MCP.md))
 - Auth mode: `static`, header `Authorization: Bearer <TULSA_API_TOKEN>`
 - Namespace: your choice, for example `tulsa` or alongside `memory index`
 

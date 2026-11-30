@@ -1,0 +1,40 @@
+#!/usr/bin/env node
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
+import { loadConfig } from '../config/config.ts'
+import { TemplateCipher } from '../privacy/template-cipher.ts'
+import { Store } from '../store/store.ts'
+import { log } from '../util/log.ts'
+import { createMcpHttpServer } from './http.ts'
+import { createMcpServer } from './server.ts'
+
+/**
+ * tulsa-mcp stdio   MCP over stdio, for local agents (Claude Code, Orca bots)
+ * tulsa-mcp http    MCP over streamable HTTP at TULSA_MCP_BIND (default 127.0.0.1:8788)/mcp
+ */
+async function main(mode: string | undefined): Promise<void> {
+  const config = loadConfig()
+  const cipher = config.templateKey ? TemplateCipher.fromBase64(config.templateKey.reveal()) : undefined
+  const store = new Store({ dataDir: config.dataDir, cipher })
+
+  if (mode === 'http') {
+    if (!config.apiToken) throw new Error('http mode needs TULSA_API_TOKEN')
+    const [host, portText] = (process.env.TULSA_MCP_BIND ?? '127.0.0.1:8788').split(/:(?=\d+$)/)
+    const port = Number(portText)
+    const server = createMcpHttpServer({ store, token: config.apiToken })
+    await new Promise<void>((resolve) => server.listen(port, host, resolve))
+    log('info', 'mcp.http_listening', { host, port })
+    const stop = () => server.close(() => store.close())
+    process.once('SIGINT', stop)
+    process.once('SIGTERM', stop)
+    return
+  }
+  if (mode !== undefined && mode !== 'stdio') throw new Error('usage: tulsa-mcp [stdio|http]')
+  const server = createMcpServer({ store })
+  await server.connect(new StdioServerTransport())
+  log('info', 'mcp.stdio_ready', {})
+}
+
+main(process.argv[2]).catch((err: unknown) => {
+  log('error', 'mcp.start_failed', { error: (err as Error).message.slice(0, 200) })
+  process.exit(1)
+})

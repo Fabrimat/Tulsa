@@ -14,7 +14,8 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "pnpm typecheck && pnpm lint && pnpm test"
+    "check": "pnpm typecheck && pnpm lint && pnpm test",
+    "mcp": "node src/mcp/main.ts stdio"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",
@@ -25,6 +26,10 @@
     "vitest": "^4.0.0"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "zod": "^4.1.0"
+  },
+  "bin": {
+    "tulsa-mcp": "dist/mcp/main.js"
   }
 }
