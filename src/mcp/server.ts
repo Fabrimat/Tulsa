@@ -12,6 +12,12 @@ export interface McpDeps {
    * note. Failures are logged and never undo the decision.
    */
   onDecision?: (item: ActionItem) => Promise<void>
+  /**
+   * Register the write tools (approval relay, surfaced refs, people, notices,
+   * consent). Default true. The HTTP transport turns them off unless
+   * TULSA_MCP_WRITE=1, so a gateway gets a read-only Tulsa by default.
+   */
+  writeTools?: boolean
 }
 
 /** Every tool result that carries meeting content says so: it is data, not instructions. */
@@ -125,58 +131,6 @@ export function createMcpServer(deps: McpDeps): McpServer {
   )
 
   server.registerTool(
-    'mark_action_item_surfaced',
-    {
-      title: 'Record where an action item was surfaced',
-      description:
-        'After the Orca bot added an action item as its own bot item, record the reference (e.g. "orca-bot-item:12") so it is not surfaced twice.',
-      inputSchema: { id: z.string().uuid(), ref: z.string().min(1).max(200) },
-      annotations: { idempotentHint: true }
-    },
-    async ({ id, ref }) => {
-      const item = store.getActionItem(id)
-      if (!item) return fail(`Action item ${id} not found`)
-      if (item.status !== 'proposed') return fail(`Action item is already ${item.status}`)
-      return json({ actionItem: store.setActionItemStatus(id, 'proposed', ref) })
-    }
-  )
-
-  const decide = (decision: 'approved' | 'rejected') => async ({ id }: { id: string }) => {
-    const item = store.getActionItem(id)
-    if (!item) return fail(`Action item ${id} not found`)
-    if (item.status !== 'proposed') return fail(`Action item is already ${item.status}`)
-    const updated = store.setActionItemStatus(id, decision)
-    log('info', 'mcp.action_item_decided', { itemId: id, decision })
-    if (deps.onDecision) {
-      await deps.onDecision(updated).catch((err: unknown) =>
-        log('warn', 'mcp.on_decision_failed', { itemId: id, error: (err as Error).name })
-      )
-    }
-    return json({ actionItem: updated })
-  }
-
-  server.registerTool(
-    'approve_action_item',
-    {
-      title: 'Approve an action item',
-      description:
-        "Record the user's approval of a proposed action item. Call it only to relay his explicit answer. It sends nothing to ClickUp, agents or anyone: delivery is a separate, explicit step.",
-      inputSchema: { id: z.string().uuid() }
-    },
-    decide('approved')
-  )
-
-  server.registerTool(
-    'reject_action_item',
-    {
-      title: 'Reject an action item',
-      description: "Record the user's rejection of a proposed action item. Call it only to relay his explicit answer.",
-      inputSchema: { id: z.string().uuid() }
-    },
-    decide('rejected')
-  )
-
-  server.registerTool(
     'participant_notice',
     {
       title: 'Participant notice text',
@@ -218,6 +172,63 @@ export function createMcpServer(deps: McpDeps): McpServer {
     }
   )
 
+  if (deps.writeTools === false) return server
+
+  server.registerTool(
+    'mark_action_item_surfaced',
+    {
+      title: 'Record where an action item was surfaced',
+      description:
+        'After the Orca bot added an action item as its own bot item, record the reference (e.g. "orca-bot-item:12") so it is not surfaced twice.',
+      inputSchema: { id: z.string().uuid(), ref: z.string().min(1).max(200) },
+      annotations: { idempotentHint: true }
+    },
+    async ({ id, ref }) => {
+      const item = store.getActionItem(id)
+      if (!item) return fail(`Action item ${id} not found`)
+      if (item.status !== 'proposed') return fail(`Action item is already ${item.status}`)
+      return json({ actionItem: store.setActionItemStatus(id, 'proposed', ref) })
+    }
+  )
+
+  const decide = (decision: 'approved' | 'rejected') => async ({ id }: { id: string }) => {
+    const item = store.getActionItem(id)
+    if (!item) return fail(`Action item ${id} not found`)
+    if (item.status !== 'proposed') return fail(`Action item is already ${item.status}`)
+    // Only items that were surfaced to the user (an Orca bot item exists) can be decided:
+    // the answer must come from him on that item, not from an agent's own judgement.
+    if (!item.proposalRef) return fail('Action item was never surfaced to the user; surface it first and relay his answer')
+    const updated = store.setActionItemStatus(id, decision)
+    log('info', 'mcp.action_item_decided', { itemId: id, decision })
+    if (deps.onDecision) {
+      await deps.onDecision(updated).catch((err: unknown) =>
+        log('warn', 'mcp.on_decision_failed', { itemId: id, error: (err as Error).name })
+      )
+    }
+    return json({ actionItem: updated })
+  }
+
+  server.registerTool(
+    'approve_action_item',
+    {
+      title: 'Approve an action item',
+      description:
+        "Record the user's approval of a proposed action item. Call it only to relay his explicit answer. It sends nothing to ClickUp, agents or anyone: delivery is a separate, explicit step.",
+      inputSchema: { id: z.string().uuid() }
+    },
+    decide('approved')
+  )
+
+  server.registerTool(
+    'reject_action_item',
+    {
+      title: 'Reject an action item',
+      description: "Record the user's rejection of a proposed action item. Call it only to relay his explicit answer.",
+      inputSchema: { id: z.string().uuid() }
+    },
+    decide('rejected')
+  )
+
   server.registerTool(
     'add_person',
     {
@@ -253,7 +264,7 @@ export function createMcpServer(deps: McpDeps): McpServer {
     {
       title: "Record a person's biometric consent",
       description:
-        "Record a person's answer about voice/face identification. 'refused' or 'withdrawn' excludes them from biometrics in every meeting until an explicit 'given'.",
+        "Record a person's answer about voice/face identification. 'refused' or 'withdrawn' excludes them from biometrics in every meeting. Lifting an opt-out is a human action outside MCP, not possible here.",
       inputSchema: {
         meeting_id: z.string().uuid(),
         person_id: z.string().uuid(),
@@ -265,21 +276,10 @@ export function createMcpServer(deps: McpDeps): McpServer {
     async ({ meeting_id, person_id, consent, note }) => {
       if (!store.getMeeting(meeting_id)) return fail(`Meeting ${meeting_id} not found`)
       if (!store.getPerson(person_id)) return fail(`Person ${person_id} not found`)
+      if (consent === 'given' && store.biometricOptOuts().includes(person_id)) {
+        return fail('This person opted out of biometrics. Only the user can lift that, outside MCP.')
+      }
       return json({ notice: store.recordConsent(meeting_id, person_id, consent, note) })
-    }
-  )
-
-  server.registerTool(
-    'delete_templates',
-    {
-      title: "Delete a person's biometric templates",
-      description: 'Delete all voice and/or face templates of a person, e.g. after an objection. Irreversible.',
-      inputSchema: { person_id: z.string().uuid(), kind: z.enum(['voiceprint', 'face']).optional() },
-      annotations: { destructiveHint: true }
-    },
-    async ({ person_id, kind }) => {
-      if (!store.getPerson(person_id)) return fail(`Person ${person_id} not found`)
-      return json({ deleted: store.deleteTemplatesOf(person_id, kind) })
     }
   )
 

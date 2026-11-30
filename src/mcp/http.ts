@@ -31,7 +31,7 @@ export function createMcpHttpServer(deps: McpDeps & { token: Secret }): Server {
       res.writeHead(405, { allow: 'POST' }).end()
       return
     }
-    const server = createMcpServer(deps)
+    const server = createMcpServer({ ...deps, writeTools: deps.writeTools ?? false })
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
     res.on('close', () => {
       void transport.close()

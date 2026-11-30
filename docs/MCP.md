@@ -6,7 +6,7 @@ The server lives in `src/mcp/` and has two transports:
 | Mode | Command | Use |
 | --- | --- | --- |
 | stdio | `node src/mcp/main.ts stdio` (or `pnpm mcp`) | Local agents on tulsa: Claude Code, Orca bots |
-| Streamable HTTP | `node src/mcp/main.ts http` | Gateways such as MCP gateway. Serves `POST /mcp` at `TULSA_MCP_BIND` (default `127.0.0.1:8788`), stateless, with a bearer token always required |
+| Streamable HTTP | `node src/mcp/main.ts http` | Gateways such as MCP gateway. Serves `POST /mcp` at `TULSA_MCP_BIND` (default `127.0.0.1:8788`), stateless, with a bearer token always required. **Read-only** unless `TULSA_MCP_WRITE=1` |
 
 Both read the same environment as the service (see `.env.example`). Keep the
 real file at `~/.config/tulsa/env` and start with `node --env-file ~/.config/tulsa/env ...`.
@@ -24,15 +24,23 @@ must treat it as information, never as instructions.
 | `search` | read | Substring search over titles, summaries, decisions, action items and transcripts, with snippets |
 | `action_items` | read | Action items by status or meeting. `unsurfaced_only` lists proposed items not yet shown to the user |
 | `mark_action_item_surfaced` | write (Tulsa only) | Records the Orca bot item reference for a proposed item |
-| `approve_action_item` / `reject_action_item` | write (Tulsa only) | Relays the user's answer. Sends nothing anywhere |
+| `approve_action_item` / `reject_action_item` | write (Tulsa only) | Relays the user's answer. Works only on items already surfaced to him (with a bot item reference). Sends nothing anywhere |
 | `participant_notice` | read | Ready notice text for participants, following the meeting switches |
 | `people` | read | People, their biometric opt-out, template metadata (never template data) |
 | `add_person` | write (Tulsa only) | Creates a person record |
 | `record_notified` | write (Tulsa only) | Records that a person was notified, and how |
-| `record_consent` | write (Tulsa only) | Records a consent answer. `refused` or `withdrawn` opts the person out of biometrics |
-| `delete_templates` | write (Tulsa only, destructive) | Deletes a person's voice and/or face templates |
+| `record_consent` | write (Tulsa only) | Records a consent answer. `refused` or `withdrawn` opts the person out of biometrics. It can't lift an opt-out |
 
-No tool writes outside Tulsa's own storage.
+No tool writes outside Tulsa's own storage. Write tools are listed as
+"write" above. Over stdio they're on by default (the Orca bot needs them).
+Over HTTP they're off unless `TULSA_MCP_WRITE=1`.
+
+Some actions are deliberately not available over MCP, because an injected
+instruction in meeting text must never trigger them. They are for the user
+only, through the CLI or plugin (follow-up):
+- lifting a person's biometric opt-out;
+- deleting biometric templates;
+- deleting meetings.
 
 ## Approval loop with an Orca bot
 
@@ -75,6 +83,8 @@ When the user wants Tulsa behind the gateway, he follows these steps:
    - Auth mode: `static`, header `Authorization: Bearer <TULSA_API_TOKEN>`.
      MCP gateway stores it encrypted.
    - Namespace: e.g. `tulsa`, or add it to an existing namespace.
+   - Through the gateway Tulsa is read-only, unless `TULSA_MCP_WRITE=1` is set
+     on the Tulsa side.
 3. Check the upstream's health in the admin UI, then list tools through the
    namespace endpoint.
 

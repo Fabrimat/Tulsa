@@ -55,7 +55,6 @@ describe('MCP server', () => {
         'action_items',
         'add_person',
         'approve_action_item',
-        'delete_templates',
         'get_meeting',
         'list_meetings',
         'mark_action_item_surfaced',
@@ -117,6 +116,7 @@ describe('MCP server', () => {
     const { call } = await connect(store, async () => {
       throw new Error('disk full')
     })
+    store.setActionItemStatus(item.id, 'proposed', 'orca-bot-item:1')
     expect((await call('reject_action_item', { id: item.id })).data.actionItem.status).toBe('rejected')
     expect(store.getActionItem(item.id)?.status).toBe('rejected')
   })
@@ -134,7 +134,30 @@ describe('MCP server', () => {
     const people = (await call('people')).data.people
     expect(people[0]).toMatchObject({ biometricOptOut: true })
     expect(JSON.stringify(people)).not.toContain('ciphertext')
-    expect((await call('delete_templates', { person_id: p.id })).data.deleted).toBe(1)
+    // An agent cannot lift an opt-out.
+    const lift = await call('record_consent', { meeting_id: m.id, person_id: p.id, consent: 'given' })
+    expect(lift.isError).toBe(true)
+    expect(store.biometricOptOuts()).toEqual([p.id])
+  })
+
+  it('only decides items that were surfaced to the user', async () => {
+    const store = memoryStore()
+    const { item } = seed(store)
+    const { call } = await connect(store)
+    const r = await call('approve_action_item', { id: item.id })
+    expect(r.isError).toBe(true)
+    expect(r.text).toContain('never surfaced')
+    expect(store.getActionItem(item.id)?.status).toBe('proposed')
+  })
+
+  it('can run read-only', async () => {
+    const server = createMcpServer({ store: memoryStore(), writeTools: false })
+    const [a, b] = InMemoryTransport.createLinkedPair()
+    await server.connect(a)
+    const client = new Client({ name: 'test', version: '0' })
+    await client.connect(b)
+    const names = (await client.listTools()).tools.map((t) => t.name).sort()
+    expect(names).toEqual(['action_items', 'get_meeting', 'list_meetings', 'participant_notice', 'people', 'search'])
   })
 })
 
@@ -164,7 +187,7 @@ describe('MCP over HTTP', () => {
       const res = await fetch(url, { method: 'POST', headers: { ...headers, authorization: `Bearer ${token}` }, body })
       expect(res.status).toBe(200)
       const out = (await res.json()) as { result: { tools: unknown[] } }
-      expect(out.result.tools.length).toBe(13)
+      expect(out.result.tools.length).toBe(6) // read-only by default over HTTP
     } finally {
       await new Promise((r) => server.close(r))
     }

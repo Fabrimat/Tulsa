@@ -20,7 +20,7 @@ async function main(mode: string | undefined): Promise<void> {
     if (!config.apiToken) throw new Error('http mode needs TULSA_API_TOKEN')
     const [host, portText] = (process.env.TULSA_MCP_BIND ?? '127.0.0.1:8788').split(/:(?=\d+$)/)
     const port = Number(portText)
-    const server = createMcpHttpServer({ store, token: config.apiToken })
+    const server = createMcpHttpServer({ store, token: config.apiToken, writeTools: process.env.TULSA_MCP_WRITE === '1' })
     await new Promise<void>((resolve) => server.listen(port, host, resolve))
     log('info', 'mcp.http_listening', { host, port })
     const stop = () => server.close(() => store.close())
