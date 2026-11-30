@@ -168,7 +168,9 @@ class LiveSession {
   #screenCount = 0
   /** Live voice matches: label -> person. Re-checked against current eligibility before every use. */
   readonly #voice = new Map<string, { personId: Id; name: string }>()
-  readonly #onCamera = new Set<string>()
+  /** People seen on camera: personId -> name. Filtered by current eligibility on every use. */
+  readonly #onCamera = new Map<Id, string>()
+  #frameWrites: Promise<unknown> = Promise.resolve()
   #identifyTimer: NodeJS.Timeout | null = null
   #identifyBusy = false
   #voiceRuns = 0
@@ -313,10 +315,27 @@ class LiveSession {
   /** A meeting-window frame for faces: kept in a private temp folder until the next batch, then deleted. */
   #faceFrame(jpeg: Buffer): void {
     if (!this.#framesDir || !isJpeg(jpeg) || jpeg.length > MAX_SCREEN_FRAME) return
+    // Re-check before keeping any frame: face tracking may have been turned off.
+    const current = this.o.store.getMeeting(this.meeting.id)
+    if (!current?.settings.faceTracking) {
+      void this.#dropFaceFrames()
+      return
+    }
     const at = Date.now() - this.#startedAt
     if (at - this.#lastFaceFrameAt < 5000) return
     this.#lastFaceFrameAt = at
-    void writeFile(join(this.#framesDir, `frame-${Math.round(at)}.jpg`), jpeg, { mode: 0o600 }).catch(() => undefined)
+    const dir = this.#framesDir
+    this.#frameWrites = this.#frameWrites.then(() => writeFile(join(dir, `frame-${Math.round(at)}.jpg`), jpeg, { mode: 0o600 }).catch(() => undefined))
+  }
+
+  /** Face tracking was turned off: delete pending frames now and stop accepting new ones. */
+  async #dropFaceFrames(): Promise<void> {
+    const dir = this.#framesDir
+    if (!dir) return
+    this.#framesDir = null
+    this.#onCamera.clear()
+    await this.#frameWrites
+    await rm(dir, { recursive: true, force: true }).catch((err: unknown) => log('warn', 'live.frames_cleanup_failed', { error: (err as Error).name }))
   }
 
   /**
@@ -335,11 +354,12 @@ class LiveSession {
         for (const x of matches) this.#voice.set(x.label, { personId: x.personId, name: x.name })
         if (matches.length) this.#announce()
       }
-      if (m.settings.faceTracking && this.o.faces && this.#framesDir) {
-        const files = (await readdir(this.#framesDir).catch(() => [] as string[])).filter((f) => f.endsWith('.jpg'))
+      const framesDir = this.#framesDir
+      if (m.settings.faceTracking && this.o.faces && framesDir) {
+        const files = (await readdir(framesDir).catch(() => [] as string[])).filter((f) => f.endsWith('.jpg'))
         if (files.length > 0) {
-          const batch = await mkdtemp(join(this.#framesDir, '..', 'live-batch-'))
-          for (const f of files) await rename(join(this.#framesDir, f), join(batch, f)).catch(() => undefined)
+          const batch = await mkdtemp(join(framesDir, '..', 'live-batch-'))
+          for (const f of files) await rename(join(framesDir, f), join(batch, f)).catch(() => undefined)
           try {
             const found = await this.o.faces.matchLive(m, batch).catch(() => [])
             this.#faceRuns++
@@ -348,7 +368,7 @@ class LiveSession {
             const seen = found.filter((s) => eligible.has(s.personId))
             if (seen.length) {
               this.o.store.addFaceAppearances(m.id, seen)
-              for (const s of seen) this.#onCamera.add(s.name)
+              for (const s of seen) this.#onCamera.set(s.personId, s.name)
               this.#announce()
             }
           } finally {
@@ -390,8 +410,14 @@ class LiveSession {
     return out
   }
 
+  #onCameraNames(): string[] {
+    if (this.#onCamera.size === 0) return []
+    const eligible = new Set(this.#eligible('face-track'))
+    return [...this.#onCamera].filter(([id]) => eligible.has(id)).map(([, name]) => name)
+  }
+
   #announce(): void {
-    this.send({ type: 'names', names: this.#voiceNames(), onCamera: [...this.#onCamera] })
+    this.send({ type: 'names', names: this.#voiceNames(), onCamera: this.#onCameraNames() })
   }
 
   #recheck(): void {
@@ -426,7 +452,7 @@ class LiveSession {
     if (this.#durationTimer) clearTimeout(this.#durationTimer)
     if (this.#identifyTimer) clearInterval(this.#identifyTimer)
     while (this.#identifyBusy) await new Promise((r) => setTimeout(r, 20))
-    if (this.#framesDir) await rm(this.#framesDir, { recursive: true, force: true }).catch(() => undefined)
+    await this.#dropFaceFrames()
     if (this.#policyTimer) clearInterval(this.#policyTimer)
     if (!this.#started) {
       // Refused or failed before any audio: nothing to finalize but the empty file.
@@ -463,7 +489,7 @@ class LiveSession {
       store.recordProcessing({ meetingId: m.id, step: 'voiceprint-match', location: 'local', detail: `live: ${Object.keys(this.#voiceNames()).length} speaker(s) identified in ${this.#voiceRuns} run(s)` })
     }
     if (this.#faceRuns > 0) {
-      store.recordProcessing({ meetingId: m.id, step: 'face-track', location: 'local', detail: `live: ${this.#onCamera.size} person(s) seen in ${this.#faceRuns} batch(es), frames deleted` })
+      store.recordProcessing({ meetingId: m.id, step: 'face-track', location: 'local', detail: `live: ${this.#faceRuns} batch(es) analyzed, frames deleted` })
     }
     if (this.#screenCount > 0 && this.o.screen) {
       store.recordProcessing({ meetingId: m.id, step: 'screen-describe', location: this.o.screen.location, detail: `${this.#screenCount} screen(s) described (${this.o.screen.name}), images not kept` })
