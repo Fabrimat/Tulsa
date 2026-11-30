@@ -1,0 +1,22 @@
+import type { TulsaConfig } from '../config/config.ts'
+import { DeepgramProvider } from './deepgram.ts'
+import { FakeSttProvider } from './fake.ts'
+import { SttError, type SttProvider } from './provider.ts'
+
+/**
+ * Creates the configured provider. A missing key does not fail startup (imports
+ * and reads still work); it fails the first transcription with a clear message.
+ */
+export function createSttProvider(config: TulsaConfig): SttProvider {
+  if (config.stt.provider === 'fake') return new FakeSttProvider()
+  if (!config.stt.deepgramKey) {
+    return {
+      name: 'deepgram',
+      location: 'cloud:deepgram',
+      transcribe: () => Promise.reject(new SttError('DEEPGRAM_API_KEY is not set (or use TULSA_STT_PROVIDER=fake)'))
+    }
+  }
+  return new DeepgramProvider({ apiKey: config.stt.deepgramKey, baseUrl: config.stt.deepgramBaseUrl })
+}
+
+export type { SttProvider, SttInput, SttResult } from './provider.ts'

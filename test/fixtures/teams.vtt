@@ -1,0 +1,17 @@
+WEBVTT
+
+0f6b1c2e-1/12-0
+00:00:01.200 --> 00:00:04.800
+<v Alex Sample>Good morning, this is a synthetic planning call.</v>
+
+0f6b1c2e-1/13-0
+00:00:05.000 --> 00:00:09.500
+<v Blake Example>Morning. I can prepare the release notes by Thursday.</v>
+
+0f6b1c2e-1/14-0
+00:00:09.600 --> 00:00:11.000
+<v Blake Example>And I will check the build.</v>
+
+0f6b1c2e-1/15-0
+00:00:12.000 --> 00:00:16.000
+<v Alex Sample>Decision: we freeze features on Friday.</v>
