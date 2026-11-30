@@ -68,14 +68,14 @@
       {
         "key": "screenWindow",
         "title": "Meeting window title (Windows)",
-        "description": "Screen understanding captures only this window, e.g. 'Microsoft Teams' or the browser window of the meeting. Empty: no screen capture.",
+        "description": "Windows: the exact title of the meeting window (gdigrab needs an exact match; meeting apps often put the meeting name in it). The screen region below is easier and wins if set. Empty: no screen capture.",
         "type": "string",
         "default": ""
       },
       {
         "key": "screenRegion",
-        "title": "Screen region (macOS/Linux)",
-        "description": "x,y,width,height of the area to watch, e.g. the meeting window. Empty: no screen capture.",
+        "title": "Screen region (x,y,width,height)",
+        "description": "The area of the screen where the meeting window is, e.g. 0,0,1280,720. On Windows it wins over the window title. Empty: no screen capture.",
         "type": "string",
         "default": "",
         "placeholder": "0,0,1280,720"

@@ -43,7 +43,7 @@ describe('ScreenCapture', () => {
     let clock = 0
     const sent: string[] = []
     const cap = new ScreenCapture(() => spawn(process.execPath, [FAKE], { stdio: ['pipe', 'pipe', 'pipe'] }), 5000, () => (clock += 3000))
-    cap.start({ ffmpeg: 'ffmpeg', args: [], sink: { sendScreen: (j) => sent.push(Buffer.from(j).subarray(3, -2).toString()) } })
+    await cap.start({ ffmpeg: 'ffmpeg', args: [], sink: { sendScreen: (j) => sent.push(Buffer.from(j).subarray(3, -2).toString()) } })
     await new Promise((r) => setTimeout(r, 200))
     await cap.stop()
     // Clock advances 3 s per frame: A at 3 s (sent), B at 6 s (too soon), C at 9 s (sent).
@@ -58,5 +58,17 @@ describe('face frame capture args', () => {
     expect(vf).toContain('fps=1/10')
     expect(vf).not.toContain('scene')
     expect(a).toContain('title=Zoom Meeting')
+describe('screen capture failures are not silent', () => {
+  it('reports ffmpeg exiting at start (e.g. no window with that title)', async () => {
+    const cap = new ScreenCapture(() =>
+      spawn(process.execPath, ['-e', 'process.stderr.write("[gdigrab] Cannot find window Teams\\n"); process.exit(1)'], { stdio: ['pipe', 'pipe', 'pipe'] })
+    )
+    await expect(cap.start({ ffmpeg: 'ffmpeg', args: [], sink: { sendScreen: () => undefined } })).rejects.toThrow(/Cannot find window Teams/)
+    expect(cap.running).toBe(false)
+  })
+
+  it('captures a desktop region on Windows when set', () => {
+    const a = buildScreenFfmpegArgs({ platform: 'win32', region: { x: 100, y: 50, width: 1280, height: 720 } })
+    expect(a).toEqual(expect.arrayContaining(['gdigrab', '-offset_x', '100', '-offset_y', '50', '-video_size', '1280x720', 'desktop']))
   })
 })
