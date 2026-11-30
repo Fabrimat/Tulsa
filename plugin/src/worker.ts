@@ -14,6 +14,25 @@ function platform(): Platform {
   return process.platform === 'darwin' || process.platform === 'win32' ? process.platform : 'linux'
 }
 
+/**
+ * The status bar item does two jobs: it shows when Tulsa is recording, and declaring it keeps
+ * this worker resident. Orca stops a worker after 5 idle minutes otherwise, which would kill a
+ * long, quiet recording (deactivate() stops ffmpeg).
+ */
+async function showRecording(orca: OrcaWorkerApi, recording: boolean): Promise<void> {
+  try {
+    await orca.host.call('statusBar.update', {
+      id: 'tulsa',
+      text: recording ? 'Tulsa: recording' : 'Tulsa',
+      icon: recording ? 'activity' : 'calendar',
+      tone: recording ? 'danger' : 'neutral',
+      tooltip: recording ? 'Tulsa is recording this meeting (mic and system audio)' : 'Tulsa: status'
+    })
+  } catch {
+    // The status bar is a nicety; recording works without it.
+  }
+}
+
 function recordingStatus(): RecordingStatus {
   const s = recorder.state
   return s ? { recording: true, meetingId: s.meetingId, startedAt: s.startedAt } : { recording: false }
@@ -202,6 +221,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         await rm(dir, { recursive: true, force: true })
         throw err
       }
+      await showRecording(orca, true)
       orca.log(`recording started for ${meetingId}`)
       return recordingStatus()
     })
@@ -211,6 +231,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     'recording.stop',
     guard(async () => {
       const done = await recorder.stop()
+      await showRecording(orca, false)
       // Upload first; delete the local copy only once Tulsa has it. On failure the file stays
       // in the temp folder and the error names it, so nothing is lost.
       let result
