@@ -58,6 +58,15 @@
         "type": "string",
         "default": ""
       }
+    ],
+    "statusBarItems": [
+      {
+        "id": "tulsa",
+        "text": "Tulsa",
+        "icon": "calendar",
+        "tooltip": "Tulsa: status",
+        "command": "tulsa.status"
+      }
     ]
   },
   "capabilities": [
