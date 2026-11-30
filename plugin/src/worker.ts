@@ -1,8 +1,8 @@
 // The plugin's worker: the only part that talks to Tulsa (panels have no network). It runs on the
 // computer with Orca's desktop app, so uploads read local files and stream them to Tulsa.
-import { mkdir, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { TulsaApiError, TulsaClient } from './client'
 import type { RecordingStatus, TulsaStatus } from './protocol'
@@ -69,6 +69,11 @@ function guard<I, O>(fn: (input: I) => Promise<O>): (input: I) => Promise<O> {
       throw toPanelError(err)
     }
   }
+}
+
+/** A stopping worker must never leave ffmpeg recording in the background. */
+export function deactivate(): void {
+  recorder.abort()
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
@@ -142,15 +147,20 @@ export default function activate(orca: OrcaWorkerApi): void {
         const v = await orca.settings.get(key)
         return typeof v === 'string' && v.trim() ? v.trim() : fallback
       }
-      const dir = join(tmpdir(), 'tulsa-recordings')
-      await mkdir(dir, { recursive: true, mode: 0o700 })
-      await recorder.start({
-        ffmpeg: await setting('ffmpegPath', 'ffmpeg'),
-        platform: platform(),
-        devices: { mic: await setting('micDevice', defaults.mic), system: await setting('systemDevice', defaults.system) },
-        meetingId,
-        path: join(dir, `meeting-${meetingId}-${Date.now()}.wav`)
-      })
+      // A fresh private directory per recording (mkdtemp creates it atomically, mode 0700).
+      const dir = await mkdtemp(join(tmpdir(), 'tulsa-rec-'))
+      try {
+        await recorder.start({
+          ffmpeg: await setting('ffmpegPath', 'ffmpeg'),
+          platform: platform(),
+          devices: { mic: await setting('micDevice', defaults.mic), system: await setting('systemDevice', defaults.system) },
+          meetingId,
+          path: join(dir, 'meeting.wav')
+        })
+      } catch (err) {
+        await rm(dir, { recursive: true, force: true })
+        throw err
+      }
       orca.log(`recording started for ${meetingId}`)
       return recordingStatus()
     })
@@ -168,7 +178,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       } catch (err) {
         throw codeError('upload_failed', `${toPanelError(err).message}. The recording is kept at ${done.path}`)
       }
-      await rm(done.path, { force: true })
+      await rm(dirname(done.path), { recursive: true, force: true })
       orca.panels.post('meetings.changed', { id: done.meetingId })
       return { ...result, bytes: done.bytes }
     })

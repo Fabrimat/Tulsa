@@ -57,3 +57,27 @@ describe('Recorder', () => {
     expect(rec.state).toBeNull()
   })
 })
+
+describe('Recorder concurrency', () => {
+  it('two overlapping starts never spawn two recorders', async () => {
+    let spawned = 0
+    const rec = new Recorder((cmd, args) => {
+      spawned++
+      return fakeSpawn(cmd, args)
+    })
+    const opts = (p: string) => ({ ffmpeg: 'ffmpeg', platform: 'linux' as const, devices: defaultDevices('linux'), meetingId: 'm', path: join(dir, p) })
+    const results = await Promise.allSettled([rec.start(opts('a.wav')), rec.start(opts('b.wav'))])
+    expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected'])
+    expect(spawned).toBe(1)
+    await rec.stop()
+  })
+
+  it('abort kills a running recording and frees the slot', async () => {
+    const rec = new Recorder(fakeSpawn)
+    await rec.start({ ffmpeg: 'ffmpeg', platform: 'linux', devices: defaultDevices('linux'), meetingId: 'm', path: join(dir, 'a.wav') })
+    rec.abort()
+    expect(rec.state).toBeNull()
+    await rec.start({ ffmpeg: 'ffmpeg', platform: 'linux', devices: defaultDevices('linux'), meetingId: 'm', path: join(dir, 'b.wav') })
+    await rec.stop()
+  })
+})

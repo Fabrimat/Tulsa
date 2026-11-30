@@ -82,6 +82,8 @@ export type Spawner = (cmd: string, args: string[]) => ChildProcess
  */
 export class Recorder {
   #child: ChildProcess | null = null
+  /** Set synchronously at the start of `start()`, so two starts can never both spawn. */
+  #busy = false
   #state: RecordingState | null = null
   #exited: Promise<number | null> | null = null
   #stderr = ''
@@ -102,8 +104,17 @@ export class Recorder {
     meetingId: string
     path: string
   }): Promise<RecordingState> {
-    if (this.#child) throw new Error('A recording is already running')
-    const child = this.#spawn(opts.ffmpeg, buildFfmpegArgs(opts.platform, opts.devices, opts.path))
+    if (this.#busy) throw new Error('A recording is already running')
+    this.#busy = true
+    let child: ChildProcess
+    try {
+      child = this.#spawn(opts.ffmpeg, buildFfmpegArgs(opts.platform, opts.devices, opts.path))
+    } catch (err) {
+      this.#busy = false
+      throw err
+    }
+    // Tracked from the moment it exists: stop() and shutdown can always reach it.
+    this.#child = child
     this.#stderr = ''
     child.stderr?.on('data', (chunk: Buffer) => {
       // Keep a short tail for error messages (device names, not audio).
@@ -117,11 +128,21 @@ export class Recorder {
     const early = await Promise.race([this.#exited, new Promise<'running'>((r) => setTimeout(() => r('running'), 800))])
     if (early !== 'running') {
       this.#exited = null
+      this.#child = null
+      this.#busy = false
       throw new Error(`ffmpeg stopped right away${this.#stderr ? `: ${this.#stderr.trim().split('\n').pop()}` : ''}`)
     }
-    this.#child = child
     this.#state = { meetingId: opts.meetingId, path: opts.path, startedAt: Date.now() }
     return this.#state
+  }
+
+  /** Kills a running ffmpeg without finishing the file (worker shutdown). */
+  abort(): void {
+    this.#child?.kill('SIGKILL')
+    this.#child = null
+    this.#state = null
+    this.#exited = null
+    this.#busy = false
   }
 
   /** Stops the recording and returns the finished file's state and size. */
@@ -137,6 +158,7 @@ export class Recorder {
     this.#child = null
     this.#state = null
     this.#exited = null
+    this.#busy = false
     const bytes = (await stat(state.path)).size
     if (bytes <= 44) throw new Error('The recording is empty')
     return { ...state, bytes }
