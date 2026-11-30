@@ -160,6 +160,7 @@ export type ProcessingStep =
   | 'face-track'
   | 'memory-note'
   | 'action-proposal'
+  | 'live-pills'
 
 /**
  * Append-only ledger entry: what was done to a meeting's content and where.

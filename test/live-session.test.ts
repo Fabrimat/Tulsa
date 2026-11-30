@@ -1,0 +1,227 @@
+import { createServer, type Server } from 'node:http'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import WebSocket, { WebSocketServer } from 'ws'
+import { parseWav } from '../src/biometrics/wav.ts'
+import { FakePillModel } from '../src/live/pill-model.ts'
+import { FRAME_AUDIO, AUDIO_BYTES_PER_SEC, type ServerMessage } from '../src/live/protocol.ts'
+import { LiveSessions } from '../src/live/session.ts'
+import { DeepgramStreaming, FakeStreamingStt, UtteranceBuilder, type LiveUtterance, type StreamingStt } from '../src/live/streaming-stt.ts'
+import { authorize } from '../src/privacy/policy.ts'
+import { Store } from '../src/store/store.ts'
+import { Secret } from '../src/util/secret.ts'
+import { memoryStore } from './helpers.ts'
+
+const TOKEN = 'L'.repeat(32)
+
+describe('UtteranceBuilder', () => {
+  it('joins final results until speech_final and splits the system channel by speaker', () => {
+    const out: LiveUtterance[] = []
+    const b = new UtteranceBuilder((u) => out.push(u))
+    const words = (spk: number, ws: string[], t0: number) => ws.map((w, i) => ({ word: w, punctuated_word: w, start: t0 + i, end: t0 + i + 0.5, speaker: spk }))
+    b.results({ type: 'Results', channel_index: [0, 2], is_final: true, channel: { alternatives: [{ transcript: 'hello all', words: words(0, ['hello', 'all'], 0) }] } })
+    b.results({ type: 'Results', channel_index: [0, 2], is_final: true, speech_final: true, channel: { alternatives: [{ transcript: 'lets start', words: words(0, ['lets', 'start'], 2) }] } })
+    b.results({ type: 'Results', channel_index: [1, 2], is_final: true, channel: { alternatives: [{ transcript: 'hi there yes', words: [...words(0, ['hi', 'there'], 5), ...words(1, ['yes'], 7)] }] } })
+    b.utteranceEnd([1, 2])
+    expect(out).toEqual([
+      { speaker: 'M1', start: 0, end: 3.5, text: 'hello all lets start' },
+      { speaker: 'S1', start: 5, end: 6.5, text: 'hi there' },
+      { speaker: 'S2', start: 7, end: 7.5, text: 'yes' }
+    ])
+  })
+
+  it('ignores interim results', () => {
+    const out: LiveUtterance[] = []
+    const b = new UtteranceBuilder((u) => out.push(u))
+    b.results({ type: 'Results', channel_index: [0, 2], is_final: false, speech_final: false, channel: { alternatives: [{ transcript: 'hel' }] } })
+    b.flushAll()
+    expect(out).toEqual([])
+  })
+})
+
+describe('DeepgramStreaming against a local fake Deepgram', () => {
+  it('sends auth header and live params, streams audio, maps results, closes cleanly', async () => {
+    const wss = new WebSocketServer({ port: 0 })
+    let headers: Record<string, string | string[] | undefined> = {}
+    let url = ''
+    let audio = 0
+    let closeStream = false
+    wss.on('connection', (ws, req) => {
+      headers = req.headers
+      url = req.url ?? ''
+      ws.on('message', (data, isBinary) => {
+        if (isBinary) {
+          audio += (data as Buffer).length
+          if (audio >= 3200) {
+            ws.send(JSON.stringify({ type: 'Results', channel_index: [1, 2], is_final: true, speech_final: true, channel: { alternatives: [{ transcript: 'we agreed', words: [{ word: 'we', punctuated_word: 'We', start: 1, end: 1.2, speaker: 0 }, { word: 'agreed', punctuated_word: 'agreed.', start: 1.2, end: 1.6, speaker: 0 }] }] } }))
+          }
+        } else if (String(data).includes('CloseStream')) {
+          closeStream = true
+          ws.close()
+        }
+      })
+    })
+    await new Promise((r) => wss.once('listening', r))
+    const port = (wss.address() as AddressInfo).port
+    const dg = new DeepgramStreaming({ apiKey: new Secret('dg-live-key'), baseUrl: `ws://127.0.0.1:${port}` })
+    const s = memoryStore()
+    const m = s.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: true } })
+    const got: LiveUtterance[] = []
+    const session = await dg.open(authorize({ meeting: m, step: 'stt', location: 'cloud:deepgram' }), { onUtterance: (u) => got.push(u), onError: () => undefined })
+    session.send(Buffer.alloc(3200))
+    await new Promise((r) => setTimeout(r, 100))
+    await session.close()
+    wss.close()
+    expect(headers.authorization).toBe('Token dg-live-key')
+    for (const p of ['encoding=linear16', 'sample_rate=16000', 'channels=2', 'multichannel=true', 'diarize_model=latest', 'utterance_end_ms=1000']) expect(url).toContain(p)
+    expect(url).not.toContain('diarize=true')
+    expect(closeStream).toBe(true)
+    expect(got).toEqual([{ speaker: 'S1', start: 1, end: 1.6, text: 'We agreed.' }])
+  })
+})
+
+describe('LiveSessions over WebSocket', () => {
+  let dir: string
+  let store: Store
+  let server: Server
+  let base: string
+  let live: LiveSessions
+
+  function start(stt: StreamingStt) {
+    live = new LiveSessions({ store, stt, pillModel: new FakePillModel({ latencyMs: 10 }), token: new Secret(TOKEN), ownerName: 'Sam Organizer', helloTimeoutMs: 300, engine: { minIntervalMs: 0 } })
+    server = createServer((_req, res) => res.writeHead(404).end())
+    server.on('upgrade', (req, socket, head) => {
+      if (!live.handleUpgrade(req, socket, head)) socket.destroy()
+    })
+    return new Promise<void>((r) =>
+      server.listen(0, '127.0.0.1', () => {
+        base = `ws://127.0.0.1:${(server.address() as AddressInfo).port}/live`
+        r()
+      })
+    )
+  }
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'tulsa-live-'))
+    store = new Store({ dataDir: dir })
+  })
+  afterEach(async () => {
+    await live?.close()
+    await new Promise((r) => server?.close(r))
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  /** Connects, sends hello and collects messages until the socket closes. */
+  function client(hello: object | null, opts: WebSocket.ClientOptions = {}) {
+    const ws = new WebSocket(base, opts)
+    const messages: ServerMessage[] = []
+    let closeCode = 0
+    const closed = new Promise<void>((r) =>
+      ws.on('close', (code) => {
+        closeCode = code
+        r()
+      })
+    )
+    ws.on('error', () => undefined)
+    ws.on('message', (d) => messages.push(JSON.parse(String(d))))
+    const opened = new Promise<void>((r, j) => {
+      ws.once('open', () => {
+        if (hello) ws.send(JSON.stringify(hello))
+        r()
+      })
+      ws.once('unexpected-response', (_q, res) => j(new Error(`HTTP ${res.statusCode}`)))
+    })
+    return { ws, messages, closed, opened, code: () => closeCode }
+  }
+
+  const until = async (cond: () => boolean, ms = 3000) => {
+    const t0 = Date.now()
+    while (!cond()) {
+      if (Date.now() - t0 > ms) throw new Error('timeout')
+      await new Promise((r) => setTimeout(r, 10))
+    }
+  }
+
+  it('streams audio, shows pills, and ends as a Mode A meeting (WAV + transcript)', async () => {
+    const chunk = 6400 // 0.1 s of stereo 16 kHz PCM
+    await start(
+      new FakeStreamingStt([
+        { afterBytes: chunk * 2, speaker: 'M1', start: 0, end: 1, text: 'Good morning, quick sync.' },
+        { afterBytes: chunk * 4, speaker: 'S1', start: 1, end: 3, text: 'We agreed to freeze on Friday.' }
+      ])
+    )
+    const m = store.createMeeting({ title: 'Live sync', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const c = client({ type: 'hello', token: TOKEN, meetingId: m.id })
+    await c.opened
+    await until(() => c.messages.some((x) => x.type === 'ready'))
+    for (let i = 0; i < 5; i++) c.ws.send(Buffer.concat([Buffer.from([FRAME_AUDIO]), Buffer.alloc(chunk, i)]))
+    await until(() => c.messages.some((x) => x.type === 'pill'))
+    const pill = c.messages.find((x) => x.type === 'pill') as Extract<ServerMessage, { type: 'pill' }>
+    expect(pill.pill.kind).toBe('decision')
+    c.ws.send(JSON.stringify({ type: 'feedback', pillId: pill.pill.id, useful: true }))
+    c.ws.send(JSON.stringify({ type: 'stop' }))
+    await c.closed
+    expect(c.messages.find((x) => x.type === 'ended')).toMatchObject({ segments: 2, pills: 1 })
+
+    const t = store.getTranscript(m.id)
+    expect(t?.layout).toBe('mic-system')
+    expect(t?.speakerNames).toEqual({ M1: 'Sam Organizer' })
+    expect(store.getMeeting(m.id)?.status).toBe('transcribed')
+    const wavFile = readdirSync(join(dir, 'media', m.id)).find((f) => f.endsWith('.wav'))!
+    const wav = parseWav(readFileSync(join(dir, 'media', m.id, wavFile)))
+    expect(wav.channels).toHaveLength(2)
+    expect(wav.channels[0]!.length).toBe((chunk * 5) / 4)
+    expect(store.listLivePills(m.id)).toMatchObject([{ kind: 'decision', useful: true }])
+    expect(store.listProcessing(m.id).map((e) => e.step)).toEqual(['stt', 'live-pills'])
+  })
+
+  it('refuses browsers, bad tokens, missing hello and a second session', async () => {
+    await start(new FakeStreamingStt())
+    const m = store.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const browser = client(null, { headers: { origin: 'https://evil.example' } })
+    await expect(browser.opened).rejects.toThrow(/403/)
+
+    const bad = client({ type: 'hello', token: 'x'.repeat(32), meetingId: m.id })
+    await bad.closed
+    expect(bad.code()).toBe(4003)
+
+    const silent = client(null)
+    await silent.closed
+    expect(silent.code()).toBe(4001)
+
+    const first = client({ type: 'hello', token: TOKEN, meetingId: m.id })
+    await until(() => first.messages.some((x) => x.type === 'ready'))
+    const second = client({ type: 'hello', token: TOKEN, meetingId: m.id })
+    await second.closed
+    expect(second.code()).toBe(4009)
+    first.ws.close()
+    await first.closed
+  })
+
+  it('refuses a cloud speech-to-text when the meeting has cloud processing off', async () => {
+    const cloud: StreamingStt = { name: 'c', location: 'cloud:deepgram', open: async () => ({ send: () => undefined, close: async () => undefined }) }
+    await start(cloud)
+    const m = store.createMeeting({ title: 'x', clientTag: 'acme', settings: { cloudProcessing: false } })
+    const c = client({ type: 'hello', token: TOKEN, meetingId: m.id })
+    await c.closed
+    expect(c.code()).toBe(4005)
+    expect(c.messages.find((x) => x.type === 'error')).toMatchObject({ message: expect.stringContaining('cloud processing is off') })
+    expect(store.listProcessing(m.id)).toEqual([])
+  })
+
+  it('closes when audio outruns real time', async () => {
+    await start(new FakeStreamingStt())
+    const m = store.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const c = client({ type: 'hello', token: TOKEN, meetingId: m.id })
+    await until(() => c.messages.some((x) => x.type === 'ready'))
+    const frame = Buffer.concat([Buffer.from([FRAME_AUDIO]), Buffer.alloc(60_000)])
+    for (let i = 0; i < Math.ceil((12 * AUDIO_BYTES_PER_SEC) / 60_000); i++) c.ws.send(frame)
+    await c.closed
+    expect(c.code()).toBe(4029)
+  })
+})
+

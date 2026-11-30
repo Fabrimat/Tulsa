@@ -9,6 +9,10 @@ import { TemplateCipher } from './privacy/template-cipher.ts'
 import { createLlmProvider } from './report/index.ts'
 import type { LlmProvider } from './report/llm.ts'
 import { ReportService } from './report/service.ts'
+import { DEFAULT_MODEL } from './report/anthropic.ts'
+import { ClaudePillModel } from './live/claude-pill-model.ts'
+import { FakePillModel, type PillModel } from './live/pill-model.ts'
+import { DeepgramStreaming, FakeStreamingStt, type StreamingStt } from './live/streaming-stt.ts'
 import { Store } from './store/store.ts'
 import { createSttProvider } from './stt/index.ts'
 import type { SttProvider } from './stt/provider.ts'
@@ -24,6 +28,8 @@ export interface App {
   voiceprints?: VoiceprintService
   /** Present when a template key and a face analyzer are configured. */
   faces?: FaceService
+  /** Mode B: streaming STT and pill model (fakes when providers are fake or keys are missing). */
+  live: { stt: StreamingStt; pillModel: PillModel }
   close(): void
 }
 
@@ -55,7 +61,21 @@ export function createApp(
         ? new DockerFaceAnalyzer({ image: config.face.image, fps: config.face.fps })
         : undefined)
   const faces = cipher && analyzer ? new FaceService({ store, analyzer, threshold: config.face.threshold }) : undefined
-  return { config, store, stt, llm, ingest, report, voiceprints, faces, close: () => store.close() }
+  const live = {
+    stt:
+      config.stt.provider === 'deepgram' && config.stt.deepgramKey
+        ? new DeepgramStreaming({ apiKey: config.stt.deepgramKey })
+        : new FakeStreamingStt(),
+    pillModel:
+      config.llm.provider === 'anthropic' && config.llm.anthropicKey
+        ? new ClaudePillModel({
+            apiKey: config.llm.anthropicKey,
+            model: config.pills.model ?? config.llm.model ?? DEFAULT_MODEL,
+            effort: config.pills.effort
+          })
+        : new FakePillModel()
+  }
+  return { config, store, stt, llm, ingest, report, voiceprints, faces, live, close: () => store.close() }
 }
 
 /** Loads the native model only on first use, so startup never fails on it. */

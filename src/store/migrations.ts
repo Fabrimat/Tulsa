@@ -101,5 +101,21 @@ export const MIGRATIONS: readonly string[] = [
     score REAL NOT NULL
   );
   CREATE INDEX face_appearances_meeting ON face_appearances (meeting_id);
+  `,
+  // 3: Mode B pills, kept with the meeting (text is untrusted: render as plain text).
+  `
+  CREATE TABLE live_pills (
+    id TEXT PRIMARY KEY,
+    meeting_id TEXT NOT NULL REFERENCES meetings (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL,
+    why TEXT NOT NULL,
+    sources TEXT NOT NULL,
+    at_ms INTEGER NOT NULL,
+    latency_ms INTEGER NOT NULL,
+    dismissed INTEGER NOT NULL DEFAULT 0,
+    useful INTEGER
+  );
+  CREATE INDEX live_pills_meeting ON live_pills (meeting_id);
   `
 ]

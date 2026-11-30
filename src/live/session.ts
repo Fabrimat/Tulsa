@@ -1,0 +1,263 @@
+import { createHash, timingSafeEqual } from 'node:crypto'
+import { mkdir } from 'node:fs/promises'
+import type { IncomingMessage } from 'node:http'
+import type { Duplex } from 'node:stream'
+import { join } from 'node:path'
+import { WebSocketServer, type WebSocket, type RawData } from 'ws'
+import type { Id, Meeting, TranscriptSegment } from '../domain/types.ts'
+import { authorize, ProcessingNotAllowedError } from '../privacy/policy.ts'
+import type { Store } from '../store/store.ts'
+import { MIC_LABEL } from '../stt/provider.ts'
+import { nowIso } from '../util/ids.ts'
+import { log } from '../util/log.ts'
+import type { Secret } from '../util/secret.ts'
+import { PillEngine } from './engine.ts'
+import { MemoryIndex } from './memory-index.ts'
+import type { PillModel } from './pill-model.ts'
+import {
+  AUDIO_BYTES_PER_SEC,
+  ClientMessage,
+  FRAME_AUDIO,
+  LIVE_CHANNELS,
+  LIVE_SAMPLE_RATE,
+  type ServerMessage
+} from './protocol.ts'
+import type { LiveUtterance, StreamingSession, StreamingStt } from './streaming-stt.ts'
+import type { Pill } from './types.ts'
+import { WavWriter } from './wav-writer.ts'
+
+export interface LiveOptions {
+  store: Store
+  stt: StreamingStt
+  pillModel: PillModel
+  token: Secret
+  memoryRoot?: string
+  ownerName?: string
+  /** Default 4 hours. */
+  maxDurationMs?: number
+  /** First message must arrive within this. Default 5 s. */
+  helloTimeoutMs?: number
+  engine?: { budgetMs?: number; minIntervalMs?: number; maxPerHour?: number }
+}
+
+const MAX_FRAME = 64 * 1024
+const digest = (s: string) => createHash('sha256').update(s).digest()
+
+/**
+ * Live sessions over WebSocket (`/live`). Hardened by default: no browser origins, the token in
+ * the first message (never the URL), one session per meeting, frame size, audio rate and duration
+ * caps. A session ends as a normal Mode A meeting: WAV + transcript (layout mic-system).
+ */
+export class LiveSessions {
+  readonly #o: LiveOptions
+  readonly #wss: WebSocketServer
+  readonly #active = new Map<Id, LiveSession>()
+  readonly #ending = new Set<Promise<void>>()
+
+  constructor(opts: LiveOptions) {
+    this.#o = opts
+    this.#wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME + 1 })
+  }
+
+  get activeMeetings(): Id[] {
+    return [...this.#active.keys()]
+  }
+
+  /** Wire to `server.on('upgrade', ...)`. Returns false when the path is not /live. */
+  handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean {
+    const url = new URL(req.url ?? '/', 'http://localhost')
+    if (url.pathname !== '/live') return false
+    if (req.headers.origin !== undefined || url.search !== '') {
+      // Browsers always send Origin; nothing legitimate puts data in the query.
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+      return true
+    }
+    this.#wss.handleUpgrade(req, socket, head, (ws) => this.#accept(ws))
+    return true
+  }
+
+  #accept(ws: WebSocket): void {
+    const send = (m: ServerMessage) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(m))
+    const fail = (message: string, code = 4000) => {
+      send({ type: 'error', message })
+      ws.close(code, message.slice(0, 120))
+    }
+    const timer = setTimeout(() => fail('hello expected', 4001), this.#o.helloTimeoutMs ?? 5000)
+    ws.once('message', (data, isBinary) => {
+      clearTimeout(timer)
+      if (isBinary) return fail('hello expected', 4001)
+      let msg: ClientMessage
+      try {
+        msg = ClientMessage.parse(JSON.parse(String(data)))
+      } catch {
+        return fail('invalid hello', 4001)
+      }
+      if (msg.type !== 'hello') return fail('hello expected', 4001)
+      if (!timingSafeEqual(digest(msg.token), digest(this.#o.token.reveal()))) return fail('unauthorized', 4003)
+      const meeting = this.#o.store.getMeeting(msg.meetingId)
+      if (!meeting) return fail('meeting not found', 4004)
+      if (this.#active.has(meeting.id)) return fail('a live session is already running for this meeting', 4009)
+      const session = new LiveSession(this.#o, meeting, ws, send)
+      this.#active.set(meeting.id, session)
+      session
+        .start()
+        .catch((err: unknown) => {
+          const message = err instanceof ProcessingNotAllowedError ? err.message : 'could not start the live session'
+          log('warn', 'live.start_failed', { meetingId: meeting.id, error: (err as Error).name })
+          fail(message, 4005)
+        })
+        .finally(() => undefined)
+      ws.on('close', () => {
+        const p = session.end().finally(() => {
+          this.#active.delete(meeting.id)
+          this.#ending.delete(p)
+        })
+        this.#ending.add(p)
+      })
+    })
+  }
+
+  /** Ends every session (WAV and transcript written) before the store may be closed. */
+  async close(): Promise<void> {
+    await Promise.all([...this.#active.values()].map((s) => s.end()))
+    for (const ws of this.#wss.clients) ws.close(1001, 'server shutting down')
+    await Promise.all([...this.#ending])
+    this.#wss.close()
+  }
+}
+
+class LiveSession {
+  #stt: StreamingSession | null = null
+  #wav: WavWriter | null = null
+  #engine: PillEngine | null = null
+  #startedAt = 0
+  #started = false
+  #ended = false
+  readonly #segments: TranscriptSegment[] = []
+  readonly #pills: Pill[] = []
+  #audioBytes = 0
+  #durationTimer: NodeJS.Timeout | null = null
+
+  constructor(
+    readonly o: LiveOptions,
+    readonly meeting: Meeting,
+    readonly ws: WebSocket,
+    readonly send: (m: ServerMessage) => void
+  ) {}
+
+  async start(): Promise<void> {
+    const { store, stt, pillModel } = this.o
+    const m = this.meeting
+    // Every live step is authorized up front; the ledger gets one row per step per session.
+    const sttAuth = authorize({ meeting: m, step: 'stt', location: stt.location })
+    authorize({ meeting: m, step: 'live-pills', location: pillModel.name.startsWith('claude') ? 'cloud:anthropic' : 'local' })
+
+    const dir = join(store.mediaDir, m.id)
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    this.#wav = new WavWriter(join(dir, `live-${Date.now()}.wav`), LIVE_SAMPLE_RATE, LIVE_CHANNELS)
+    await this.#wav.open()
+
+    const memory = this.o.memoryRoot ? await MemoryIndex.load(this.o.memoryRoot, m.clientTag, { excludeMeetingId: m.id }) : MemoryIndex.empty()
+    const names = store.getTranscript(m.id)?.speakerNames ?? {}
+    this.#engine = new PillEngine({
+      model: pillModel,
+      memory,
+      header: `Meeting: ${m.title}. Client: ${m.clientTag}.${m.projectTag ? ` Project: ${m.projectTag}.` : ''} Organizer (M1): ${this.o.ownerName ?? 'the organizer'}. Known names: ${Object.entries(names).map(([k, v]) => `${k}=${v}`).join(', ') || 'none'}.`,
+      ...this.o.engine,
+      onPill: (p) => {
+        this.#pills.push(p)
+        store.saveLivePill(m.id, p)
+        this.send({ type: 'pill', pill: p })
+      }
+    })
+    this.#startedAt = Date.now()
+    this.#stt = await stt.open(sttAuth, {
+      onUtterance: (u) => this.#utterance(u),
+      onError: () => this.send({ type: 'status', message: 'speech-to-text reported an error' })
+    })
+    store.recordProcessing({ meetingId: m.id, step: 'stt', location: stt.location, detail: `${stt.name}, live session` })
+    store.setMeetingStatus(m.id, 'ingesting')
+    this.#durationTimer = setTimeout(() => this.ws.close(4008, 'maximum duration reached'), this.o.maxDurationMs ?? 4 * 3_600_000)
+    this.ws.on('message', (data, isBinary) => this.#message(data, isBinary))
+    this.#started = true
+    this.send({ type: 'ready', meetingId: m.id, startedAt: this.#startedAt })
+    log('info', 'live.started', { meetingId: m.id, stt: stt.name, model: pillModel.name })
+  }
+
+  #message(data: RawData, isBinary: boolean): void {
+    if (this.#ended) return
+    const buf = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer)
+    if (isBinary) {
+      if (buf.length === 0 || buf.length > MAX_FRAME) return void this.ws.close(4013, 'frame too large')
+      if (buf[0] !== FRAME_AUDIO) return // screen and face frames arrive in later slices
+      const pcm = buf.subarray(1)
+      this.#audioBytes += pcm.length
+      // Audio may not outrun real time by much (2x plus a 10 s allowance).
+      const elapsed = (Date.now() - this.#startedAt) / 1000
+      if (this.#audioBytes > (elapsed * 2 + 10) * AUDIO_BYTES_PER_SEC) return void this.ws.close(4029, 'audio faster than real time')
+      this.#wav?.write(pcm)
+      this.#stt?.send(pcm)
+      return
+    }
+    let msg: ClientMessage
+    try {
+      msg = ClientMessage.parse(JSON.parse(buf.toString('utf8')))
+    } catch {
+      return
+    }
+    if (msg.type === 'stop') void this.end().finally(() => this.ws.close(1000, 'stopped'))
+    else if (msg.type === 'dismiss') {
+      if (this.o.store.updateLivePill(this.meeting.id, msg.pillId, { dismissed: true })) this.#engine?.dismiss(msg.pillId, Date.now() - this.#startedAt)
+    } else if (msg.type === 'feedback') this.o.store.updateLivePill(this.meeting.id, msg.pillId, { useful: msg.useful })
+  }
+
+  #utterance(u: LiveUtterance): void {
+    if (this.#ended) return
+    const names = this.o.store.getTranscript(this.meeting.id)?.speakerNames ?? {}
+    const name = u.speaker === MIC_LABEL ? (this.o.ownerName ?? names[MIC_LABEL]) : names[u.speaker]
+    this.#segments.push({ speaker: u.speaker, start: u.start, end: u.end, text: u.text })
+    const at = Date.now() - this.#startedAt
+    this.send({ type: 'utterance', at, speaker: u.speaker, name, text: u.text })
+    void this.#engine?.push({ type: 'utterance', at, speaker: u.speaker, name, text: u.text })
+  }
+
+  /** Finalizes: WAV header, last results, transcript and ledger. Idempotent. */
+  async end(): Promise<void> {
+    if (this.#ended) return
+    this.#ended = true
+    if (this.#durationTimer) clearTimeout(this.#durationTimer)
+    if (!this.#started) {
+      // Refused or failed before any audio: nothing to finalize but the empty file.
+      await this.#stt?.close().catch(() => undefined)
+      await this.#wav?.close().catch(() => undefined)
+      return
+    }
+    const { store } = this.o
+    const m = this.meeting
+    await this.#stt?.close().catch(() => undefined)
+    await this.#wav?.close().catch(() => undefined)
+    if (this.#segments.length > 0) {
+      this.#segments.sort((a, b) => a.start - b.start)
+      store.saveTranscript({
+        meetingId: m.id,
+        segments: this.#segments,
+        speakerNames: this.o.ownerName ? { [MIC_LABEL]: this.o.ownerName } : {},
+        producedBy: `stt:${this.o.stt.name}`,
+        layout: 'mic-system',
+        createdAt: nowIso()
+      })
+      store.setMeetingStatus(m.id, 'transcribed')
+    } else if (store.getMeeting(m.id)?.status === 'ingesting') store.setMeetingStatus(m.id, 'created')
+    if (this.#engine) {
+      store.recordProcessing({
+        meetingId: m.id,
+        step: 'live-pills',
+        location: this.o.pillModel.name.startsWith('claude') ? 'cloud:anthropic' : 'local',
+        detail: `${this.#pills.length} pill(s), ${this.#engine.stats.modelCalls} model call(s), ${this.#engine.stats.dropped.late} late`
+      })
+    }
+    const seconds = Math.round(this.#audioBytes / AUDIO_BYTES_PER_SEC)
+    this.send({ type: 'ended', segments: this.#segments.length, pills: this.#pills.length, seconds })
+    log('info', 'live.ended', { meetingId: m.id, segments: this.#segments.length, pills: this.#pills.length, seconds })
+  }
+}

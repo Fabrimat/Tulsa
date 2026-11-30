@@ -96,6 +96,15 @@ The endpoint is `wss://<tailnet-host>/live` on Tulsa's HTTP server, over Tailsca
 
 ### tulsa: the live session
 
+Implemented in `src/live/`:
+- `session.ts`: `LiveSessions`, mounted on `/live` by `tulsa serve`;
+- `streaming-stt.ts`: `DeepgramStreaming`, `UtteranceBuilder` and a fake;
+- `wav-writer.ts`;
+- `protocol.ts`.
+
+Pills are stored in `live_pills` (migration 3), with dismissed and useful
+feedback.
+
 - **Streaming STT: Deepgram live.** The URL is `wss://api.deepgram.com/v1/listen`,
   with an `Authorization: Token …` header and these settings:
   - `encoding=linear16`, `sample_rate=16000`, `channels=2`, `multichannel=true`;

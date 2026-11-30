@@ -480,6 +480,44 @@ export class Store {
     }))
   }
 
+  // ---- live pills (Mode B) -----------------------------------------------
+
+  saveLivePill(meetingId: Id, p: { id: Id; kind: string; text: string; why: string; sources: string[]; at: number; latencyMs: number }): void {
+    this.db
+      .prepare(
+        'INSERT INTO live_pills (id, meeting_id, kind, text, why, sources, at_ms, latency_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(p.id, meetingId, p.kind, p.text, p.why, JSON.stringify(p.sources), Math.round(p.at), Math.round(p.latencyMs))
+  }
+
+  updateLivePill(meetingId: Id, id: Id, change: { dismissed?: boolean; useful?: boolean }): boolean {
+    const res = this.db
+      .prepare(
+        'UPDATE live_pills SET dismissed = COALESCE(?, dismissed), useful = COALESCE(?, useful) WHERE id = ? AND meeting_id = ?'
+      )
+      .run(
+        change.dismissed === undefined ? null : Number(change.dismissed),
+        change.useful === undefined ? null : Number(change.useful),
+        id,
+        meetingId
+      )
+    return Number(res.changes) > 0
+  }
+
+  listLivePills(meetingId: Id): { id: Id; kind: string; text: string; why: string; sources: string[]; at: number; latencyMs: number; dismissed: boolean; useful: boolean | null }[] {
+    return (this.db.prepare('SELECT * FROM live_pills WHERE meeting_id = ? ORDER BY at_ms').all(meetingId) as Row[]).map((r) => ({
+      id: str(r.id),
+      kind: str(r.kind),
+      text: str(r.text),
+      why: str(r.why),
+      sources: JSON.parse(str(r.sources)) as string[],
+      at: Number(r.at_ms),
+      latencyMs: Number(r.latency_ms),
+      dismissed: Number(r.dismissed) === 1,
+      useful: r.useful === null || r.useful === undefined ? null : Number(r.useful) === 1
+    }))
+  }
+
   // ---- search -------------------------------------------------------------
 
   /**

@@ -66,6 +66,18 @@ async function main(argv: string[]): Promise<number> {
       case 'serve': {
         if (!app.config.apiToken) throw new Error('serve needs TULSA_API_TOKEN (e.g. openssl rand -hex 32)')
         const server = createHttpServer({ store: app.store, ingest: app.ingest, report: app.report, voiceprints: app.voiceprints, faces: app.faces, token: app.config.apiToken })
+        const { LiveSessions } = await import('../live/session.ts')
+        const live = new LiveSessions({
+          store: app.store,
+          stt: app.live.stt,
+          pillModel: app.live.pillModel,
+          token: app.config.apiToken,
+          memoryRoot: app.config.memoryRoot,
+          ownerName: app.config.ownerName
+        })
+        server.on('upgrade', (req, socket, head) => {
+          if (!live.handleUpgrade(req, socket, head)) socket.destroy()
+        })
         const { host, port } = app.config.bind
         await new Promise<void>((resolve) => server.listen(port, host, resolve))
         log('info', 'http.listening', { host, port })
@@ -73,6 +85,7 @@ async function main(argv: string[]): Promise<number> {
           process.once('SIGINT', resolve)
           process.once('SIGTERM', resolve)
         })
+        await live.close()
         server.close()
         return 0
       }

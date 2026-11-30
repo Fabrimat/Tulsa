@@ -1,0 +1,33 @@
+import { z } from 'zod'
+import type { Pill } from './types.ts'
+
+/**
+ * Laptop <-> server live protocol over one WebSocket per session.
+ * - The first message must be `hello` (JSON) within 5 s; the token is never in the URL.
+ * - Binary frames: 1 type byte + payload. 0x01 = audio (PCM s16le, 16 kHz, 2 channels: mic, system).
+ * - Everything else is JSON text.
+ */
+export const FRAME_AUDIO = 0x01
+export const FRAME_SCREEN = 0x02
+export const FRAME_FACE = 0x03
+
+export const LIVE_SAMPLE_RATE = 16000
+export const LIVE_CHANNELS = 2
+/** Bytes of audio per second at the live format. */
+export const AUDIO_BYTES_PER_SEC = LIVE_SAMPLE_RATE * LIVE_CHANNELS * 2
+
+export const ClientMessage = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('hello'), token: z.string().min(16).max(512), meetingId: z.string().uuid() }),
+  z.object({ type: z.literal('stop') }),
+  z.object({ type: z.literal('dismiss'), pillId: z.string().uuid() }),
+  z.object({ type: z.literal('feedback'), pillId: z.string().uuid(), useful: z.boolean() })
+])
+export type ClientMessage = z.infer<typeof ClientMessage>
+
+export type ServerMessage =
+  | { type: 'ready'; meetingId: string; startedAt: number }
+  | { type: 'pill'; pill: Pill }
+  | { type: 'utterance'; at: number; speaker: string; name?: string; text: string }
+  | { type: 'status'; message: string }
+  | { type: 'error'; message: string }
+  | { type: 'ended'; segments: number; pills: number; seconds: number }
