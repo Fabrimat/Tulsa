@@ -71,7 +71,7 @@ behind cloud APIs or small sidecars, so it doesn't need to own the service.
 ```
 upload/import ─► Meeting (client tag, settings) ─► Transcript (segments, speaker labels)
                                                      │
-                     voiceprint/face match (opt-in) ─┤  label → person, notified people only
+                     voiceprint/face match (opt-in) ─┤  label → person, notified and not opted out
                                                      ▼
                                    Report (summary, decisions) + ActionItems (proposed)
                                                      │
@@ -124,17 +124,22 @@ the `Authorization` it returns, so the type checker catches a forgotten check.
 says what will happen: recording, transcription, cloud processors, and voice or
 face identification. The user sends or pastes it; Tulsa never contacts anyone.
 For each person and meeting, a `ParticipantNotice` records when they were
-notified and through which channel. A biometric consent field (`unknown`,
-`given`, `refused` or `withdrawn`) can be filled in as information. It never
-blocks processing.
+notified and through which channel, plus a biometric consent state (`unknown`,
+`given`, `refused` or `withdrawn`).
 
 **Who can be identified.** Biometric data is special-category data (GDPR art. 9),
-and compliance is the user's responsibility. the user decided on 2026-11-30
-that a notice is enough. When the meeting's switch is on, Tulsa may enroll or
-match voice and face templates for every person recorded as notified for that
-meeting. People not recorded as notified stay anonymous speaker labels. An
-objection is handled by deleting the person's templates, which Tulsa supports
-per person and per kind.
+and compliance is the user's responsibility. the user's decisions of 2026-11-30:
+- A notice is enough. When the meeting's switch is on, Tulsa may enroll or match
+  voice and face templates for people recorded as notified, with consent
+  `unknown` or `given`.
+- `refused` or `withdrawn` excludes the person: no template creation and no
+  matching. An opt-out recorded in any meeting follows the person:
+  `Store.biometricOptOuts()` feeds `authorize()`, and `saveTemplate()` refuses
+  to create a template for them.
+- People not recorded as notified stay anonymous speaker labels.
+
+Templates a person already had are kept until the user deletes them (per person
+or per kind). They're simply never used again.
 
 **Biometric templates** (voiceprints, face embeddings):
 - They belong to a `Person`, never to a meeting.
@@ -163,7 +168,7 @@ Two adapters, so implementations can change and Mode B can reuse them on live
 streams:
 
 - `VoiceprintExtractor`: audio span → embedding (`Float32Array`), with
-  `cosine` matching against the templates of notified people.
+  `cosine` matching against the templates of eligible people (notified, not opted out).
 - `FaceTracker`: video → face tracks (time ranges plus a per-track embedding),
   matched the same way.
 

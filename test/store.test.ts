@@ -100,6 +100,18 @@ describe('Store biometric templates', () => {
     expect(s.listNotices(m.id)).toEqual([])
   })
 
+  it('refuses to create templates for people who refused or withdrew', () => {
+    const s = memoryStore()
+    const m = s.createMeeting({ title: 'a', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const p = s.createPerson('Ada Example')
+    const data = { personId: p.id, kind: 'voiceprint' as const, model: 'fake@1', data: Buffer.from('x') }
+    s.recordConsent(m.id, p.id, 'given')
+    expect(s.saveTemplate(data).personId).toBe(p.id)
+    s.recordConsent(m.id, p.id, 'withdrawn')
+    expect(s.biometricOptOuts()).toEqual([p.id])
+    expect(() => s.saveTemplate(data)).toThrow(/refused or withdrew/)
+  })
+
   it('refuses templates without a configured key', () => {
     const s = memoryStore(false)
     const p = s.createPerson('Ada Example')

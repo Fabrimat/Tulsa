@@ -19,9 +19,9 @@ export type Timestamp = string
 export interface ProcessingSettings {
   /** Send audio to a cloud STT provider and transcript text to a cloud LLM. */
   cloudProcessing: boolean
-  /** Match speakers against enrolled voiceprints (only people who were notified). */
+  /** Match speakers against enrolled voiceprints (notified people who did not opt out). */
   voiceprints: boolean
-  /** Track and identify faces in recorded video (only people who were notified). */
+  /** Track and identify faces in recorded video (notified people who did not opt out). */
   faceTracking: boolean
 }
 
@@ -74,7 +74,10 @@ export interface ParticipantNotice {
   personId: Id
   notifiedAt?: Timestamp
   channel?: NoticeChannel
-  /** Optional information about consent to biometric identification. Never blocks processing. */
+  /**
+   * Consent to biometric identification. `unknown` and `given` need only the notice;
+   * `refused` and `withdrawn` exclude the person from template creation and matching.
+   */
   biometricConsent: ConsentState
   consentRecordedAt?: Timestamp
   note?: string

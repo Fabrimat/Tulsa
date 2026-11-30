@@ -41,23 +41,47 @@ describe('authorize', () => {
     ).toThrow(/face tracking is off/)
   })
 
-  it('limits biometric steps to notified people; consent is information only', () => {
+  it('allows notified people with unknown or given consent, excludes refused and withdrawn', () => {
     const s = memoryStore()
     const m = s.createMeeting({
       title: 'Sync',
       clientTag: 'internal',
       settings: { cloudProcessing: false, voiceprints: true }
     })
-    const notified = s.createPerson('Ada Example')
-    const notifiedRefused = s.createPerson('Bob Example')
-    const consentOnly = s.createPerson('Cy Example')
-    s.recordNotified(m.id, notified.id, 'email')
-    s.recordNotified(m.id, notifiedRefused.id, 'chat')
-    s.recordConsent(m.id, notifiedRefused.id, 'refused')
-    s.recordConsent(m.id, consentOnly.id, 'given')
+    const unknown = s.createPerson('Ada Example')
+    const given = s.createPerson('Bob Example')
+    const refused = s.createPerson('Cy Example')
+    const withdrawn = s.createPerson('Dee Example')
+    const notNotified = s.createPerson('Eli Example')
+    for (const p of [unknown, given, refused, withdrawn]) s.recordNotified(m.id, p.id, 'email')
+    s.recordConsent(m.id, given.id, 'given')
+    s.recordConsent(m.id, refused.id, 'refused')
+    s.recordConsent(m.id, withdrawn.id, 'given')
+    s.recordConsent(m.id, withdrawn.id, 'withdrawn')
+    s.recordConsent(m.id, notNotified.id, 'given')
 
     const a = authorize({ meeting: m, step: 'voiceprint-match', location: 'local', notices: s.listNotices(m.id) })
-    expect([...a.eligiblePersonIds].sort()).toEqual([notified.id, notifiedRefused.id].sort())
+    expect([...a.eligiblePersonIds].sort()).toEqual([unknown.id, given.id].sort())
+  })
+
+  it('an opt-out in another meeting follows the person', () => {
+    const s = memoryStore()
+    const settings = { cloudProcessing: false, voiceprints: true }
+    const m1 = s.createMeeting({ title: 'One', clientTag: 'internal', settings })
+    const m2 = s.createMeeting({ title: 'Two', clientTag: 'internal', settings })
+    const p = s.createPerson('Ada Example')
+    const q = s.createPerson('Bob Example')
+    s.recordConsent(m1.id, p.id, 'refused')
+    s.recordNotified(m2.id, p.id, 'email')
+    s.recordNotified(m2.id, q.id, 'email')
+    const a = authorize({
+      meeting: m2,
+      step: 'voiceprint-match',
+      location: 'local',
+      notices: s.listNotices(m2.id),
+      optedOut: s.biometricOptOuts()
+    })
+    expect(a.eligiblePersonIds).toEqual([q.id])
   })
 
   it('refuses biometric steps when nobody was notified', () => {
@@ -68,7 +92,7 @@ describe('authorize', () => {
       settings: { cloudProcessing: false, faceTracking: true }
     })
     expect(() => authorize({ meeting: m, step: 'face-track', location: 'local', notices: [] })).toThrow(
-      /no participant has been notified/
+      /no participant is eligible/
     )
   })
 
