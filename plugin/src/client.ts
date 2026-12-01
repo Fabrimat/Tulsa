@@ -53,6 +53,11 @@ export interface MeetingDetail {
   actionItems: ActionItemRow[]
   processing: ProcessingRow[]
   transcript: { segments: { speaker: string }[]; speakerNames?: Record<string, string>; producedBy: string } | null
+  /** Talk time per speaker, from the transcript (computed by Tulsa on each request). */
+  participation?: {
+    durationSeconds: number
+    speakers: { speaker: string; name?: string; share: number; turns: number; longestTurnSeconds: number; questions: number; interruptions: number }[]
+  } | null
 }
 
 export class TulsaApiError extends Error {

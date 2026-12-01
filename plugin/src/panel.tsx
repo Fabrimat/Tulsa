@@ -353,6 +353,18 @@ function Detail() {
         </Card>
       ) : null}
 
+      {d.participation && d.participation.speakers.length > 1 ? (
+        <Card title="Participation" description="From the transcript only: talk time, longest stretch, questions and interruptions.">
+          <Stack gap="xs">
+            {d.participation.speakers.map((s) => (
+              <Text size="sm">
+                {s.name ?? s.speaker}: {Math.round(s.share * 100)}% · {s.turns} turn(s), longest {Math.round(s.longestTurnSeconds)} s · {s.questions} question(s) · {s.interruptions} interruption(s)
+              </Text>
+            ))}
+          </Stack>
+        </Card>
+      ) : null}
+
       <PeopleCard detail={d} />
 
       {d.actionItems.length ? (

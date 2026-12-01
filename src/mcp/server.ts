@@ -5,6 +5,7 @@ import { buildParticipantNotice } from '../privacy/notice.ts'
 import type { Store } from '../store/store.ts'
 import type { ReportService } from '../report/service.ts'
 import { log } from '../util/log.ts'
+import { participation } from '../report/participation.ts'
 
 export interface McpDeps {
   store: Store
@@ -77,7 +78,7 @@ export function createMcpServer(deps: McpDeps): McpServer {
     'get_meeting',
     {
       title: 'Get a meeting',
-      description: `One meeting with its report, action items, participants, notices and processing ledger (what was processed and where). The transcript is included only with include_transcript. ${UNTRUSTED}`,
+      description: `One meeting with its report, action items, participants, notices, participation (talk time, turns, questions and interruptions per speaker, from the transcript) and processing ledger (what was processed and where). The transcript is included only with include_transcript. ${UNTRUSTED}`,
       inputSchema: { id: z.string().uuid(), include_transcript: z.boolean().optional() },
       annotations: { readOnlyHint: true }
     },
@@ -92,6 +93,7 @@ export function createMcpServer(deps: McpDeps): McpServer {
         participants: store.listParticipants(id),
         notices: store.listNotices(id),
         processing: store.listProcessing(id),
+        participation: transcript ? participation(transcript) : null,
         transcript: include_transcript ? (transcript ?? null) : transcript ? { segments: transcript.segments.length, producedBy: transcript.producedBy } : null
       })
     }

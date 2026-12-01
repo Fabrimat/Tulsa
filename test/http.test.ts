@@ -80,6 +80,27 @@ describe('HTTP API', () => {
     expect((await fetch(`${base}/meetings?limit=`, { headers: auth })).status).toBe(200)
   })
 
+  it('includes participation computed from the transcript', async () => {
+    const m = store.createMeeting({ title: 'Synthetic', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const none = (await (await fetch(`${base}/meetings/${m.id}`, { headers: auth })).json()) as { participation: unknown }
+    expect(none.participation).toBeNull()
+    store.saveTranscript({
+      meetingId: m.id,
+      segments: [
+        { speaker: 'S1', start: 0, end: 30, text: 'Synthetic opening.' },
+        { speaker: 'S2', start: 30, end: 40, text: 'A question?' }
+      ],
+      speakerNames: { S1: 'Alex Sample' },
+      producedBy: 'import:txt',
+      createdAt: new Date().toISOString()
+    })
+    const d = (await (await fetch(`${base}/meetings/${m.id}`, { headers: auth })).json()) as { participation: { speakers: { name?: string; share: number; questions: number }[] } }
+    expect(d.participation.speakers.map((s) => [s.name, s.share, s.questions])).toEqual([
+      ['Alex Sample', 0.75, 0],
+      [undefined, 0.25, 1]
+    ])
+  })
+
   it('requires an explicit cloud choice', async () => {
     const res = await fetch(`${base}/meetings`, {
       method: 'POST',

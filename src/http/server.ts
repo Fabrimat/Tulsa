@@ -12,6 +12,7 @@ import { ReportError, type ReportService } from '../report/service.ts'
 import { VoiceprintError, type VoiceprintService } from '../biometrics/voiceprints.ts'
 import { WavError } from '../biometrics/wav.ts'
 import { FaceError, type FaceService } from '../biometrics/faces.ts'
+import { participation } from '../report/participation.ts'
 
 export interface HttpDeps {
   store: Store
@@ -158,10 +159,12 @@ export function createHttpServer(deps: HttpDeps): Server {
 
     if (parts.length === 2) {
       if (method === 'GET') {
+        const transcript = store.getTranscript(id) ?? null
         return send(res, 200, {
           meeting,
           participants: store.listParticipants(id),
-          transcript: store.getTranscript(id) ?? null,
+          transcript,
+          participation: transcript ? participation(transcript) : null,
           report: store.getReport(id) ?? null,
           actionItems: store.listActionItems({ meetingId: id }),
           processing: store.listProcessing(id),
