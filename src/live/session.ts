@@ -417,7 +417,8 @@ class LiveSession {
             // Not allowed right now (switch, eligibility) or audio not ready: nothing ran.
           }
         }
-        if (ran) this.#voiceRuns++
+        // A run counts (for the ledger) only when some speech was actually embedded.
+        if (ran && tried.length > 0) this.#voiceRuns++
         // Only labels with enough speech to embed count as a try; the others wait for more speech.
         for (const l of tried) this.#voiceTries.set(l, (this.#voiceTries.get(l) ?? 0) + 1)
         for (const x of matches) this.#voice.set(x.label, { personId: x.personId, name: x.name })

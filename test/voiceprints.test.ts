@@ -114,6 +114,34 @@ describe('VoiceprintService', () => {
     expect(store.listProcessing(m2.id).at(-1)).toMatchObject({ step: 'voiceprint-match', location: 'local' })
   })
 
+  it('an opt-out while voices are being embedded writes no name, match or link', async () => {
+    const ada = store.createPerson('Ada Example')
+    const m1 = meeting({ wav: WAV1, segments: SEG1 })
+    store.recordNotified(m1.id, ada.id, 'email')
+    await svc.enroll(m1.id, 'S2', ada.id)
+    const m2 = meeting({ wav: WAV2, segments: SEG2 })
+    store.recordNotified(m2.id, ada.id, 'email')
+    // The embedder is slow in real life: Ada withdraws while it runs.
+    const real = new FakeVoiceEmbedder()
+    const slow = new VoiceprintService({
+      store,
+      threshold: 0.9,
+      embedder: {
+        model: real.model,
+        embed: async (samples, rate) => {
+          store.recordConsent(m2.id, ada.id, 'withdrawn')
+          return real.embed(samples, rate)
+        }
+      }
+    })
+    const r = await slow.identify(m2.id)
+    expect(r.matches).toEqual([])
+    const t = store.getTranscript(m2.id)!
+    expect(t.speakerNames.S1).toBeUndefined()
+    expect(t.voiceMatches?.S1).toBeUndefined()
+    expect(store.listParticipants(m2.id).filter((p) => p.source === 'voiceprint')).toEqual([])
+  })
+
   it('uses the mic channel for M1', async () => {
     const me = store.createPerson('Sam Organizer')
     const m1 = meeting({ wav: WAV1, segments: SEG1 })
