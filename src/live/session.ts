@@ -575,13 +575,22 @@ class LiveSession {
     if (this.#wav && this.#wav.bytes === 0) await rm(this.#wav.path, { force: true }).catch(() => undefined)
     if (this.#segments.length > 0) {
       // A reconnect continues the meeting: earlier segments are kept, new ones follow them.
-      const segments = [...(this.#previous?.segments ?? []), ...this.#segments].sort((a, b) => a.start - b.start)
+      // Re-read what is stored now (not the copy from the start): an opt-out or switch-off during
+      // the session has already removed names, and they must not come back.
+      const stored = store.getTranscript(m.id) ?? this.#previous
+      const segments = [...(stored?.segments ?? []), ...this.#segments].sort((a, b) => a.start - b.start)
+      const eligible = new Set(this.#eligible('voiceprint-match'))
+      const earlierVoice = Object.entries(stored?.voiceMatches ?? {}).filter(([, pid]) => eligible.has(pid))
+      const earlierVoiceLabels = new Set(Object.keys(stored?.voiceMatches ?? {}))
+      const earlierNames = Object.fromEntries(
+        Object.entries(stored?.speakerNames ?? {}).filter(([label]) => !earlierVoiceLabels.has(label) || earlierVoice.some(([l]) => l === label))
+      )
       store.saveTranscript({
         meetingId: m.id,
         segments,
-        speakerNames: { ...(this.#previous?.speakerNames ?? {}), ...(this.o.ownerName ? { [MIC_LABEL]: this.o.ownerName } : {}), ...this.#voiceNames() },
+        speakerNames: { ...earlierNames, ...(this.o.ownerName ? { [MIC_LABEL]: this.o.ownerName } : {}), ...this.#voiceNames() },
         // Provenance, so an opt-out or switch-off can remove these names later.
-        voiceMatches: { ...(this.#previous?.voiceMatches ?? {}), ...Object.fromEntries([...this.#voiceMatches()].map(([l, v]) => [l, v.personId])) },
+        voiceMatches: { ...Object.fromEntries(earlierVoice), ...Object.fromEntries([...this.#voiceMatches()].map(([l, v]) => [l, v.personId])) },
         producedBy: `stt:${this.o.stt.name}`,
         layout: 'mic-system',
         audioFile: LIVE_WAV,

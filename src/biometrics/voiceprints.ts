@@ -59,6 +59,17 @@ export class VoiceprintService {
     })
   }
 
+  /** authorize() on the meeting as stored right now, or null when no longer allowed. */
+  #authorizeOrNull(meetingId: Id): Authorization | null {
+    const m = this.#o.store.getMeeting(meetingId)
+    if (!m) return null
+    try {
+      return this.#authorize(m)
+    } catch {
+      return null
+    }
+  }
+
   #load(meetingId: Id): { meeting: Meeting; transcript: Transcript } {
     const meeting = this.#o.store.getMeeting(meetingId)
     if (!meeting) throw new VoiceprintError(`Meeting ${meetingId} not found`, 404)
@@ -205,14 +216,21 @@ export class VoiceprintService {
     const assignments = assign(embedded, candidates, this.#o.threshold)
     const matches = assignments.map((a) => ({ ...a, name: store.getPerson(a.personId)?.displayName ?? a.personId }))
 
+    // Embedding takes time: re-check eligibility and re-read the transcript right before saving,
+    // so an opt-out or switch-off in the meantime is respected and other edits are not lost.
+    const stillEligible = new Set(this.#authorizeOrNull(meetingId)?.eligiblePersonIds ?? [])
+    const kept = matches.filter((m) => stillEligible.has(m.personId))
+    matches.length = 0
+    matches.push(...kept)
+    const current = store.getTranscript(meetingId) ?? transcript
     if (matches.length > 0) {
-      const speakerNames = { ...transcript.speakerNames }
-      const voiceMatches = { ...(transcript.voiceMatches ?? {}) }
+      const speakerNames = { ...current.speakerNames }
+      const voiceMatches = { ...(current.voiceMatches ?? {}) }
       for (const m of matches) {
         speakerNames[m.label] = m.name
         voiceMatches[m.label] = m.personId
       }
-      store.saveTranscript({ ...transcript, speakerNames, voiceMatches })
+      store.saveTranscript({ ...current, speakerNames, voiceMatches })
       const linked = new Set(store.listParticipants(meetingId).map((p) => p.personId).filter(Boolean))
       for (const m of matches) {
         if (!linked.has(m.personId)) store.addParticipant({ meetingId, personId: m.personId, name: m.name, source: 'voiceprint' })
