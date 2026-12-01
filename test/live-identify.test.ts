@@ -46,8 +46,11 @@ const faceStub: FaceAnalyzer = {
     requireStep(auth, 'face-track')
     faceCalls++
     faceDirs.push(input.path)
-    const frames = readdirSync(input.path).length
-    return frames ? [{ track: 'F1', start: 0, end: 5, embedding: ADA_FACE }] : []
+    // Like the real analyzer, times come from the frame names (frame-<ms>.jpg).
+    const ms = readdirSync(input.path).map((f) => Number(/^frame-(\d+)\.jpg$/.exec(f)?.[1])).filter((n) => Number.isFinite(n))
+    if (ms.length === 0) return []
+    const start = Math.min(...ms) / 1000
+    return [{ track: 'F1', start, end: start + 5, embedding: ADA_FACE }]
   }
 }
 
@@ -197,5 +200,61 @@ describe('face frames follow the switch', () => {
     ws.close()
     await new Promise((r) => ws.once('close', r))
     expect(faceCalls).toBe(0)
+  })
+})
+
+describe('live time base after a reconnect', () => {
+  it('face appearances are on the meeting time base, with track labels unique per batch', async () => {
+    const ada = store.createPerson('Ada Example')
+    store.saveTemplate({ personId: ada.id, kind: 'face', model: faceStub.model, data: toBytes(ADA_FACE) })
+    const m = store.createMeeting({ title: 'Live', clientTag: 'internal', settings: { cloudProcessing: false, faceTracking: true } })
+    store.recordNotified(m.id, ada.id, 'email')
+    // First session: 5 s of audio, then a dropped connection.
+    const first = await connect(m.id)
+    sendAudio(first.ws, stereoTone(800, 5))
+    first.ws.send(JSON.stringify({ type: 'stop' }))
+    await new Promise((r) => first.ws.once('close', r))
+    expect(store.getTranscript(m.id)?.audioFile).toBe('live.wav')
+    // Reconnect: a face frame right away is 5 s into the meeting, not 0 s.
+    const second = await connect(m.id)
+    second.ws.send(Buffer.concat([Buffer.from([FRAME_FACE, 0xff, 0xd8, 0xff]), Buffer.from('frame')]))
+    await until(() => second.msgs.some((x) => x.type === 'names' && (x.onCamera ?? []).includes('Ada Example')))
+    second.ws.send(JSON.stringify({ type: 'stop' }))
+    await new Promise((r) => second.ws.once('close', r))
+    const [a] = store.listFaceAppearances(m.id)
+    expect(a?.start).toBeGreaterThanOrEqual(5)
+    expect(a?.start).toBeLessThan(7)
+    expect(a?.track).toMatch(/^F1@\d+s$/)
+  })
+})
+
+describe('voice retries', () => {
+  it('a label with too little speech is not given up on', async () => {
+    const ada = store.createPerson('Ada Example')
+    const tone = new Float32Array(5 * RATE).map((_, i) => 0.3 * Math.sin((2 * Math.PI * 800 * i) / RATE))
+    store.saveTemplate({ personId: ada.id, kind: 'voiceprint', model: embedder.model, data: toBytes(await embedder.embed(tone, RATE)) })
+    const m = store.createMeeting({ title: 'Live', clientTag: 'internal', settings: { cloudProcessing: false, voiceprints: true } })
+    store.recordNotified(m.id, ada.id, 'email')
+    await live.close()
+    live = new LiveSessions({
+      store,
+      stt: new FakeStreamingStt([
+        { afterBytes: 64000, speaker: 'S1', start: 0, end: 1, text: 'Hi.' },
+        { afterBytes: 64000 * 5, speaker: 'S1', start: 1, end: 5, text: 'Now a longer stretch of speech.' }
+      ]),
+      pillModel: new FakePillModel(),
+      voiceprints: new VoiceprintService({ store, embedder, threshold: 0.9 }),
+      identifyEveryMs: 50,
+      token: new Secret(TOKEN)
+    })
+    const { ws, msgs } = await connect(m.id)
+    const pcm = stereoTone(800, 5)
+    sendAudio(ws, pcm.subarray(0, 64000))
+    // Many identification runs while S1 has only 1 s of speech (below the 3 s minimum).
+    await new Promise((r) => setTimeout(r, 500))
+    sendAudio(ws, pcm.subarray(64000))
+    await until(() => msgs.some((x) => x.type === 'names' && x.names?.S1 === 'Ada Example'))
+    ws.send(JSON.stringify({ type: 'stop' }))
+    await new Promise((r) => ws.once('close', r))
   })
 })

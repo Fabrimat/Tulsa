@@ -156,7 +156,7 @@ export class VoiceprintService {
     segments: Transcript['segments'],
     wavPath: string,
     labels: string[]
-  ): Promise<(Assignment & { name: string })[]> {
+  ): Promise<{ matches: (Assignment & { name: string })[]; tried: string[] }> {
     const { store, embedder } = this.#o
     const auth = this.#authorize(meeting)
     const candidates = auth.eligiblePersonIds.flatMap((personId) =>
@@ -165,7 +165,7 @@ export class VoiceprintService {
         .filter((t) => t.kind === 'voiceprint' && t.model === embedder.model)
         .map((t) => ({ personId, embedding: fromBytes(store.loadTemplateData(t.id)) }))
     )
-    if (candidates.length === 0 || labels.length === 0) return []
+    if (candidates.length === 0 || labels.length === 0) return { matches: [], tried: [] }
     const embedded: { label: string; embedding: Float32Array }[] = []
     for (const label of labels) {
       // Only the label's own speech is read from disk (up to maxSeconds), never the whole WAV.
@@ -189,7 +189,10 @@ export class VoiceprintService {
       }
       embedded.push({ label, embedding: await embedder.embed(speech, rate) })
     }
-    return assign(embedded, candidates, this.#o.threshold).map((a) => ({ ...a, name: store.getPerson(a.personId)?.displayName ?? a.personId }))
+    return {
+      matches: assign(embedded, candidates, this.#o.threshold).map((a) => ({ ...a, name: store.getPerson(a.personId)?.displayName ?? a.personId })),
+      tried: embedded.map((e) => e.label)
+    }
   }
 
   async identify(meetingId: Id): Promise<IdentifyResult> {

@@ -261,7 +261,8 @@ class LiveSession {
       onPill: (p) => {
         this.#pills.push(p)
         try {
-          store.saveLivePill(m.id, p)
+          // Stored on the meeting's time base: after a reconnect, earlier audio comes first.
+          store.saveLivePill(m.id, { ...p, at: p.at + this.#offset * 1000 })
         } catch (err) {
           // e.g. the meeting was deleted mid-session: the pill is still shown, not stored.
           log('warn', 'live.pill_not_saved', { meetingId: m.id, error: (err as Error).name })
@@ -357,7 +358,7 @@ class LiveSession {
       .then((text) => {
         if (!text || this.#ended) return
         this.#screenCount++
-        this.o.store.saveScreenDescription(this.meeting.id, at, text)
+        this.o.store.saveScreenDescription(this.meeting.id, at + this.#offset * 1000, text)
         this.#pushEvent({ type: 'screen', at: Date.now() - this.#startedAt, description: text })
       })
       .catch(() => this.send({ type: 'status', message: 'a screen description failed' }))
@@ -380,7 +381,7 @@ class LiveSession {
     if (at - this.#lastFaceFrameAt < 5000) return
     this.#lastFaceFrameAt = at
     const dir = this.#framesDir
-    this.#frameWrites = this.#frameWrites.then(() => writeFile(join(dir, `frame-${Math.round(at)}.jpg`), jpeg, { mode: 0o600 }).catch(() => undefined))
+    this.#frameWrites = this.#frameWrites.then(() => writeFile(join(dir, `frame-${Math.round(at + this.#offset * 1000)}.jpg`), jpeg, { mode: 0o600 }).catch(() => undefined))
   }
 
   /** Face tracking was turned off: delete pending frames now and stop accepting new ones. */
@@ -405,20 +406,20 @@ class LiveSession {
       if (m.settings.voiceprints && this.o.voiceprints && this.#wav) {
         // Labels still unnamed, each tried at most 3 times (people without a template never match).
         const unnamed = [...new Set(this.#segments.map((s) => s.speaker))].filter((l) => !this.#voice.has(l) && (this.#voiceTries.get(l) ?? 0) < 3)
-        let matches: Awaited<ReturnType<VoiceprintService['matchLive']>> = []
+        let matches: Awaited<ReturnType<VoiceprintService['matchLive']>>['matches'] = []
+        let tried: string[] = []
         let ran = false
         if (unnamed.length > 0) {
           try {
-            matches = await this.o.voiceprints.matchLive(m, this.#segments, this.#wav.path, unnamed)
+            ;({ matches, tried } = await this.o.voiceprints.matchLive(m, this.#segments, this.#wav.path, unnamed))
             ran = true
           } catch {
             // Not allowed right now (switch, eligibility) or audio not ready: nothing ran.
           }
         }
-        if (ran) {
-          this.#voiceRuns++
-          for (const l of unnamed) this.#voiceTries.set(l, (this.#voiceTries.get(l) ?? 0) + 1)
-        }
+        if (ran) this.#voiceRuns++
+        // Only labels with enough speech to embed count as a try; the others wait for more speech.
+        for (const l of tried) this.#voiceTries.set(l, (this.#voiceTries.get(l) ?? 0) + 1)
         for (const x of matches) this.#voice.set(x.label, { personId: x.personId, name: x.name })
         if (matches.length) this.#announce()
       }
@@ -438,7 +439,8 @@ class LiveSession {
             }
             // The analysis took time: only write people still eligible right now.
             const eligible = new Set(this.#eligible('face-track'))
-            const seen = found.filter((s) => eligible.has(s.personId))
+            // Track labels restart at F1 in every batch: tag each with its start time to keep them apart.
+            const seen = found.filter((s) => eligible.has(s.personId)).map((s) => ({ ...s, track: `${s.track}@${Math.round(s.start)}s` }))
             if (seen.length) {
               this.o.store.addFaceAppearances(m.id, seen)
               for (const s of seen) this.#onCamera.set(s.personId, s.name)
