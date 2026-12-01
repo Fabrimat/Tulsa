@@ -79,7 +79,7 @@ describe('orphan live frames', () => {
 })
 
 describe('names removed by an opt-out never come back', () => {
-  it('a live reconnect after an opt-out does not restore the old voice name', async () => {
+  it('an opt-out during a reconnected live session does not restore the old voice name', async () => {
     const { createServer } = await import('node:http')
     const WebSocket = (await import('ws')).default
     const { FakeStreamingStt } = await import('../src/live/streaming-stt.ts')
@@ -92,7 +92,6 @@ describe('names removed by an opt-out never come back', () => {
     const t = store.getTranscript(m.id)!
     store.saveTranscript({ ...t, audioFile: 'live.wav', layout: 'mic-system' })
     store.recordNotified(m.id, ada.id, 'email')
-    store.recordConsent(m.id, ada.id, 'withdrawn')
     const live = new LiveSessions({ store, stt: new FakeStreamingStt([{ afterBytes: 6400, speaker: 'S3', start: 0, end: 1, text: 'more' }]), pillModel: new FakePillModel(), token: new Secret(TOKEN) })
     const server = createServer()
     server.on('upgrade', (req, socket, head) => {
@@ -105,6 +104,8 @@ describe('names removed by an opt-out never come back', () => {
     await new Promise((r) => ws.once('open', r))
     ws.send(JSON.stringify({ type: 'hello', token: TOKEN, meetingId: m.id }))
     while (!msgs.some((x) => x.type === 'ready')) await new Promise((r) => setTimeout(r, 10))
+    // The opt-out lands while the session runs, after it loaded the earlier transcript.
+    store.recordConsent(m.id, ada.id, 'withdrawn')
     ws.send(Buffer.concat([Buffer.from([FRAME_AUDIO]), Buffer.alloc(6400)]))
     await new Promise((r) => setTimeout(r, 50))
     ws.send(JSON.stringify({ type: 'stop' }))
