@@ -107,7 +107,7 @@ At today's data volume nothing is urgent.
 Value and effort are 1 to 3 (3 is high). "the user" means a product decision,
 an account or a behaviour change that is his to make.
 
-### Fixes (implemented in this batch, one PR each)
+### Fixes (one PR each; P1 to P8 implemented in this batch, P9 next)
 
 | # | Proposal | Fixes | Value | Effort | Risk |
 | --- | --- | --- | --- | --- | --- |
@@ -119,14 +119,14 @@ an account or a behaviour change that is his to make.
 | P6 | Live time bases: offset pills, screen and face times on reconnect; unique track labels per batch; count voice retries only when tried | F7, F10 | 2 | 1 | low |
 | P7 | Report live capture dying on the laptop (`onExit`), and test the plugin worker with a fake `orca` | F11, coverage | 2 | 2 | low |
 | P8 | Input validation: `limit` and other query numbers; timestamped `.txt` imports keep their timestamps | F15 | 1 | 1 | low |
-| P9 | README rewrite and a "run on server" guide | Docs | 2 | 1 | none |
+| P9 | README rewrite and a "run on server" guide (not done in this batch: next) | Docs | 2 | 1 | none |
 
 ### Additions and new directions
 
 | # | Proposal | Value | Effort | Risk | Status |
 | --- | --- | --- | --- | --- | --- |
-| D1 | **Participation analytics.** Talk time per speaker, interruptions, longest monologue and question count, from the transcript alone (no cloud, no biometrics). Shown in the meeting detail, the memory note and MCP. | 2 | 1 | low | Implemented in this batch |
-| D2 | **Pre-meeting brief.** Before a meeting with a client: the open action items of that client, the last decisions and the last meeting date, from Tulsa's own store and the client's notes. Exposed as MCP `meeting_brief` and shown when a live session starts. | 3 | 2 | low | Implemented in this batch |
+| D1 | **Participation analytics.** Talk time per speaker, interruptions, longest monologue and question count, from the transcript alone (no cloud, no biometrics). Shown in the meeting detail, the panel and MCP. Not in the memory note: it is long-lived and read by agents, and opt-outs can't reach it. | 2 | 1 | low | Implemented in this batch |
+| D2 | **Pre-meeting brief.** Before a meeting with a client: the open action items of that client, the last decisions and the last meeting date, from Tulsa's own store (not the notes in `~/memory`). Exposed as MCP `meeting_brief` and shown on a meeting before it is recorded, where a live session is started. | 3 | 2 | low | Implemented in this batch |
 | D3 | **Commitment tracker across meetings.** When a later meeting mentions an open action item (owner plus key terms), propose "maybe done" or "slipping". Needs an LLM call per meeting, or a careful heuristic, plus a UX decision. | 3 | 3 | medium | For the user |
 | D4 | **Ask your meetings.** Questions over transcripts and notes with citations (MCP `ask`), scoped by client. Uses the existing LLM, and needs a decision on which meetings may be sent to a cloud model for this. | 3 | 2 | medium | For the user |
 
@@ -144,5 +144,6 @@ an account or a behaviour change that is his to make.
 - **F16 and F17.** A stricter token policy, and refusing plain `http` outside loopback and Tailscale. Both change configuration that already works.
 - **F18, client scoping in MCP.** This depends on who will hold MCP tokens.
 - **F19.** Whether notes of deleted or cloud-off meetings may ground future cloud pills.
+- **D1 in the memory note.** Whether per-person talk statistics may go into the long-lived note.
 - **D3 and D4** (above).
 - **Pending from before:** the OpenAI key for pill tuning and latency measurement.
