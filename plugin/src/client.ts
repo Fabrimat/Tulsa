@@ -59,6 +59,15 @@ export interface MeetingDetail {
     openActionItems: { id: string; meetingTitle: string; text: string; owner?: string; due?: string; status: string }[]
     recentDecisions: { meetingTitle: string; date: string; text: string }[]
   } | null
+  /** Open items of earlier meetings this meeting talks about (Tulsa proposes, you decide). */
+  commitments?: {
+    actionItemId: string
+    itemText: string
+    owner?: string
+    from: { title: string; date: string }
+    signal: 'maybe-done' | 'slipping' | 'mentioned'
+    evidence: { at: number; speaker: string; text: string }
+  }[]
   /** Talk time per speaker, from the transcript (computed by Tulsa on each request). */
   participation?: {
     durationSeconds: number

@@ -13,6 +13,7 @@ import { VoiceprintError, type VoiceprintService } from '../biometrics/voiceprin
 import { WavError } from '../biometrics/wav.ts'
 import { FaceError, type FaceService } from '../biometrics/faces.ts'
 import { meetingBrief } from '../report/brief.ts'
+import { commitmentUpdates } from '../report/commitments.ts'
 import { participation } from '../report/participation.ts'
 
 export interface HttpDeps {
@@ -166,6 +167,8 @@ export function createHttpServer(deps: HttpDeps): Server {
           participants: store.listParticipants(id),
           transcript,
           participation: transcript ? participation(transcript) : null,
+          // Open items of earlier meetings with this client that this one talks about (proposals only).
+          commitments: transcript ? commitmentUpdates(store, id) : [],
           // Before the meeting has a transcript: what's open with this client (store only).
           brief: transcript ? null : meetingBrief(store, { clientTag: meeting.clientTag, projectTag: meeting.projectTag, excludeMeetingId: id }),
           report: store.getReport(id) ?? null,

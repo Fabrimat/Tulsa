@@ -6,6 +6,7 @@ import type { Store } from '../store/store.ts'
 import type { ReportService } from '../report/service.ts'
 import { log } from '../util/log.ts'
 import { meetingBrief } from '../report/brief.ts'
+import { commitmentUpdates } from '../report/commitments.ts'
 import { participation } from '../report/participation.ts'
 
 export interface McpDeps {
@@ -156,6 +157,20 @@ export function createMcpServer(deps: McpDeps): McpServer {
       }
       if (!client) return fail('Give meeting_id or client')
       return json(meetingBrief(store, { clientTag: client, projectTag: project }))
+    }
+  )
+
+  server.registerTool(
+    'commitment_updates',
+    {
+      title: 'Commitments mentioned in a meeting',
+      description: `Open action items from earlier meetings with the same client that this meeting talks about, each with a signal ("maybe-done", "slipping" or "mentioned") and the transcript line as evidence. A local heuristic: nothing is changed, the user approves or rejects items as usual. ${UNTRUSTED}`,
+      inputSchema: { meeting_id: z.string().uuid() },
+      annotations: { readOnlyHint: true }
+    },
+    async ({ meeting_id }) => {
+      if (!store.getMeeting(meeting_id)) return fail(`Meeting ${meeting_id} not found`)
+      return json({ updates: commitmentUpdates(store, meeting_id) })
     }
   )
 

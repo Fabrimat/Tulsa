@@ -378,6 +378,29 @@ function Detail() {
         </Card>
       ) : null}
 
+      {d.commitments && d.commitments.length ? (
+        <Card title="Earlier commitments" description="Open action items from earlier meetings that came up here. A guess from the transcript: nothing is changed until you approve or reject the item.">
+          <Stack gap="xs">
+            {d.commitments.map((c) => (
+              <Stack gap="xs">
+                <Row gap="xs" wrap>
+                  <Badge tone={c.signal === 'maybe-done' ? 'success' : c.signal === 'slipping' ? 'warning' : 'neutral'}>
+                    {c.signal === 'maybe-done' ? 'maybe done' : c.signal}
+                  </Badge>
+                  <Text size="sm">
+                    {c.itemText}
+                    {c.owner ? ` (${c.owner})` : ''}, from {c.from.title} ({c.from.date})
+                  </Text>
+                </Row>
+                <Text muted size="xs">
+                  {Math.floor(c.evidence.at / 60)}:{String(Math.floor(c.evidence.at % 60)).padStart(2, '0')} {c.evidence.speaker}: {c.evidence.text}
+                </Text>
+              </Stack>
+            ))}
+          </Stack>
+        </Card>
+      ) : null}
+
       {d.participation && d.participation.speakers.length > 1 ? (
         <Card title="Participation" description="From the transcript only: talk time, longest stretch, questions and interruptions.">
           <Stack gap="xs">

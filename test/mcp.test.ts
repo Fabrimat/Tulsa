@@ -55,6 +55,7 @@ describe('MCP server', () => {
         'action_items',
         'add_person',
         'approve_action_item',
+        'commitment_updates',
         'get_meeting',
         'list_meetings',
         'mark_action_item_surfaced',
@@ -158,7 +159,7 @@ describe('MCP server', () => {
     const client = new Client({ name: 'test', version: '0' })
     await client.connect(b)
     const names = (await client.listTools()).tools.map((t) => t.name).sort()
-    expect(names).toEqual(['action_items', 'get_meeting', 'list_meetings', 'meeting_brief', 'participant_notice', 'people', 'search'])
+    expect(names).toEqual(['action_items', 'commitment_updates', 'get_meeting', 'list_meetings', 'meeting_brief', 'participant_notice', 'people', 'search'])
   })
 })
 
@@ -188,7 +189,7 @@ describe('MCP over HTTP', () => {
       const res = await fetch(url, { method: 'POST', headers: { ...headers, authorization: `Bearer ${token}` }, body })
       expect(res.status).toBe(200)
       const out = (await res.json()) as { result: { tools: unknown[] } }
-      expect(out.result.tools.length).toBe(7) // read-only by default over HTTP
+      expect(out.result.tools.length).toBe(8) // read-only by default over HTTP
     } finally {
       await new Promise((r) => server.close(r))
     }

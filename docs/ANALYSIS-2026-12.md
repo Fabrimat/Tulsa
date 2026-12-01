@@ -127,7 +127,7 @@ an account or a behaviour change that is his to make.
 | --- | --- | --- | --- | --- | --- |
 | D1 | **Participation analytics.** Talk time per speaker, interruptions, longest monologue and question count, from the transcript alone (no cloud, no biometrics). Shown in the meeting detail, the panel and MCP. Not in the memory note: it is long-lived and read by agents, and opt-outs can't reach it. | 2 | 1 | low | Implemented in this batch |
 | D2 | **Pre-meeting brief.** Before a meeting with a client: the open action items of that client, the last decisions and the last meeting date, from Tulsa's own store (not the notes in `~/memory`). Exposed as MCP `meeting_brief` and shown on a meeting before it is recorded, where a live session is started. | 3 | 2 | low | Implemented in this batch |
-| D3 | **Commitment tracker across meetings.** When a later meeting mentions an open action item (owner plus key terms), propose "maybe done" or "slipping". Needs an LLM call per meeting, or a careful heuristic, plus a UX decision. | 3 | 3 | medium | For the user |
+| D3 | **Commitment tracker across meetings.** When a later meeting mentions an open action item (owner plus key terms), propose "maybe done" or "slipping". Needs an LLM call per meeting, or a careful heuristic, plus a UX decision. | 3 | 3 | medium | Second batch: local heuristic, proposals only |
 | D4 | **Ask your meetings.** Questions over transcripts and notes with citations (MCP `ask`), scoped by client. Uses the existing LLM, and needs a decision on which meetings may be sent to a cloud model for this. | 3 | 2 | medium | For the user |
 
 ### For the user (not implemented: decision, account or behaviour change)
