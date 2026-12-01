@@ -7,7 +7,7 @@ import { MIC_LABEL } from '../stt/provider.ts'
 import { log } from '../util/log.ts'
 import { assign, fromBytes, toBytes, type Assignment } from './embedding.ts'
 import type { VoiceEmbedder } from './voice-embedder.ts'
-import { readWav, readWavRange, type PcmAudio } from './wav.ts'
+import { readWavRange, wavInfo } from './wav.ts'
 
 export class VoiceprintError extends Error {
   readonly status: number
@@ -67,7 +67,8 @@ export class VoiceprintService {
     return { meeting, transcript }
   }
 
-  async #audio(meetingId: Id, transcript?: Transcript): Promise<PcmAudio> {
+  /** The meeting's WAV and its format; samples are read per segment, never the whole file. */
+  async #audio(meetingId: Id, transcript?: Transcript): Promise<{ path: string; channels: number; sampleRate: number }> {
     const dir = join(this.#o.store.mediaDir, meetingId)
     const files = await readdir(dir).catch(() => [] as string[])
     // The transcript names its own audio; older transcripts fall back to the first WAV.
@@ -76,26 +77,28 @@ export class VoiceprintService {
     if (!wav) {
       throw new VoiceprintError('Voice identification needs the meeting audio as WAV (the laptop recorder writes it)', 409)
     }
-    return readWav(join(dir, wav))
+    const path = join(dir, wav)
+    return { path, ...(await wavInfo(path)) }
   }
 
   /** The label's speech, from the right channel, capped at maxSeconds. */
-  #speech(audio: PcmAudio, transcript: Transcript, label: string): Float32Array {
+  async #speech(audio: { path: string; channels: number; sampleRate: number }, transcript: Transcript, label: string): Promise<Float32Array> {
     const twoChannel =
-      audio.channels.length >= 2 &&
+      audio.channels >= 2 &&
       (transcript.layout === 'mic-system' || (transcript.layout === undefined && transcript.segments.some((s) => s.speaker === MIC_LABEL)))
-    const channel = twoChannel ? (label === MIC_LABEL ? audio.channels[0]! : audio.channels[1]!) : audio.channels[0]!
+    const channel = twoChannel && label !== MIC_LABEL ? 1 : 0
     const rate = audio.sampleRate
     const max = Math.floor(this.#o.maxSeconds * rate)
     const parts: Float32Array[] = []
     let total = 0
     for (const s of transcript.segments) {
       if (s.speaker !== label || total >= max) continue
-      const from = Math.max(0, Math.floor(s.start * rate))
-      const to = Math.min(channel.length, Math.ceil(s.end * rate), from + (max - total))
-      if (to > from) {
-        parts.push(channel.subarray(from, to))
-        total += to - from
+      const want = Math.min(s.end - s.start, (max - total) / rate)
+      if (want <= 0) continue
+      const r = await readWavRange(audio.path, channel, s.start, s.start + want)
+      if (r.samples.length > 0) {
+        parts.push(r.samples)
+        total += r.samples.length
       }
     }
     const out = new Float32Array(total)
@@ -120,7 +123,7 @@ export class VoiceprintService {
     }
     if (!transcript.segments.some((s) => s.speaker === label)) throw new VoiceprintError(`Unknown speaker label "${label}"`)
     const audio = await this.#audio(meetingId, transcript)
-    const speech = this.#speech(audio, transcript, label)
+    const speech = await this.#speech(audio, transcript, label)
     if (speech.length < this.#o.minSeconds * audio.sampleRate) {
       throw new VoiceprintError(`Speaker ${label} says too little (needs ${this.#o.minSeconds}s)`)
     }
@@ -195,7 +198,7 @@ export class VoiceprintService {
     const embedded: { label: string; embedding: Float32Array }[] = []
     const skipped: string[] = []
     for (const label of labels) {
-      const speech = this.#speech(audio, transcript, label)
+      const speech = await this.#speech(audio, transcript, label)
       if (speech.length < this.#o.minSeconds * audio.sampleRate) skipped.push(label)
       else embedded.push({ label, embedding: await embedder.embed(speech, audio.sampleRate) })
     }

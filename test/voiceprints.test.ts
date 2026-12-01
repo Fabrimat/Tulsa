@@ -191,3 +191,34 @@ describe('readWavRange', () => {
     expect(r.samples[100]).toBeCloseTo(full[8 * RATE + 100]!, 4)
   })
 })
+
+describe('crafted WAV files', () => {
+  it('channels=0, absurd rates and truncated headers are refused quickly, never hang', async () => {
+    const { parseWav, readWavRange, wavInfo } = await import('../src/biometrics/wav.ts')
+    const header = (channels: number, rate: number) => {
+      const b = Buffer.alloc(60)
+      b.write('RIFF', 0, 'ascii')
+      b.writeUInt32LE(52, 4)
+      b.write('WAVE', 8, 'ascii')
+      b.write('fmt ', 12, 'ascii')
+      b.writeUInt32LE(16, 16)
+      b.writeUInt16LE(1, 20)
+      b.writeUInt16LE(channels, 22)
+      b.writeUInt32LE(rate, 24)
+      b.writeUInt16LE(16, 34)
+      b.write('data', 36, 'ascii')
+      b.writeUInt32LE(16, 40)
+      return b
+    }
+    const started = Date.now()
+    expect(() => parseWav(header(0, 16000))).toThrow(/channel count/)
+    expect(() => parseWav(header(2, 1))).toThrow(/sample rate/)
+    const p = join(dir, 'evil.wav')
+    writeFileSync(p, header(0, 16000))
+    await expect(wavInfo(p)).rejects.toThrow(/channel count/)
+    await expect(readWavRange(p, 0, 0, 1)).rejects.toThrow(/channel count/)
+    const trunc = header(2, 16000).subarray(0, 30)
+    expect(() => parseWav(trunc)).toThrow()
+    expect(Date.now() - started).toBeLessThan(1000)
+  })
+})

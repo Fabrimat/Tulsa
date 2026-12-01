@@ -13,6 +13,15 @@ export class WavError extends Error {
   }
 }
 
+/** Limits that keep a crafted file from hanging or exhausting the process. */
+export const WAV_LIMITS = { maxChannels: 8, minRate: 8000, maxRate: 192_000 }
+
+function checkFormat(f: { audioFormat: number; channels: number; sampleRate: number; bits: number }): void {
+  if (f.audioFormat !== 1 || f.bits !== 16) throw new WavError('Only 16-bit PCM WAV is supported')
+  if (!Number.isInteger(f.channels) || f.channels < 1 || f.channels > WAV_LIMITS.maxChannels) throw new WavError('Unsupported channel count')
+  if (f.sampleRate < WAV_LIMITS.minRate || f.sampleRate > WAV_LIMITS.maxRate) throw new WavError('Unsupported sample rate')
+}
+
 /**
  * Minimal reader for 16-bit PCM WAV, the format the laptop recorder writes. Other formats
  * would need ffmpeg, which server does not have on the host, so they are refused clearly.
@@ -28,6 +37,7 @@ export function parseWav(buf: Buffer): PcmAudio {
     let size = buf.readUInt32LE(offset + 4)
     const body = offset + 8
     if (id === 'fmt ') {
+      if (size < 16 || body + 16 > buf.length) throw new WavError('Truncated WAV format chunk')
       format = {
         audioFormat: buf.readUInt16LE(body),
         channels: buf.readUInt16LE(body + 2),
@@ -36,7 +46,7 @@ export function parseWav(buf: Buffer): PcmAudio {
       }
     } else if (id === 'data') {
       if (!format) throw new WavError('WAV data before format')
-      if (format.audioFormat !== 1 || format.bits !== 16) throw new WavError('Only 16-bit PCM WAV is supported')
+      checkFormat(format)
       // ffmpeg writing to a pipe can leave size 0 or 0xFFFFFFFF: read to the end then.
       if (size === 0 || size === 0xffffffff || body + size > buf.length) size = buf.length - body
       const frames = Math.floor(size / (2 * format.channels))
@@ -100,7 +110,12 @@ export async function readWavRange(path: string, channel: number, startSec: numb
     while (offset + 8 <= bytesRead) {
       const id = head.toString('ascii', offset, offset + 4)
       const size = head.readUInt32LE(offset + 4)
-      if (id === 'fmt ') fmt = { channels: head.readUInt16LE(offset + 10), sampleRate: head.readUInt32LE(offset + 12) }
+      if (id === 'fmt ') {
+      if (size < 16 || offset + 24 > bytesRead) throw new WavError('Truncated WAV format chunk')
+      const f = { audioFormat: head.readUInt16LE(offset + 8), channels: head.readUInt16LE(offset + 10), sampleRate: head.readUInt32LE(offset + 12), bits: head.readUInt16LE(offset + 22) }
+      checkFormat(f)
+      fmt = f
+    }
       if (id === 'data') {
         dataStart = offset + 8
         break
@@ -110,7 +125,8 @@ export async function readWavRange(path: string, channel: number, startSec: numb
     if (!fmt || dataStart < 0) throw new WavError('WAV header not found')
     const frameBytes = fmt.channels * 2
     const from = Math.max(0, Math.floor(startSec * fmt.sampleRate))
-    const to = Math.max(from, Math.floor(endSec * fmt.sampleRate))
+    // At most 10 minutes per read: callers read speech segments, never whole recordings.
+    const to = Math.min(Math.max(from, Math.floor(endSec * fmt.sampleRate)), from + 600 * fmt.sampleRate)
     const buf = Buffer.alloc((to - from) * frameBytes)
     const read = (await fh.read(buf, 0, buf.length, dataStart + from * frameBytes)).bytesRead
     const frames = Math.floor(read / frameBytes)
@@ -118,6 +134,31 @@ export async function readWavRange(path: string, channel: number, startSec: numb
     const ch = Math.min(channel, fmt.channels - 1)
     for (let i = 0; i < frames; i++) samples[i] = buf.readInt16LE(i * frameBytes + ch * 2) / 32768
     return { sampleRate: fmt.sampleRate, samples }
+  } finally {
+    await fh.close()
+  }
+}
+
+/** Channel count and sample rate of a 16-bit PCM WAV, from its header only. */
+export async function wavInfo(path: string): Promise<{ channels: number; sampleRate: number }> {
+  const fh = await open(path, 'r')
+  try {
+    const head = Buffer.alloc(4096)
+    const { bytesRead } = await fh.read(head, 0, head.length, 0)
+    if (bytesRead < 12 || head.toString('ascii', 0, 4) !== 'RIFF' || head.toString('ascii', 8, 12) !== 'WAVE') throw new WavError('Not a WAV file')
+    let offset = 12
+    while (offset + 8 <= bytesRead) {
+      const id = head.toString('ascii', offset, offset + 4)
+      const size = head.readUInt32LE(offset + 4)
+      if (id === 'fmt ') {
+        if (size < 16 || offset + 24 > bytesRead) throw new WavError('Truncated WAV format chunk')
+        const f = { audioFormat: head.readUInt16LE(offset + 8), channels: head.readUInt16LE(offset + 10), sampleRate: head.readUInt32LE(offset + 12), bits: head.readUInt16LE(offset + 22) }
+        checkFormat(f)
+        return { channels: f.channels, sampleRate: f.sampleRate }
+      }
+      offset += 8 + size + (size % 2)
+    }
+    throw new WavError('WAV header not found')
   } finally {
     await fh.close()
   }
