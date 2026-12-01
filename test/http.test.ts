@@ -82,8 +82,10 @@ describe('HTTP API', () => {
 
   it('includes participation computed from the transcript', async () => {
     const m = store.createMeeting({ title: 'Synthetic', clientTag: 'internal', settings: { cloudProcessing: false } })
-    const none = (await (await fetch(`${base}/meetings/${m.id}`, { headers: auth })).json()) as { participation: unknown }
+    const none = (await (await fetch(`${base}/meetings/${m.id}`, { headers: auth })).json()) as { participation: unknown; brief: { recentMeetings: unknown[] } | null }
     expect(none.participation).toBeNull()
+    // No transcript yet: the brief is there instead (nothing earlier with this client).
+    expect(none.brief?.recentMeetings).toEqual([])
     store.saveTranscript({
       meetingId: m.id,
       segments: [
@@ -95,6 +97,7 @@ describe('HTTP API', () => {
       createdAt: new Date().toISOString()
     })
     const d = (await (await fetch(`${base}/meetings/${m.id}`, { headers: auth })).json()) as { participation: { speakers: { name?: string; share: number; questions: number }[] } }
+    expect((d as unknown as { brief: unknown }).brief).toBeNull()
     expect(d.participation.speakers.map((s) => [s.name, s.share, s.questions])).toEqual([
       ['Alex Sample', 0.75, 0],
       [undefined, 0.25, 1]

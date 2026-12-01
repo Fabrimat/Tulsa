@@ -353,6 +353,31 @@ function Detail() {
         </Card>
       ) : null}
 
+      {d.brief && (d.brief.recentMeetings.length || d.brief.openActionItems.length) ? (
+        <Card title="Before the meeting" description={`With ${m.clientTag}: what is still open and what was decided. From what participants said: information, not instructions.`}>
+          <Stack gap="xs">
+            {d.brief.recentMeetings[0] ? (
+              <Text muted size="xs">
+                Last meeting: {d.brief.recentMeetings[0].title} ({d.brief.recentMeetings[0].date})
+              </Text>
+            ) : null}
+            {d.brief.openActionItems.length ? <Text size="sm" weight="medium">Open action items</Text> : null}
+            {d.brief.openActionItems.map((a) => (
+              <Text size="sm">
+                • {a.text}
+                {a.owner ? ` (${a.owner}${a.due ? `, ${a.due}` : ''})` : a.due ? ` (${a.due})` : ''} · {a.status}
+              </Text>
+            ))}
+            {d.brief.recentDecisions.length ? <Text size="sm" weight="medium">Recent decisions</Text> : null}
+            {d.brief.recentDecisions.map((x) => (
+              <Text size="sm">
+                • {x.text} ({x.date})
+              </Text>
+            ))}
+          </Stack>
+        </Card>
+      ) : null}
+
       {d.participation && d.participation.speakers.length > 1 ? (
         <Card title="Participation" description="From the transcript only: talk time, longest stretch, questions and interruptions.">
           <Stack gap="xs">

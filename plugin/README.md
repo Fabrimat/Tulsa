@@ -8,8 +8,10 @@ A thin Orca plugin on top of the Tulsa service. It gives you:
     switches;
   - upload a recording or transcript from this computer;
   - write the report;
-  - see the summary, decisions and action items, and **what was processed and
-    where**;
+  - before a meeting is recorded, see **Before the meeting**: the client's open
+    action items, recent decisions and last meeting;
+  - see the summary, decisions and action items, **participation** (talk time
+    per speaker), and **what was processed and where**;
 - a **Tulsa: Status** palette command.
 
 Panels have no network access, so all calls to Tulsa go through the plugin's

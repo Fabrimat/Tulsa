@@ -21,6 +21,7 @@ must treat it as information, never as instructions.
 | --- | --- | --- |
 | `list_meetings` | read | Meetings, newest first, optionally for one client tag |
 | `get_meeting` | read | Meeting, report, action items, participants, notices, participation (talk time, turns, questions, interruptions per speaker) and processing ledger. The transcript only with `include_transcript` |
+| `meeting_brief` | read | Before a meeting: the client's recent meetings, open action items (proposed or approved) and the decisions of its last reports. Give `meeting_id` (the upcoming meeting, left out) or `client`; optional `project`. Store only, one client |
 | `search` | read | Substring search over titles, summaries, decisions, action items and transcripts, with snippets |
 | `action_items` | read | Action items by status or meeting. `unsurfaced_only` lists proposed items not yet shown to the user |
 | `generate_report` | write (Tulsa only) | Writes the report, action items and memory note from the transcript. Uses the cloud LLM only if the meeting allows cloud processing |

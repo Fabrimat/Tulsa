@@ -58,6 +58,7 @@ describe('MCP server', () => {
         'get_meeting',
         'list_meetings',
         'mark_action_item_surfaced',
+        'meeting_brief',
         'participant_notice',
         'people',
         'record_consent',
@@ -157,7 +158,7 @@ describe('MCP server', () => {
     const client = new Client({ name: 'test', version: '0' })
     await client.connect(b)
     const names = (await client.listTools()).tools.map((t) => t.name).sort()
-    expect(names).toEqual(['action_items', 'get_meeting', 'list_meetings', 'participant_notice', 'people', 'search'])
+    expect(names).toEqual(['action_items', 'get_meeting', 'list_meetings', 'meeting_brief', 'participant_notice', 'people', 'search'])
   })
 })
 
@@ -187,9 +188,26 @@ describe('MCP over HTTP', () => {
       const res = await fetch(url, { method: 'POST', headers: { ...headers, authorization: `Bearer ${token}` }, body })
       expect(res.status).toBe(200)
       const out = (await res.json()) as { result: { tools: unknown[] } }
-      expect(out.result.tools.length).toBe(6) // read-only by default over HTTP
+      expect(out.result.tools.length).toBe(7) // read-only by default over HTTP
     } finally {
       await new Promise((r) => server.close(r))
     }
+  })
+})
+
+describe('MCP meeting_brief', () => {
+  it('briefs on one client only, leaving out the upcoming meeting', async () => {
+    const store = memoryStore()
+    seed(store)
+    const other = store.createMeeting({ title: 'Other client sync', clientTag: 'acme-synthetic', settings: { cloudProcessing: false } })
+    store.addActionItem({ meetingId: other.id, text: 'Not for internal' })
+    const next = store.createMeeting({ title: 'Next planning', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const { call } = await connect(store)
+    const r = await call('meeting_brief', { meeting_id: next.id })
+    expect(r.data.recentMeetings.map((m: { title: string }) => m.title)).toEqual(['Synthetic planning'])
+    expect(r.data.openActionItems.map((a: { text: string }) => a.text)).toEqual(['Prepare the changelog'])
+    expect(r.data.recentDecisions.map((d: { text: string }) => d.text)).toEqual(['Freeze on Friday.'])
+    expect((await call('meeting_brief', { client: 'acme-synthetic' })).data.openActionItems).toHaveLength(1)
+    expect((await call('meeting_brief', {})).isError).toBe(true)
   })
 })

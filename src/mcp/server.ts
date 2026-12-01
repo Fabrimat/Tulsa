@@ -5,6 +5,7 @@ import { buildParticipantNotice } from '../privacy/notice.ts'
 import type { Store } from '../store/store.ts'
 import type { ReportService } from '../report/service.ts'
 import { log } from '../util/log.ts'
+import { meetingBrief } from '../report/brief.ts'
 import { participation } from '../report/participation.ts'
 
 export interface McpDeps {
@@ -132,6 +133,29 @@ export function createMcpServer(deps: McpDeps): McpServer {
       return json({
         actionItems: items.map((i) => ({ ...i, meeting: meetingSummary(i.meetingId) }))
       })
+    }
+  )
+
+  server.registerTool(
+    'meeting_brief',
+    {
+      title: 'Brief before a meeting',
+      description: `What to know before the next meeting with a client: its recent meetings, open action items (proposed or approved, not delivered) and the decisions of its last reports. From Tulsa's store only, scoped to that one client. Give meeting_id (the upcoming meeting: its client and project are used, and it is left out) or client. ${UNTRUSTED}`,
+      inputSchema: {
+        meeting_id: z.string().uuid().optional(),
+        client: z.string().min(1).max(64).optional(),
+        project: z.string().min(1).max(64).optional()
+      },
+      annotations: { readOnlyHint: true }
+    },
+    async ({ meeting_id, client, project }) => {
+      if (meeting_id) {
+        const m = store.getMeeting(meeting_id)
+        if (!m) return fail(`Meeting ${meeting_id} not found`)
+        return json(meetingBrief(store, { clientTag: m.clientTag, projectTag: project ?? m.projectTag, excludeMeetingId: m.id }))
+      }
+      if (!client) return fail('Give meeting_id or client')
+      return json(meetingBrief(store, { clientTag: client, projectTag: project }))
     }
   )
 
