@@ -47,6 +47,34 @@ describe('importTranscript', () => {
     expect(t.segments[0]?.speaker).toBe('S1')
   })
 
+  it('keeps the timestamps of timed lines without speaker names', () => {
+    const t = importTranscript('notes.txt', '[00:01] We start with the budget.\n[00:05] Then the hiring plan.\nStill on hiring.\n[1:02:03] Wrap-up.')
+    expect(t.speakerNames).toEqual({})
+    expect(t.segments.map((s) => [s.speaker, s.start, s.end])).toEqual([
+      ['S1', 1, 5],
+      ['S1', 5, 3723],
+      ['S1', 3723, 3723]
+    ])
+    expect(t.segments[1]?.text).toBe('Then the hiring plan. Still on hiring.')
+  })
+
+  it('a timed line without a name keeps the previous speaker', () => {
+    const t = importTranscript('x.txt', '[00:01] Alex Sample: Hello.\n[00:30] Same speaker, later.\n[00:40] Erin Madeup: Hi.')
+    expect(t.segments.map((s) => [s.speaker, s.start])).toEqual([
+      ['S1', 1],
+      ['S1', 30],
+      ['S2', 40]
+    ])
+  })
+
+  it('keeps subtitle cues without speakers apart, with their times', () => {
+    const t = importTranscript('x.vtt', 'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nFirst cue.\n\n00:00:03.500 --> 00:00:05.000\nSecond cue.\n')
+    expect(t.segments.map((s) => [s.start, s.end])).toEqual([
+      [1, 3],
+      [3.5, 5]
+    ])
+  })
+
   it('does not treat URLs as speakers', () => {
     const t = importTranscript('x.txt', 'see https: //example.com for details')
     expect(t.speakerNames).toEqual({})

@@ -78,6 +78,14 @@ function checkAuth(req: IncomingMessage, token: Secret): void {
   if (!timingSafeEqual(digest(given), digest(token.reveal()))) throw new HttpError(401, 'Unauthorized')
 }
 
+/** A whole-number query parameter in [min, max]; anything else is a 400, never a 500. */
+function intParam(raw: string | null, fallback: number, min: number, max: number, name: string): number {
+  if (raw === null || raw === '') return fallback
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n < min || n > max) throw new HttpError(400, `${name} must be a whole number from ${min} to ${max}`)
+  return n
+}
+
 async function readJson(req: IncomingMessage, limit = 1024 * 1024): Promise<unknown> {
   if (!(req.headers['content-type'] ?? '').startsWith('application/json')) {
     throw new HttpError(415, 'Content-Type must be application/json')
@@ -135,7 +143,7 @@ export function createHttpServer(deps: HttpDeps): Server {
     if (parts.length === 1) {
       if (method === 'GET') {
         const client = url.searchParams.get('client') ?? undefined
-        const limit = Number(url.searchParams.get('limit') ?? 50)
+        const limit = intParam(url.searchParams.get('limit'), 50, 1, 500, 'limit')
         return send(res, 200, { meetings: store.listMeetings({ clientTag: client, limit }) })
       }
       if (method === 'POST') {

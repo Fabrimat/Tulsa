@@ -68,6 +68,18 @@ describe('HTTP API', () => {
     expect(list.meetings).toHaveLength(1)
   })
 
+  it('validates the list limit (400, never 500)', async () => {
+    for (let i = 0; i < 3; i++) store.createMeeting({ title: `M${i}`, clientTag: 'internal', settings: { cloudProcessing: false } })
+    for (const bad of ['abc', '0', '-1', '2.5', '501', 'Infinity']) {
+      const r = await fetch(`${base}/meetings?limit=${bad}`, { headers: auth })
+      expect(r.status, bad).toBe(400)
+      expect(((await r.json()) as { error: string }).error).toMatch(/limit/)
+    }
+    const ok = (await (await fetch(`${base}/meetings?limit=2`, { headers: auth })).json()) as { meetings: unknown[] }
+    expect(ok.meetings).toHaveLength(2)
+    expect((await fetch(`${base}/meetings?limit=`, { headers: auth })).status).toBe(200)
+  })
+
   it('requires an explicit cloud choice', async () => {
     const res = await fetch(`${base}/meetings`, {
       method: 'POST',
