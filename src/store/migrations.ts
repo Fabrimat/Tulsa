@@ -127,5 +127,9 @@ export const MIGRATIONS: readonly string[] = [
     text TEXT NOT NULL
   );
   CREATE INDEX screen_descriptions_meeting ON screen_descriptions (meeting_id);
+  `,
+  // 5: provenance of participant links, so biometric ones can be removed on opt-out.
+  `
+  ALTER TABLE participants ADD COLUMN source TEXT;
   `
 ]

@@ -227,7 +227,7 @@ export class IngestService {
     const existing = new Set(store.listParticipants(meetingId).map((p) => p.name))
     for (const name of names) {
       if (!existing.has(name)) {
-        store.addParticipant({ meetingId, name })
+        store.addParticipant({ meetingId, name, source: 'transcript' })
         existing.add(name)
       }
     }

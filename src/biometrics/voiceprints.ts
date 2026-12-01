@@ -207,11 +207,15 @@ export class VoiceprintService {
 
     if (matches.length > 0) {
       const speakerNames = { ...transcript.speakerNames }
-      for (const m of matches) speakerNames[m.label] = m.name
-      store.saveTranscript({ ...transcript, speakerNames })
+      const voiceMatches = { ...(transcript.voiceMatches ?? {}) }
+      for (const m of matches) {
+        speakerNames[m.label] = m.name
+        voiceMatches[m.label] = m.personId
+      }
+      store.saveTranscript({ ...transcript, speakerNames, voiceMatches })
       const linked = new Set(store.listParticipants(meetingId).map((p) => p.personId).filter(Boolean))
       for (const m of matches) {
-        if (!linked.has(m.personId)) store.addParticipant({ meetingId, personId: m.personId, name: m.name })
+        if (!linked.has(m.personId)) store.addParticipant({ meetingId, personId: m.personId, name: m.name, source: 'voiceprint' })
       }
     }
     store.recordProcessing({

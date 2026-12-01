@@ -84,6 +84,8 @@ async function main(argv: string[]): Promise<number> {
           isLive: (id) => liveRef.current?.isLive(id) ?? false
         })
         const { LiveSessions } = await import('../live/session.ts')
+        const swept = await LiveSessions.sweepOrphanFrames(app.store.mediaDir)
+        if (swept) log('info', 'live.orphan_frames_removed', { folders: swept })
         const live = new LiveSessions({
           store: app.store,
           stt: app.live.stt,

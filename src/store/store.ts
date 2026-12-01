@@ -172,9 +172,14 @@ export class Store {
     const m = this.getMeeting(id)
     if (!m) throw new Error(`Meeting ${id} not found`)
     const next = { ...m.settings, ...settings }
-    // Turning face tracking off drops what it produced for this meeting.
+    // Turning a switch off drops what it produced for this meeting.
     if (m.settings.faceTracking && !next.faceTracking) {
       this.db.prepare('DELETE FROM face_appearances WHERE meeting_id = ?').run(id)
+      this.#forgetBiometricIdentity({ meetingId: id, voice: false })
+    }
+    if (m.settings.voiceprints && !next.voiceprints) this.#forgetBiometricIdentity({ meetingId: id, face: false })
+    if (m.settings.screenCapture && !next.screenCapture) {
+      this.db.prepare('DELETE FROM screen_descriptions WHERE meeting_id = ?').run(id)
     }
     this.db
       .prepare('UPDATE meetings SET cloud_processing = ?, voiceprints = ?, face_tracking = ?, screen_capture = ? WHERE id = ?')
@@ -213,14 +218,19 @@ export class Store {
 
   addParticipant(p: Participant): void {
     this.db
-      .prepare('INSERT INTO participants (meeting_id, person_id, name) VALUES (?, ?, ?)')
-      .run(p.meetingId, p.personId ?? null, p.name)
+      .prepare('INSERT INTO participants (meeting_id, person_id, name, source) VALUES (?, ?, ?, ?)')
+      .run(p.meetingId, p.personId ?? null, p.name, p.source ?? null)
   }
 
   listParticipants(meetingId: Id): Participant[] {
     return (
       this.db.prepare('SELECT * FROM participants WHERE meeting_id = ? ORDER BY rowid').all(meetingId) as Row[]
-    ).map((r) => ({ meetingId: str(r.meeting_id), personId: optStr(r.person_id), name: str(r.name) }))
+    ).map((r) => ({
+      meetingId: str(r.meeting_id),
+      personId: optStr(r.person_id),
+      name: str(r.name),
+      source: optStr(r.source) as Participant['source']
+    }))
   }
 
   recordNotified(meetingId: Id, personId: Id, channel: NoticeChannel, note?: string): ParticipantNotice {
@@ -252,6 +262,7 @@ export class Store {
         .run(now, personId)
       // Derived biometric results go with the opt-out, in every meeting.
       this.db.prepare('DELETE FROM face_appearances WHERE person_id = ?').run(personId)
+      this.#forgetBiometricIdentity({ personId })
     } else if (consent === 'given') {
       // Explicit re-consent is the only thing that lifts an opt-out.
       this.db.prepare('UPDATE people SET biometric_opt_out_at = NULL WHERE id = ?').run(personId)
@@ -356,7 +367,9 @@ export class Store {
   deleteTemplatesOf(personId: Id, kind?: BiometricKind): number {
     if (kind === undefined || kind === 'face') {
       this.db.prepare('DELETE FROM face_appearances WHERE person_id = ?').run(personId)
+      this.#forgetBiometricIdentity({ personId, voice: false })
     }
+    if (kind === undefined || kind === 'voiceprint') this.#forgetBiometricIdentity({ personId, face: false })
     const res = kind
       ? this.db.prepare('DELETE FROM biometric_templates WHERE person_id = ? AND kind = ?').run(personId, kind)
       : this.db.prepare('DELETE FROM biometric_templates WHERE person_id = ?').run(personId)
@@ -538,6 +551,35 @@ export class Store {
     return (
       this.db.prepare('SELECT at_ms, text FROM screen_descriptions WHERE meeting_id = ? ORDER BY at_ms').all(meetingId) as Row[]
     ).map((r) => ({ at: Number(r.at_ms), text: str(r.text) }))
+  }
+
+  /**
+   * Removes identities that came from biometrics: speaker names set by voice identification
+   * (Transcript.voiceMatches) and participant links with a voiceprint/face source. Scoped to one
+   * person (opt-out, template deletion) or one meeting (switch turned off).
+   */
+  #forgetBiometricIdentity(scope: { personId?: Id; meetingId?: Id; voice?: boolean; face?: boolean }): void {
+    const voice = scope.voice ?? true
+    const face = scope.face ?? true
+    const sources = [...(voice ? ['voiceprint'] : []), ...(face ? ['face'] : [])]
+    for (const src of sources) {
+      if (scope.personId) this.db.prepare('DELETE FROM participants WHERE person_id = ? AND source = ?').run(scope.personId, src)
+      if (scope.meetingId) this.db.prepare('DELETE FROM participants WHERE meeting_id = ? AND source = ?').run(scope.meetingId, src)
+    }
+    if (!voice) return
+    const rows = (
+      scope.meetingId
+        ? this.db.prepare('SELECT meeting_id FROM transcripts WHERE meeting_id = ?').all(scope.meetingId)
+        : this.db.prepare("SELECT meeting_id FROM transcripts WHERE body LIKE '%voiceMatches%'").all()
+    ) as Row[]
+    for (const r of rows) {
+      const t = this.getTranscript(str(r.meeting_id))
+      if (!t?.voiceMatches) continue
+      const drop = new Set(Object.entries(t.voiceMatches).filter(([, pid]) => !scope.personId || pid === scope.personId).map(([label]) => label))
+      if (drop.size === 0) continue
+      const keep = <V>(o: Record<string, V>) => Object.fromEntries(Object.entries(o).filter(([label]) => !drop.has(label)))
+      this.saveTranscript({ ...t, speakerNames: keep(t.speakerNames), voiceMatches: keep(t.voiceMatches) })
+    }
   }
 
   // ---- search -------------------------------------------------------------

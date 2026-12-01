@@ -137,7 +137,7 @@ export class FaceService {
     const named = appearances.map((a) => ({ ...a, name: this.#store.getPerson(a.personId)?.displayName ?? a.personId }))
     for (const a of named) {
       if (!linked.has(a.personId)) {
-        this.#store.addParticipant({ meetingId, personId: a.personId, name: a.name })
+        this.#store.addParticipant({ meetingId, personId: a.personId, name: a.name, source: 'face' })
         linked.add(a.personId)
       }
     }

@@ -62,6 +62,8 @@ export interface Participant {
   personId?: Id
   /** Name as it appeared in the participant list or transcript. */
   name: string
+  /** How the person was linked: biometric links are removed on opt-out or switch-off. */
+  source?: 'transcript' | 'voiceprint' | 'face'
 }
 
 export type NoticeChannel = 'email' | 'chat' | 'in-person' | 'calendar-invite' | 'other'
@@ -123,6 +125,8 @@ export interface Transcript {
   layout?: 'mixed' | 'mic-system'
   /** File name (in the meeting's media folder) of the audio this transcript was made from. */
   audioFile?: string
+  /** Labels named by voice identification: label -> person. Removed again on opt-out or switch-off. */
+  voiceMatches?: Record<string, Id>
   createdAt: Timestamp
 }
 

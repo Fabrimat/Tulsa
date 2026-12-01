@@ -84,6 +84,23 @@ export class LiveSessions {
     return [...this.#active.keys()]
   }
 
+  /**
+   * Deletes face frames left behind by a crash (live-frames-*, live-batch-* under each meeting).
+   * Call once at startup, before any session runs.
+   */
+  static async sweepOrphanFrames(mediaDir: string): Promise<number> {
+    let removed = 0
+    for (const meeting of await readdir(mediaDir).catch(() => [] as string[])) {
+      for (const f of await readdir(join(mediaDir, meeting)).catch(() => [] as string[])) {
+        if (f.startsWith('live-frames-') || f.startsWith('live-batch-')) {
+          await rm(join(mediaDir, meeting, f), { recursive: true, force: true })
+          removed++
+        }
+      }
+    }
+    return removed
+  }
+
   isLive(meetingId: Id): boolean {
     return this.#active.has(meetingId)
   }
@@ -457,13 +474,15 @@ class LiveSession {
     }
   }
 
-  /** Voice names that still hold: a switch-off or an opt-out removes them at once. */
-  #voiceNames(): Record<string, string> {
-    if (this.#voice.size === 0) return {}
+  /** Voice matches that still hold: a switch-off or an opt-out removes them at once. */
+  #voiceMatches(): Map<string, { personId: Id; name: string }> {
+    if (this.#voice.size === 0) return new Map()
     const eligible = new Set(this.#eligible('voiceprint-match'))
-    const out: Record<string, string> = {}
-    for (const [label, v] of this.#voice) if (eligible.has(v.personId)) out[label] = v.name
-    return out
+    return new Map([...this.#voice].filter(([, v]) => eligible.has(v.personId)))
+  }
+
+  #voiceNames(): Record<string, string> {
+    return Object.fromEntries([...this.#voiceMatches()].map(([label, v]) => [label, v.name]))
   }
 
   #onCameraNames(): string[] {
@@ -561,6 +580,8 @@ class LiveSession {
         meetingId: m.id,
         segments,
         speakerNames: { ...(this.#previous?.speakerNames ?? {}), ...(this.o.ownerName ? { [MIC_LABEL]: this.o.ownerName } : {}), ...this.#voiceNames() },
+        // Provenance, so an opt-out or switch-off can remove these names later.
+        voiceMatches: { ...(this.#previous?.voiceMatches ?? {}), ...Object.fromEntries([...this.#voiceMatches()].map(([l, v]) => [l, v.personId])) },
         producedBy: `stt:${this.o.stt.name}`,
         layout: 'mic-system',
         audioFile: LIVE_WAV,
