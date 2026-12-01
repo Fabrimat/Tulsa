@@ -72,7 +72,8 @@ async function main(argv: string[]): Promise<number> {
         const { installProcessGuards } = await import('../util/process-guards.ts')
         installProcessGuards()
         if (!app.config.apiToken) throw new Error('serve needs TULSA_API_TOKEN (e.g. openssl rand -hex 32)')
-        let liveRef: { isLive(id: string): boolean } | undefined
+        // Filled once the live sessions exist; the HTTP server asks it before deleting a meeting.
+        const liveRef: { current?: { isLive(id: string): boolean } } = {}
         const server = createHttpServer({
           store: app.store,
           ingest: app.ingest,
@@ -80,7 +81,7 @@ async function main(argv: string[]): Promise<number> {
           voiceprints: app.voiceprints,
           faces: app.faces,
           token: app.config.apiToken,
-          isLive: (id) => liveRef?.isLive(id) ?? false
+          isLive: (id) => liveRef.current?.isLive(id) ?? false
         })
         const { LiveSessions } = await import('../live/session.ts')
         const live = new LiveSessions({
@@ -94,7 +95,7 @@ async function main(argv: string[]): Promise<number> {
           memoryRoot: app.config.memoryRoot,
           ownerName: app.config.ownerName
         })
-        liveRef = live
+        liveRef.current = live
         server.on('upgrade', (req, socket, head) => {
           if (!live.handleUpgrade(req, socket, head)) socket.destroy()
         })
