@@ -77,3 +77,43 @@ describe('orphan live frames', () => {
     expect(existsSync(join(media, 'm1', 'live.wav'))).toBe(true)
   })
 })
+
+describe('names removed by an opt-out never come back', () => {
+  it('a live reconnect after an opt-out does not restore the old voice name', async () => {
+    const { createServer } = await import('node:http')
+    const WebSocket = (await import('ws')).default
+    const { FakeStreamingStt } = await import('../src/live/streaming-stt.ts')
+    const { FakePillModel } = await import('../src/live/pill-model.ts')
+    const { Secret } = await import('../src/util/secret.ts')
+    const { FRAME_AUDIO } = await import('../src/live/protocol.ts')
+    const TOKEN = 'R'.repeat(32)
+    const { ada, m } = identified()
+    // The earlier transcript came from a live session (so a reconnect continues it).
+    const t = store.getTranscript(m.id)!
+    store.saveTranscript({ ...t, audioFile: 'live.wav', layout: 'mic-system' })
+    store.recordNotified(m.id, ada.id, 'email')
+    store.recordConsent(m.id, ada.id, 'withdrawn')
+    const live = new LiveSessions({ store, stt: new FakeStreamingStt([{ afterBytes: 6400, speaker: 'S3', start: 0, end: 1, text: 'more' }]), pillModel: new FakePillModel(), token: new Secret(TOKEN) })
+    const server = createServer()
+    server.on('upgrade', (req, socket, head) => {
+      if (!live.handleUpgrade(req, socket, head)) socket.destroy()
+    })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    const ws = new WebSocket(`ws://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}/live`)
+    const msgs: { type: string }[] = []
+    ws.on('message', (d) => msgs.push(JSON.parse(String(d))))
+    await new Promise((r) => ws.once('open', r))
+    ws.send(JSON.stringify({ type: 'hello', token: TOKEN, meetingId: m.id }))
+    while (!msgs.some((x) => x.type === 'ready')) await new Promise((r) => setTimeout(r, 10))
+    ws.send(Buffer.concat([Buffer.from([FRAME_AUDIO]), Buffer.alloc(6400)]))
+    await new Promise((r) => setTimeout(r, 50))
+    ws.send(JSON.stringify({ type: 'stop' }))
+    await new Promise((r) => ws.once('close', r))
+    await live.close()
+    await new Promise((r) => server.close(r))
+    const after = store.getTranscript(m.id)!
+    expect(after.speakerNames.S2).toBeUndefined()
+    expect(after.voiceMatches?.S2).toBeUndefined()
+    expect(after.segments).toHaveLength(2)
+  })
+})
