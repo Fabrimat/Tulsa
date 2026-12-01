@@ -1,5 +1,6 @@
 import { createWriteStream } from 'node:fs'
-import { mkdir, rm } from 'node:fs/promises'
+import { mkdir, readdir, rename, rm } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { basename, extname, join } from 'node:path'
 import { Transform, type Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -23,6 +24,23 @@ export const MEDIA_EXTENSIONS: Record<string, string> = {
   '.mp4': 'video/mp4',
   '.mov': 'video/quicktime',
   '.mkv': 'video/x-matroska'
+}
+
+/** Names Tulsa writes itself in a meeting's media folder; uploads never take them. */
+export const RESERVED_MEDIA_NAMES = new Set(['live.wav'])
+
+/** A free file name in `dir`: `name`, else `name-2`, `name-3`... before the extension. Reserved names are renamed too. */
+export async function freePath(dir: string, name: string): Promise<string> {
+  const taken = new Set(await readdir(dir).catch(() => [] as string[]))
+  for (const n of RESERVED_MEDIA_NAMES) taken.add(n)
+  if (!taken.has(name)) return join(dir, name)
+  const ext = extname(name)
+  const stem = name.slice(0, name.length - ext.length)
+  for (let i = 2; i < 1000; i++) {
+    const candidate = `${stem}-${i}${ext}`
+    if (!taken.has(candidate)) return join(dir, candidate)
+  }
+  throw new UploadError('Too many files with this name in the meeting', 409)
 }
 
 export class UploadError extends Error {
@@ -85,7 +103,10 @@ export class IngestService {
     this.#meeting(meetingId)
     const dir = this.mediaDirOf(meetingId)
     await mkdir(dir, { recursive: true, mode: 0o700 })
-    const path = join(dir, safeFileName(fileName))
+    const path = await freePath(dir, safeFileName(fileName))
+    // Written under a temporary name and renamed only when complete: a failed or partial
+    // upload never replaces or deletes a file that is already there.
+    const part = join(dir, `.${randomUUID()}.part`)
     const limit = this.#deps.maxUploadBytes ?? 2 * 1024 ** 3
     let seen = 0
     const guard = new Transform({
@@ -96,9 +117,10 @@ export class IngestService {
       }
     })
     try {
-      await pipeline(body, guard, createWriteStream(path, { mode: 0o600 }))
+      await pipeline(body, guard, createWriteStream(part, { mode: 0o600, flags: 'wx' }))
+      await rename(part, path)
     } catch (err) {
-      await rm(path, { force: true })
+      await rm(part, { force: true })
       throw err
     }
     return path

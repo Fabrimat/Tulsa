@@ -113,3 +113,24 @@ describe('IngestService with the laptop layout', () => {
     expect(store.listProcessing(m.id)[0]?.detail).toContain('mic-system')
   })
 })
+
+describe('atomic uploads', () => {
+  it('a failed upload with the same name never deletes the earlier file', async () => {
+    const ingest = new IngestService({ store, stt: new FakeSttProvider(), maxUploadBytes: 100 })
+    const m = store.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const first = await ingest.saveUpload(m.id, 'call.wav', Readable.from(Buffer.alloc(50, 1)))
+    await expect(ingest.saveUpload(m.id, 'call.wav', Readable.from(Buffer.alloc(500)))).rejects.toMatchObject({ status: 413 })
+    expect(readFileSync(first)).toEqual(Buffer.alloc(50, 1))
+    const { readdirSync } = await import('node:fs')
+    expect(readdirSync(join(dir, 'media', m.id))).toEqual(['call.wav']) // no leftover .part file
+  })
+
+  it('a second upload with the same name gets a new name; live.wav is reserved', async () => {
+    const ingest = new IngestService({ store, stt: new FakeSttProvider() })
+    const m = store.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const a = await ingest.saveUpload(m.id, 'call.wav', Readable.from(Buffer.alloc(8)))
+    const b = await ingest.saveUpload(m.id, 'call.wav', Readable.from(Buffer.alloc(8)))
+    const c = await ingest.saveUpload(m.id, 'live.wav', Readable.from(Buffer.alloc(8)))
+    expect([a, b, c].map((p) => p.split('/').pop())).toEqual(['call.wav', 'call-2.wav', 'live-2.wav'])
+  })
+})
