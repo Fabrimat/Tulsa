@@ -27,6 +27,8 @@ export interface HttpDeps {
   voiceprints?: VoiceprintService
   /** Enables /meetings/:id/faces/{identify,enroll}. */
   faces?: FaceService
+  /** True while a live session runs for the meeting (deleting it then is refused). */
+  isLive?: (meetingId: string) => boolean
 }
 
 const SettingsSchema = z.object({
@@ -160,6 +162,7 @@ export function createHttpServer(deps: HttpDeps): Server {
         })
       }
       if (method === 'DELETE') {
+        if (deps.isLive?.(id)) throw new HttpError(409, 'A live session is running for this meeting: stop it first')
         await ingest.deleteMeeting(id)
         return send(res, 200, { deleted: id })
       }

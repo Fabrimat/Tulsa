@@ -133,3 +133,16 @@ describe('HTTP upload layout', () => {
     expect(ok.status).toBe(201)
   })
 })
+
+describe('HTTP delete during a live session', () => {
+  it('is refused with 409', async () => {
+    await new Promise((r) => server.close(r))
+    const ingest = new IngestService({ store, stt: new FakeSttProvider() })
+    const m = store.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false } })
+    server = createHttpServer({ store, ingest, token: new Secret(TOKEN), isLive: (id) => id === m.id })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    expect((await fetch(`${base}/meetings/${m.id}`, { method: 'DELETE', headers: auth })).status).toBe(409)
+    expect(store.getMeeting(m.id)).toBeDefined()
+  })
+})

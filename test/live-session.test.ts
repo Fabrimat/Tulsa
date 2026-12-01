@@ -372,3 +372,64 @@ describe('DeepgramStreaming language', () => {
     expect(new DeepgramStreaming({ apiKey: new Secret('k'), language: 'it' }).url()).toContain('language=it')
   })
 })
+
+describe('LiveSessions end and status', () => {
+  let dir: string
+  let store: Store
+  let server: Server
+  let live: LiveSessions
+  let url: string
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'tulsa-live-end-'))
+    store = new Store({ dataDir: dir })
+    live = new LiveSessions({ store, stt: new FakeStreamingStt([{ afterBytes: 6400, speaker: 'S1', start: 0, end: 1, text: 'Hello.' }]), pillModel: new FakePillModel(), token: new Secret(TOKEN) })
+    server = createServer()
+    server.on('upgrade', (req, socket, head) => {
+      if (!live.handleUpgrade(req, socket, head)) socket.destroy()
+    })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    url = `ws://127.0.0.1:${(server.address() as AddressInfo).port}/live`
+  })
+  afterEach(async () => {
+    await live.close()
+    await new Promise((r) => server.close(r))
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  async function session(meetingId: string, audio: number) {
+    const ws = new WebSocket(url)
+    const msgs: ServerMessage[] = []
+    ws.on('message', (d) => msgs.push(JSON.parse(String(d))))
+    await new Promise((r) => ws.once('open', r))
+    ws.send(JSON.stringify({ type: 'hello', token: TOKEN, meetingId }))
+    while (!msgs.some((m) => m.type === 'ready')) await new Promise((r) => setTimeout(r, 10))
+    if (audio) ws.send(Buffer.concat([Buffer.from([FRAME_AUDIO]), Buffer.alloc(audio)]))
+    return { ws, msgs }
+  }
+
+  it('a reconnect that adds no speech keeps the meeting status', async () => {
+    const m = store.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const a = await session(m.id, 6400)
+    a.ws.send(JSON.stringify({ type: 'stop' }))
+    await new Promise((r) => a.ws.once('close', r))
+    store.setMeetingStatus(m.id, 'reported')
+    const b = await session(m.id, 0)
+    expect(store.getMeeting(m.id)?.status).toBe('ingesting')
+    b.ws.send(JSON.stringify({ type: 'stop' }))
+    await new Promise((r) => b.ws.once('close', r))
+    expect(store.getMeeting(m.id)?.status).toBe('reported')
+  })
+
+  it('stop then close finalize once: an immediate reconnect sees the saved transcript', async () => {
+    const m = store.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const a = await session(m.id, 6400)
+    await new Promise((r) => setTimeout(r, 30))
+    a.ws.send(JSON.stringify({ type: 'stop' }))
+    a.ws.close()
+    await new Promise((r) => a.ws.once('close', r))
+    await new Promise((r) => setTimeout(r, 30))
+    expect(live.isLive(m.id)).toBe(false)
+    expect(store.getTranscript(m.id)?.segments).toHaveLength(1)
+  })
+})

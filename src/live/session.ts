@@ -4,7 +4,7 @@ import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { join } from 'node:path'
 import { WebSocketServer, type WebSocket, type RawData } from 'ws'
-import type { Id, Meeting, Transcript, TranscriptSegment } from '../domain/types.ts'
+import type { Id, Meeting, MeetingStatus, Transcript, TranscriptSegment } from '../domain/types.ts'
 import { authorize, ProcessingNotAllowedError, type Authorization } from '../privacy/policy.ts'
 import type { Store } from '../store/store.ts'
 import { MIC_LABEL } from '../stt/provider.ts'
@@ -84,6 +84,10 @@ export class LiveSessions {
     return [...this.#active.keys()]
   }
 
+  isLive(meetingId: Id): boolean {
+    return this.#active.has(meetingId)
+  }
+
   /** Wire to `server.on('upgrade', ...)`. Returns false when the path is not /live. */
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean {
     const url = new URL(req.url ?? '/', 'http://localhost')
@@ -158,6 +162,9 @@ class LiveSession {
   #engine: PillEngine | null = null
   #startedAt = 0
   #started = false
+  #ending: Promise<void> | null = null
+  /** Status before the session, restored when it adds nothing (reconnect, failed start). */
+  #statusBefore: MeetingStatus | null = null
   #pillsPaused = false
   /** Set by LiveSessions: end() waits for start() to settle before it cleans up. */
   starting: Promise<void> = Promise.resolve()
@@ -253,6 +260,7 @@ class LiveSession {
     })
     if (this.#ended) throw new Error('closed during start')
     store.recordProcessing({ meetingId: m.id, step: 'stt', location: stt.location, detail: `${stt.name}, live session` })
+    this.#statusBefore = store.getMeeting(m.id)?.status ?? null
     store.setMeetingStatus(m.id, 'ingesting')
     if (m.settings.faceTracking && this.o.faces) {
       this.#framesDir = await mkdtemp(join(dir, 'live-frames-'))
@@ -507,9 +515,23 @@ class LiveSession {
     this.#pushEvent({ type: 'utterance', at, speaker: u.speaker, name, text: u.text })
   }
 
-  /** Finalizes: WAV header, last results, transcript and ledger. Idempotent. */
-  async end(): Promise<void> {
-    if (this.#ended) return
+  /**
+   * Finalizes: WAV header, last results, transcript and ledger. Single-flight: every caller (stop,
+   * socket close, shutdown) awaits the same finalization, so nobody sees a half-written meeting.
+   */
+  end(): Promise<void> {
+    this.#ending ??= this.#finish()
+    return this.#ending
+  }
+
+  #restoreStatus(): void {
+    const store = this.o.store
+    if (this.#statusBefore && store.getMeeting(this.meeting.id)?.status === 'ingesting') {
+      store.setMeetingStatus(this.meeting.id, this.#statusBefore)
+    }
+  }
+
+  async #finish(): Promise<void> {
     this.#ended = true
     // A close during start must not race the resources start is still opening.
     await this.starting.catch(() => undefined)
@@ -519,6 +541,7 @@ class LiveSession {
     await this.#dropFaceFrames()
     if (this.#policyTimer) clearInterval(this.#policyTimer)
     if (!this.#started) {
+      this.#restoreStatus()
       // Refused or failed before any audio: nothing to finalize but the empty file.
       await this.#stt?.close().catch(() => undefined)
       await this.#wav?.close().catch(() => undefined)
@@ -544,7 +567,7 @@ class LiveSession {
         createdAt: nowIso()
       })
       store.setMeetingStatus(m.id, 'transcribed')
-    } else if (store.getMeeting(m.id)?.status === 'ingesting') store.setMeetingStatus(m.id, 'created')
+    } else this.#restoreStatus()
     if (this.#engine) {
       store.recordProcessing({
         meetingId: m.id,
