@@ -161,8 +161,11 @@ export class LiveCapture {
     return this.#child !== null
   }
 
-  /** `args` come from buildLiveFfmpegArgs() (recorder.ts): raw PCM on stdout. */
-  async start(opts: { ffmpeg: string; args: string[]; connection: LiveConnection }): Promise<void> {
+  /**
+   * `args` come from buildLiveFfmpegArgs() (recorder.ts): raw PCM on stdout. `onExit` reports
+   * ffmpeg stopping on its own later (device unplugged, crash), never a stop() or abort().
+   */
+  async start(opts: { ffmpeg: string; args: string[]; connection: Pick<LiveConnection, 'sendAudio'>; onExit?: (message: string) => void }): Promise<void> {
     if (this.#child) throw new Error('Live capture is already running')
     const child = this.spawner(opts.ffmpeg, opts.args)
     this.#child = child
@@ -180,25 +183,30 @@ export class LiveCapture {
       this.#child = null
       throw new Error(`ffmpeg stopped right away${this.#stderr ? `: ${this.#stderr.trim().split('\n').pop()}` : ''}`)
     }
-    child.once('exit', () => {
+    void exited.then((code) => {
+      if (this.#child !== child) return
       this.#child = null
+      const last = this.#stderr.trim().split('\n').pop()
+      opts.onExit?.(`audio capture stopped (exit ${code ?? 'signal'})${last ? `: ${last}` : ''}`)
     })
   }
 
   async stop(timeoutMs = 5000): Promise<void> {
     const child = this.#child
     if (!child) return
+    // Cleared first, so the exit is not reported as unexpected.
+    this.#child = null
     const exited = new Promise<void>((r) => child.once('exit', () => r()))
     child.stdin?.write('q')
     child.stdin?.end()
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs)
     await exited
     clearTimeout(timer)
-    this.#child = null
   }
 
   abort(): void {
-    this.#child?.kill('SIGKILL')
+    const child = this.#child
     this.#child = null
+    child?.kill('SIGKILL')
   }
 }

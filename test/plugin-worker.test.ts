@@ -1,0 +1,179 @@
+// The plugin worker, driven through a fake `orca` object against the real Tulsa HTTP API and /live.
+// worker.ts only uses `orca/worker` for types, so it loads in plain Node; it is imported through a
+// variable so the root typecheck doesn't need Orca's typings (only the desktop app ships them).
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import type { Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { createApp, type App } from '../src/app.ts'
+import { loadConfig } from '../src/config/config.ts'
+import { createHttpServer } from '../src/http/server.ts'
+import { FakePillModel } from '../src/live/pill-model.ts'
+import { LiveSessions } from '../src/live/session.ts'
+import { FakeStreamingStt } from '../src/live/streaming-stt.ts'
+
+const TOKEN = 'w'.repeat(32)
+type Handler = (input: never) => Promise<unknown> | unknown
+
+/** Just the parts of OrcaWorkerApi the worker uses, recording what it does. */
+function fakeOrca() {
+  const handlers = new Map<string, Handler>()
+  const commands = new Map<string, () => Promise<unknown>>()
+  const settings = new Map<string, unknown>()
+  const secrets = new Map<string, string>()
+  const posts: { topic: string; payload: Record<string, unknown> }[] = []
+  const statusBar: Record<string, unknown>[] = []
+  const orca = {
+    panels: {
+      handle: (name: string, fn: Handler) => void handlers.set(name, fn),
+      post: (topic: string, payload: Record<string, unknown>) => void posts.push({ topic, payload })
+    },
+    commands: { register: (name: string, fn: () => Promise<unknown>) => void commands.set(name, fn) },
+    settings: { get: async (k: string) => settings.get(k), set: async (k: string, v: unknown) => void settings.set(k, v) },
+    secrets: { get: async (k: string) => secrets.get(k) ?? null, set: async (k: string, v: string) => void secrets.set(k, v) },
+    host: {
+      call: async (method: string, args: Record<string, unknown>) => {
+        if (method === 'statusBar.update') statusBar.push(args)
+      }
+    },
+    log: () => undefined
+  }
+  const call = async <T>(name: string, input: unknown = {}): Promise<T> => {
+    const fn = handlers.get(name)
+    if (!fn) throw new Error(`no handler ${name}`)
+    return (await fn(input as never)) as T
+  }
+  return { orca, call, commands, settings, secrets, posts, statusBar }
+}
+
+let dir: string
+let app: App
+let server: Server
+let live: LiveSessions
+let url: string
+let worker: { default: (orca: unknown) => void; deactivate: () => void }
+let o: ReturnType<typeof fakeOrca>
+
+beforeAll(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'tulsa-plugin-worker-'))
+  app = createApp(
+    loadConfig({
+      TULSA_DATA_DIR: join(dir, 'data'),
+      TULSA_MEMORY_ROOT: join(dir, 'memory'),
+      TULSA_STT_PROVIDER: 'fake',
+      TULSA_LLM_PROVIDER: 'fake',
+      TULSA_API_TOKEN: TOKEN
+    })
+  )
+  live = new LiveSessions({
+    store: app.store,
+    stt: new FakeStreamingStt([{ afterBytes: 6400 * 5, speaker: 'S1', start: 0, end: 1, text: 'Synthetic line from the other side.' }]),
+    pillModel: new FakePillModel(),
+    token: app.config.apiToken!
+  })
+  server = createHttpServer({ store: app.store, ingest: app.ingest, report: app.report, token: app.config.apiToken!, isLive: (id) => live.isLive(id) })
+  server.on('upgrade', (req, socket, head) => {
+    if (!live.handleUpgrade(req, socket, head)) socket.destroy()
+  })
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  const workerPath = '../plugin/src/worker.ts'
+  worker = await import(workerPath)
+  o = fakeOrca()
+  worker.default(o.orca)
+})
+afterAll(async () => {
+  worker.deactivate()
+  await live.close()
+  await new Promise((r) => server.close(r))
+  app.close()
+  rmSync(dir, { recursive: true, force: true })
+})
+
+/** An executable "ffmpeg" that runs one of the fixtures with this Node. */
+function fakeFfmpeg(fixture: string): string {
+  const path = join(dir, `ffmpeg-${fixture}`)
+  writeFileSync(path, `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dirname, 'fixtures', fixture)}"\n`)
+  chmodSync(path, 0o755)
+  return path
+}
+
+async function until(cond: () => boolean, ms = 5000) {
+  const t0 = Date.now()
+  while (!cond()) {
+    if (Date.now() - t0 > ms) throw new Error('timeout')
+    await new Promise((r) => setTimeout(r, 20))
+  }
+}
+
+describe('plugin worker setup', () => {
+  it('reports "not set up" until configured, then talks to Tulsa', async () => {
+    expect(await o.call('tulsa.status')).toMatchObject({ hasToken: false, reachable: false })
+    expect(await o.commands.get('tulsa.status')!()).toMatch(/not set up/)
+    await expect(o.call('tulsa.configure', { url: 'ftp://x' })).rejects.toThrow(/http/)
+    await expect(o.call('meetings.list')).rejects.toMatchObject({ code: 'not_configured' })
+    expect(await o.call('tulsa.configure', { url: `${url}/`, token: ` ${TOKEN} ` })).toMatchObject({ hasToken: true, reachable: true })
+    // Stored without the trailing slash; the token goes to secrets, never settings.
+    expect(o.settings.get('url')).toBe(url)
+    expect([...o.settings.values()]).not.toContain(TOKEN)
+    expect(o.secrets.get('apiToken')).toBe(TOKEN)
+  })
+})
+
+describe('plugin worker', () => {
+  beforeAll(async () => {
+    await o.call('tulsa.configure', { url, token: TOKEN })
+  })
+
+  it('creates a meeting and lists it, notifying the panel', async () => {
+    const { meeting } = await o.call<{ meeting: { id: string } }>('meeting.create', {
+      title: 'Synthetic worker run',
+      clientTag: 'internal',
+      settings: { cloudProcessing: false }
+    })
+    const { meetings } = await o.call<{ meetings: { id: string }[] }>('meetings.list')
+    expect(meetings.map((m) => m.id)).toContain(meeting.id)
+    expect(o.posts).toContainEqual({ topic: 'meetings.changed', payload: { id: meeting.id } })
+    expect(await o.commands.get('tulsa.status')!()).toMatch(/1 meeting\(s\)/)
+  })
+
+  it('maps a wrong token to "unauthorized"', async () => {
+    await o.call('tulsa.configure', { token: 'x'.repeat(32) })
+    await expect(o.call('meetings.list')).rejects.toMatchObject({ code: 'unauthorized' })
+    await o.call('tulsa.configure', { token: TOKEN })
+  })
+
+  it.skipIf(process.platform === 'win32')('ends the live session and says why when audio capture dies', async () => {
+    const m = app.store.createMeeting({ title: 'Live worker', clientTag: 'internal', settings: { cloudProcessing: false } })
+    o.settings.set('ffmpegPath', fakeFfmpeg('fake-ffmpeg-dies.mjs'))
+    const started = await o.call<{ live: boolean }>('live.start', { meetingId: m.id })
+    expect(started.live).toBe(true)
+    expect(o.statusBar.at(-1)).toMatchObject({ text: 'Tulsa: recording' })
+    const liveStates = () => o.posts.filter((p) => p.topic === 'live.changed').map((p) => p.payload)
+    const ended = () => liveStates().slice(liveStates().findIndex((s) => s.live === true)).some((s) => s.live === false)
+    await until(ended)
+    const notes = liveStates().map((s) => String(s.note ?? ''))
+    expect(notes.some((n) => /audio capture stopped \(exit 1\): Audio device lost/.test(n))).toBe(true)
+    expect(await o.call('live.status')).toMatchObject({ live: false })
+    // Tulsa wrote what it heard before the capture died.
+    await until(() => app.store.getTranscript(m.id) !== null && !live.isLive(m.id))
+    expect(app.store.getTranscript(m.id)?.segments).toHaveLength(1)
+    expect(o.statusBar.at(-1)).toMatchObject({ text: 'Tulsa' })
+  })
+
+  it.skipIf(process.platform === 'win32')('a normal stop is not reported as a failure', async () => {
+    const m = app.store.createMeeting({ title: 'Live worker 2', clientTag: 'internal', settings: { cloudProcessing: false } })
+    o.settings.set('ffmpegPath', fakeFfmpeg('fake-ffmpeg-pcm.mjs'))
+    const before = o.posts.length
+    await o.call('live.start', { meetingId: m.id })
+    await expect(o.call('live.start', { meetingId: m.id })).rejects.toMatchObject({ code: 'busy' })
+    await expect(o.call('recording.start', { meetingId: m.id })).rejects.toMatchObject({ code: 'busy' })
+    await o.call('live.stop')
+    await until(() => !live.isLive(m.id))
+    await new Promise((r) => setTimeout(r, 100))
+    const notes = o.posts.slice(before).filter((p) => p.topic === 'live.changed').map((p) => String(p.payload.note ?? ''))
+    expect(notes.some((n) => /capture stopped/.test(n))).toBe(false)
+  })
+})

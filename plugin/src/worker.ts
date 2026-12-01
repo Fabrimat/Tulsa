@@ -354,7 +354,17 @@ export default function activate(orca: OrcaWorkerApi): void {
             mic: await setting('micDevice', defaults.mic),
             system: await setting('systemDevice', defaults.system)
           }),
-          connection: conn
+          connection: conn,
+          // ffmpeg died later (device unplugged, crash): say so, and end the session cleanly so
+          // Tulsa writes the transcript instead of the panel showing "live" with no audio.
+          onExit: (message) => {
+            pushLive({ note: `${message}. Live session ended; the transcript so far is saved.` })
+            void (async () => {
+              await screen.stop()
+              await faceFrames.stop()
+              await conn.stop()
+            })()
+          }
         })
       } catch (err) {
         await conn.stop(2000)

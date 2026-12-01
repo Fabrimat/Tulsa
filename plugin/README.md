@@ -34,6 +34,10 @@ Tulsa transcribes the audio live and sends **pills** back. Each pill shows:
 The status bar shows the latest pill. Tulsa never shows OS notifications,
 because they would also appear on a shared screen.
 
+If the audio capture stops on its own (a device unplugged, ffmpeg crashing),
+the panel says so and the live session ends cleanly, so Tulsa keeps what it
+heard.
+
 **Stop live** ends the session. Tulsa keeps the WAV and writes the transcript,
 so the meeting continues as a normal Mode A meeting (report, memory note,
 action items).
@@ -158,6 +162,9 @@ No build step: Orca transpiles `src/*.ts(x)` when it loads them.
 - `src/client.ts` is the HTTP client, with no Orca imports. The main repo's
   test suite (`test/plugin-client.test.ts`) runs it against the real Tulsa
   HTTP API with fake providers. It runs in CI.
+- `src/worker.ts` uses `orca/worker` for types only, so `test/plugin-worker.test.ts`
+  drives it with a fake `orca` object against the real API and `/live`, with a
+  stand-in ffmpeg. It runs in CI.
 - On a machine with the Orca desktop app:
   - `orca plugin types ./plugin` writes `.orca/types`;
   - `npx tsc -p plugin` type-checks the panel and worker;
