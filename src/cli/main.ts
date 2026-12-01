@@ -69,6 +69,8 @@ async function main(argv: string[]): Promise<number> {
   try {
     switch (command) {
       case 'serve': {
+        const { installProcessGuards } = await import('../util/process-guards.ts')
+        installProcessGuards()
         if (!app.config.apiToken) throw new Error('serve needs TULSA_API_TOKEN (e.g. openssl rand -hex 32)')
         const server = createHttpServer({ store: app.store, ingest: app.ingest, report: app.report, voiceprints: app.voiceprints, faces: app.faces, token: app.config.apiToken })
         const { LiveSessions } = await import('../live/session.ts')

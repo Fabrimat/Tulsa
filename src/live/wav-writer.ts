@@ -8,6 +8,8 @@ export class WavWriter {
   #fh: FileHandle | null = null
   #bytes = 0
   #queue: Promise<unknown> = Promise.resolve()
+  /** First write error (disk full, I/O): further writes are skipped, close() still finalizes. */
+  error: Error | null = null
 
   readonly path: string
   readonly sampleRate: number
@@ -45,18 +47,29 @@ export class WavWriter {
   write(pcm: Buffer): void {
     const fh = this.#fh
     if (!fh) return
+    if (this.error) return
     const at = 44 + this.#bytes
     this.#bytes += pcm.length
-    this.#queue = this.#queue.then(() => fh.write(pcm, 0, pcm.length, at))
+    // Never leave a rejected promise unhandled: a write error is recorded, not thrown.
+    this.#queue = this.#queue.then(() =>
+      fh.write(pcm, 0, pcm.length, at).catch((err: unknown) => {
+        this.error ??= err as Error
+      })
+    )
   }
 
   async close(): Promise<void> {
     const fh = this.#fh
     if (!fh) return
     this.#fh = null
-    await this.#queue
-    await fh.write(this.#header(this.#bytes), 0, 44, 0)
-    await fh.close()
+    try {
+      await this.#queue
+      // The header always gets the final size of what was really queued.
+      await fh.write(this.#header(this.#bytes), 0, 44, 0)
+    } finally {
+      await fh.close()
+    }
+    if (this.error) throw this.error
   }
 
   #header(dataBytes: number): Buffer {

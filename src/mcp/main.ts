@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { createApp } from '../app.ts'
+import { installProcessGuards } from '../util/process-guards.ts'
 import type { McpDeps } from './server.ts'
 import { log } from '../util/log.ts'
 import { createMcpHttpServer } from './http.ts'
@@ -11,6 +12,7 @@ import { createMcpServer } from './server.ts'
  * tulsa-mcp http    MCP over streamable HTTP at TULSA_MCP_BIND (default 127.0.0.1:8788)/mcp
  */
 async function main(mode: string | undefined): Promise<void> {
+  installProcessGuards()
   const app = createApp()
   const { config, store } = app
   const deps: McpDeps = {

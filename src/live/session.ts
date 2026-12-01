@@ -28,7 +28,7 @@ import {
   type ServerMessage
 } from './protocol.ts'
 import type { LiveUtterance, StreamingSession, StreamingStt } from './streaming-stt.ts'
-import type { Pill } from './types.ts'
+import type { LiveEvent, Pill } from './types.ts'
 import { WavWriter } from './wav-writer.ts'
 
 export interface LiveOptions {
@@ -158,6 +158,7 @@ class LiveSession {
   #engine: PillEngine | null = null
   #startedAt = 0
   #started = false
+  #pillsPaused = false
   /** Set by LiveSessions: end() waits for start() to settle before it cleans up. */
   starting: Promise<void> = Promise.resolve()
   #ended = false
@@ -235,7 +236,12 @@ class LiveSession {
       ...this.o.engine,
       onPill: (p) => {
         this.#pills.push(p)
-        store.saveLivePill(m.id, p)
+        try {
+          store.saveLivePill(m.id, p)
+        } catch (err) {
+          // e.g. the meeting was deleted mid-session: the pill is still shown, not stored.
+          log('warn', 'live.pill_not_saved', { meetingId: m.id, error: (err as Error).name })
+        }
         this.send({ type: 'pill', pill: p })
       }
     })
@@ -252,7 +258,13 @@ class LiveSession {
       this.#framesDir = await mkdtemp(join(dir, 'live-frames-'))
     }
     if ((m.settings.voiceprints && this.o.voiceprints) || this.#framesDir) {
-      this.#identifyTimer = setInterval(() => void this.#identify(), this.o.identifyEveryMs ?? 60_000)
+      this.#identifyTimer = setInterval(
+        () =>
+          void this.#identify().catch((err: unknown) =>
+            log('warn', 'live.identify_failed', { meetingId: m.id, error: (err as Error).name })
+          ),
+        this.o.identifyEveryMs ?? 60_000
+      )
     }
     // Switches can change during the session: if cloud processing is turned off, stop at once.
     this.#policyTimer = setInterval(() => this.#recheck(), this.o.policyCheckMs ?? 5000)
@@ -321,7 +333,7 @@ class LiveSession {
         if (!text || this.#ended) return
         this.#screenCount++
         this.o.store.saveScreenDescription(this.meeting.id, at, text)
-        void this.#engine?.push({ type: 'screen', at: Date.now() - this.#startedAt, description: text })
+        this.#pushEvent({ type: 'screen', at: Date.now() - this.#startedAt, description: text })
       })
       .catch(() => this.send({ type: 'status', message: 'a screen description failed' }))
       .finally(() => {
@@ -469,6 +481,22 @@ class LiveSession {
     }
   }
 
+  /**
+   * Feeds the pill engine without ever leaving a rejection unhandled. A spent model budget pauses
+   * pills for this session (the transcript keeps going); any other error is logged by name only.
+   */
+  #pushEvent(e: LiveEvent): void {
+    if (!this.#engine || this.#pillsPaused) return
+    this.#engine.push(e).catch((err: unknown) => {
+      if ((err as Error).name === 'BudgetExceededError') {
+        this.#pillsPaused = true
+        this.send({ type: 'status', message: 'the pill model budget is spent: pills are paused, the transcript continues' })
+      } else {
+        log('warn', 'live.pill_failed', { meetingId: this.meeting.id, error: (err as Error).name })
+      }
+    })
+  }
+
   #utterance(u: LiveUtterance): void {
     if (this.#ended) return
     const names = { ...(this.o.store.getTranscript(this.meeting.id)?.speakerNames ?? {}), ...this.#voiceNames() }
@@ -476,7 +504,7 @@ class LiveSession {
     this.#segments.push({ speaker: u.speaker, start: u.start + this.#offset, end: u.end + this.#offset, text: u.text })
     const at = Date.now() - this.#startedAt
     this.send({ type: 'utterance', at, speaker: u.speaker, name, text: u.text })
-    void this.#engine?.push({ type: 'utterance', at, speaker: u.speaker, name, text: u.text })
+    this.#pushEvent({ type: 'utterance', at, speaker: u.speaker, name, text: u.text })
   }
 
   /** Finalizes: WAV header, last results, transcript and ledger. Idempotent. */
