@@ -119,7 +119,7 @@ an account or a behaviour change that is his to make.
 | P6 | Live time bases: offset pills, screen and face times on reconnect; unique track labels per batch; count voice retries only when tried | F7, F10 | 2 | 1 | low |
 | P7 | Report live capture dying on the laptop (`onExit`), and test the plugin worker with a fake `orca` | F11, coverage | 2 | 2 | low |
 | P8 | Input validation: `limit` and other query numbers; timestamped `.txt` imports keep their timestamps | F15 | 1 | 1 | low |
-| P9 | README rewrite and a "run on server" guide (not done in this batch: next) | Docs | 2 | 1 | none |
+| P9 | README rewrite and a "run on server" guide (second batch) | Docs | 2 | 1 | none |
 
 ### Additions and new directions
 

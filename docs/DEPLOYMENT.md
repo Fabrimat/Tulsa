@@ -1,0 +1,182 @@
+# Running Tulsa on server
+
+This page sets Tulsa up as a long-running service on tulsa. It covers:
+- the HTTP API with live sessions, for the Orca plugin;
+- the MCP server over HTTP, for gateways;
+- the optional voice and face pieces.
+
+Everything runs as your user, with systemd **user** units. Nothing here changes
+Tailscale or other self-hosted services: the API only binds to
+server's existing tailnet address.
+
+## 1. Build
+
+```sh
+cd ~/tulsa
+mise install          # Node 24, pnpm 10
+pnpm install
+pnpm check
+pnpm build            # writes dist/
+```
+
+Check free disk first with `df -h /` (the face-analyzer image is about 1 GB).
+
+## 2. Environment file
+
+All configuration lives in `~/.config/tulsa/env`, outside the repo. Start from
+the commented example:
+
+```sh
+mkdir -p ~/.config/tulsa
+cp .env.example ~/.config/tulsa/env
+chmod 600 ~/.config/tulsa/env
+```
+
+Set at least the following.
+
+| Key | Value |
+| --- | --- |
+| `TULSA_BIND` | `<tailnet-host>:8787`. The plugin on the laptop reaches the API here |
+| `TULSA_API_TOKEN` | `openssl rand -hex 32`. Required, also on loopback |
+| `TULSA_STT_PROVIDER`, `DEEPGRAM_API_KEY` | Speech-to-text. Optional `DEEPGRAM_BASE_URL=https://api.eu.deepgram.com` |
+| `TULSA_LLM_PROVIDER`, `ANTHROPIC_API_KEY` | Reports and answers |
+| `OPENAI_API_KEY` | Live pills on GPT-6 Luna (`TULSA_PILL_PROVIDER=auto` picks it when the key is set) |
+| `TULSA_OWNER_NAME` | Your name, for the mic channel of laptop recordings |
+| `TULSA_ORCA_BOT` | The Orca bot that receives proposed action items |
+
+A few rules for this file:
+- Keys live only here. Never put them in the repo, in logs or in a prompt.
+- `~` is expanded by Tulsa itself, so paths like `TULSA_DATA_DIR=~/.local/share/tulsa` work under systemd too.
+- The file is read by both `node --env-file` and systemd's `EnvironmentFile`. Keep one `KEY=value` per line, with no quotes and no inline comments after values.
+
+### Optional: voice and face identification
+
+Both need `TULSA_TEMPLATE_KEY` (`openssl rand -base64 32`), which encrypts the
+templates. Without it, biometrics stay off.
+
+- **Voice:** set `TULSA_VOICE_MODEL` to a sherpa-onnx speaker-embedding model
+  file. `.env.example` says which one.
+- **Faces:** build the container once, then set the analyzer:
+
+  ```sh
+  docker build -t tulsa-face-analyzer:0.1.0 face-analyzer
+  ```
+
+  ```
+  TULSA_FACE_ANALYZER=docker
+  TULSA_FACE_IMAGE=tulsa-face-analyzer:0.1.0
+  ```
+
+  See [face-analyzer/README.md](../face-analyzer/README.md).
+
+### Optional: limits
+
+Every limit is off (0) by default. Choose limits based on your server's capacity. Example:
+
+```
+# 5 GiB per meeting, 100 GiB for all meeting media
+TULSA_QUOTA_MEETING_BYTES=5368709120
+TULSA_QUOTA_TOTAL_BYTES=107374182400
+TULSA_MAX_STT_JOBS=2
+TULSA_MAX_FACE_JOBS=1
+TULSA_MAX_LIVE_SESSIONS=2
+```
+
+The values are yours to pick. They are explained in `.env.example`.
+
+## 3. systemd user units
+
+`~/.config/systemd/user/tulsa.service` runs the HTTP API and live sessions:
+
+```ini
+[Unit]
+Description=Tulsa meeting service (HTTP API and live sessions)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/tulsa
+EnvironmentFile=%h/.config/tulsa/env
+ExecStart=%h/.local/bin/mise exec -- node dist/cli/main.js serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+`~/.config/systemd/user/tulsa-mcp.service` runs MCP over HTTP. You only need it
+for a gateway such as MCP gateway, see [MCP.md](MCP.md):
+
+```ini
+[Unit]
+Description=Tulsa MCP server (streamable HTTP, read-only)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/tulsa
+EnvironmentFile=%h/.config/tulsa/env
+Environment=TULSA_MCP_BIND=127.0.0.1:8788
+ExecStart=%h/.local/bin/mise exec -- node dist/mcp/main.js http
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+Local agents on server (Claude Code, Orca bots) use the stdio transport
+instead: `node dist/mcp/main.js stdio`, started by the agent itself.
+
+Enable and start the units:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now tulsa.service
+loginctl enable-linger "$USER"   # keep user services running without a login session
+```
+
+Check that it runs:
+
+```sh
+systemctl --user status tulsa.service
+journalctl --user -u tulsa.service -f
+curl -s http://<tailnet-host>:8787/health
+```
+
+Logs carry ids, counts and statuses only, never transcript text or keys.
+
+## 4. Connect the laptop
+
+On the laptop, install the Orca plugin and enter the URL
+(`http://tulsa:8787`) and the token. See
+[plugin/README.md](../plugin/README.md). Capture always runs on the laptop,
+never on tulsa.
+
+## 5. Update
+
+```sh
+cd ~/tulsa
+git pull
+pnpm install
+pnpm check && pnpm build
+systemctl --user restart tulsa.service tulsa-mcp.service
+```
+
+Store migrations run on start. They are append-only, so an older database is
+upgraded in place.
+
+## Data and backups
+
+| What | Where |
+| --- | --- |
+| Database and media (recordings, `live.wav`) | `TULSA_DATA_DIR` (default `~/.local/share/tulsa`) |
+| Meeting notes | `TULSA_MEMORY_ROOT` (default `~/memory`) |
+| Keys and settings | `~/.config/tulsa/env` |
+
+Back up the data folder with the service stopped, or copy `tulsa.db` with
+`sqlite3 tulsa.db ".backup ..."`.
+
+Keep `TULSA_TEMPLATE_KEY` with the backup. Without it, the encrypted templates
+can't be read.
+
+Meeting content stays on tulsa: never put it on shared storage or in a repo.
