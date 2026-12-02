@@ -23,7 +23,13 @@ Commands:
   openai-models [--filter luna]           List OpenAI models available to OPENAI_API_KEY
                                           Replay synthetic meetings through the pill engine
 
-Human-only privacy actions (deliberately not available over MCP):
+Human-only actions (deliberately not available over MCP):
+  approve <action-item-id>                Approve a proposed action item
+  reject <action-item-id>                 Reject a proposed action item
+  notified <meeting-id> <person-id> email|chat|in-person|calendar-invite|other
+                                          Record that a person was notified
+  consent <meeting-id> <person-id> given|refused|withdrawn
+                                          Record a consent answer (refused/withdrawn opts out)
   people                                  List people, opt-outs and template metadata
   lift-opt-out <person-id>                Lift a person's biometric opt-out
   voice-enroll <meeting-id> <label> <person-id>
@@ -238,6 +244,35 @@ async function main(argv: string[]): Promise<number> {
           templates: app.store.listTemplates(p.id)
         }))
         console.log(JSON.stringify(people, null, 2))
+        return 0
+      }
+      case 'approve':
+      case 'reject': {
+        // F3: a person at the terminal on tulsa. Agents use the bot flow, with its single-use reference.
+        const [itemId] = positionals
+        if (!itemId) throw new Error(`usage: tulsa ${command} <action-item-id>`)
+        const item = await app.report.decide(itemId, command === 'approve' ? 'approved' : 'rejected')
+        console.log(JSON.stringify({ actionItem: item }, null, 2))
+        return 0
+      }
+      case 'notified': {
+        const [meetingId, personId, channel] = positionals
+        const channels = ['email', 'chat', 'in-person', 'calendar-invite', 'other'] as const
+        if (!meetingId || !personId || !channels.includes(channel as (typeof channels)[number])) {
+          throw new Error(`usage: tulsa notified <meeting-id> <person-id> ${channels.join('|')}`)
+        }
+        if (!app.store.getMeeting(meetingId) || !app.store.getPerson(personId)) throw new Error('meeting or person not found')
+        console.log(JSON.stringify({ notice: app.store.recordNotified(meetingId, personId, channel as (typeof channels)[number]) }, null, 2))
+        return 0
+      }
+      case 'consent': {
+        const [meetingId, personId, answer] = positionals
+        const answers = ['given', 'refused', 'withdrawn'] as const
+        if (!meetingId || !personId || !answers.includes(answer as (typeof answers)[number])) {
+          throw new Error(`usage: tulsa consent <meeting-id> <person-id> ${answers.join('|')}`)
+        }
+        if (!app.store.getMeeting(meetingId) || !app.store.getPerson(personId)) throw new Error('meeting or person not found')
+        console.log(JSON.stringify({ notice: app.store.recordConsent(meetingId, personId, answer as (typeof answers)[number]) }, null, 2))
         return 0
       }
       case 'lift-opt-out': {

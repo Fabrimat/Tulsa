@@ -62,8 +62,6 @@ describe('MCP server', () => {
         'meeting_brief',
         'participant_notice',
         'people',
-        'record_consent',
-        'record_notified',
         'reject_action_item',
         'search'
       ].sort()
@@ -101,15 +99,43 @@ describe('MCP server', () => {
       decided.push(i)
     })
     expect((await call('action_items', { unsurfaced_only: true })).data.actionItems).toHaveLength(1)
-    await call('mark_action_item_surfaced', { id: item.id, ref: 'orca-bot-item:12' })
+    const surfaced = await call('mark_action_item_surfaced', { id: item.id, ref: 'orca-bot-item:12' })
+    const ref = surfaced.data.approval_ref as string
+    expect(ref).toMatch(/^tar_[A-Za-z0-9_-]{32}$/)
     expect((await call('action_items', { unsurfaced_only: true })).data.actionItems).toHaveLength(0)
+    // Issued once: surfacing again (e.g. another agent) gets no reference.
+    const second = await call('mark_action_item_surfaced', { id: item.id, ref: 'orca-bot-item:99' })
+    expect(second.isError).toBe(true)
+    // Only the hash is stored, and listings never show it.
+    expect(JSON.stringify(await call('action_items', {}))).not.toContain(ref)
 
-    const approved = await call('approve_action_item', { id: item.id })
+    const approved = await call('approve_action_item', { id: item.id, approval_ref: ref })
     expect(approved.data.actionItem).toMatchObject({ status: 'approved', proposalRef: 'orca-bot-item:12' })
     expect(decided.map((i) => i.status)).toEqual(['approved'])
-    const again = await call('reject_action_item', { id: item.id })
+    const again = await call('reject_action_item', { id: item.id, approval_ref: ref })
     expect(again.isError).toBe(true)
     expect(again.text).toContain('already approved')
+  })
+
+  it('an agent cannot make up, guess or reuse an approval reference (F3)', async () => {
+    const store = memoryStore()
+    const { m, item } = seed(store)
+    const other = store.addActionItem({ meetingId: m.id, text: 'Another synthetic task' })
+    const { call } = await connect(store)
+    // Never surfaced: no reference exists, anything given is refused.
+    const made = await call('approve_action_item', { id: item.id, approval_ref: 'tar_' + 'A'.repeat(32) })
+    expect(made.isError).toBe(true)
+    expect(store.getActionItem(item.id)?.status).toBe('proposed')
+    const ref = (await call('mark_action_item_surfaced', { id: item.id, ref: 'orca-bot-item:1' })).data.approval_ref as string
+    const otherRef = (await call('mark_action_item_surfaced', { id: other.id, ref: 'orca-bot-item:2' })).data.approval_ref as string
+    // A reference only works for its own item.
+    expect((await call('approve_action_item', { id: other.id, approval_ref: ref })).isError).toBe(true)
+    expect((await call('approve_action_item', { id: item.id, approval_ref: ref.slice(0, -1) + (ref.endsWith('A') ? 'B' : 'A') })).isError).toBe(true)
+    expect((await call('reject_action_item', { id: item.id, approval_ref: ref })).data.actionItem.status).toBe('rejected')
+    // Used once: gone.
+    store.setActionItemStatus(item.id, 'proposed')
+    expect((await call('approve_action_item', { id: item.id, approval_ref: ref })).isError).toBe(true)
+    expect((await call('approve_action_item', { id: other.id, approval_ref: otherRef })).data.actionItem.status).toBe('approved')
   })
 
   it('a failing onDecision hook does not undo the decision', async () => {
@@ -118,37 +144,35 @@ describe('MCP server', () => {
     const { call } = await connect(store, async () => {
       throw new Error('disk full')
     })
-    store.setActionItemStatus(item.id, 'proposed', 'orca-bot-item:1')
-    expect((await call('reject_action_item', { id: item.id })).data.actionItem.status).toBe('rejected')
+    const { approvalRef } = store.issueApprovalRef(item.id, 'orca-bot-item:1')
+    expect((await call('reject_action_item', { id: item.id, approval_ref: approvalRef })).data.actionItem.status).toBe('rejected')
     expect(store.getActionItem(item.id)?.status).toBe('rejected')
   })
 
-  it('handles notices, people, consent and template deletion', async () => {
+  it('handles notices and people; notices and consent are not on MCP (F3)', async () => {
     const store = memoryStore()
     const { m } = seed(store)
-    const { call } = await connect(store)
+    const { client, call } = await connect(store)
     const notice = await call('participant_notice', { meeting_id: m.id, organizer: 'Sam Organizer', contact: 'privacy@example.com' })
     expect(notice.data.notice).toContain('Nothing is sent to cloud services')
     const p = (await call('add_person', { display_name: 'Ada Example' })).data.person
-    expect((await call('record_notified', { meeting_id: m.id, person_id: p.id, channel: 'email' })).data.notice.notifiedAt).toBeTruthy()
     store.saveTemplate({ personId: p.id, kind: 'voiceprint', model: 'fake@1', data: Buffer.from('x') })
-    await call('record_consent', { meeting_id: m.id, person_id: p.id, consent: 'withdrawn' })
+    store.recordConsent(m.id, p.id, 'withdrawn')
     const people = (await call('people')).data.people
     expect(people[0]).toMatchObject({ biometricOptOut: true })
     expect(JSON.stringify(people)).not.toContain('ciphertext')
-    // An agent cannot lift an opt-out.
-    const lift = await call('record_consent', { meeting_id: m.id, person_id: p.id, consent: 'given' })
-    expect(lift.isError).toBe(true)
-    expect(store.biometricOptOuts()).toEqual([p.id])
+    const names = (await client.listTools()).tools.map((t) => t.name)
+    expect(names).not.toContain('record_notified')
+    expect(names).not.toContain('record_consent')
   })
 
   it('only decides items that were surfaced to the user', async () => {
     const store = memoryStore()
     const { item } = seed(store)
     const { call } = await connect(store)
-    const r = await call('approve_action_item', { id: item.id })
+    const r = await call('approve_action_item', { id: item.id, approval_ref: 'tar_never-issued-reference' })
     expect(r.isError).toBe(true)
-    expect(r.text).toContain('never surfaced')
+    expect(r.text).toContain('approval reference')
     expect(store.getActionItem(item.id)?.status).toBe('proposed')
   })
 

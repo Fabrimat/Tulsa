@@ -131,5 +131,10 @@ export const MIGRATIONS: readonly string[] = [
   // 5: provenance of participant links, so biometric ones can be removed on opt-out.
   `
   ALTER TABLE participants ADD COLUMN source TEXT;
+  `,
+  // 6: server-issued, single-use approval references (F3). Only a hash is stored.
+  `
+  ALTER TABLE action_items ADD COLUMN approval_ref_hash TEXT;
+  ALTER TABLE action_items ADD COLUMN approval_ref_issued_at TEXT;
   `
 ]

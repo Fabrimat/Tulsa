@@ -1,3 +1,4 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -460,6 +461,49 @@ export class Store {
     return { ...item, status, proposalRef: proposalRef ?? item.proposalRef, updatedAt }
   }
 
+  /**
+   * F3. Records where a proposed item was surfaced to the user and issues its approval
+   * reference: random, returned once, stored only as a hash. It is issued at most once per
+   * item, so an agent that did not surface the item cannot obtain one later, and cannot
+   * make one up.
+   */
+  issueApprovalRef(id: Id, surfacedAt: string): { item: ActionItem; approvalRef: string } {
+    const r = this.db.prepare('SELECT * FROM action_items WHERE id = ?').get(id) as Row | undefined
+    if (!r) throw new Error(`Action item ${id} not found`)
+    const item = rowToActionItem(r)
+    if (item.status !== 'proposed') throw new Error(`Action item is already ${item.status}`)
+    if (r.approval_ref_issued_at) throw new Error('Action item was already surfaced; its approval reference was issued then')
+    const approvalRef = `tar_${randomBytes(24).toString('base64url')}`
+    const at = nowIso()
+    this.db
+      .prepare('UPDATE action_items SET proposal_ref = ?, approval_ref_hash = ?, approval_ref_issued_at = ?, updated_at = ? WHERE id = ?')
+      .run(surfacedAt, hashRef(approvalRef), at, at, id)
+    return { item: { ...item, proposalRef: surfacedAt, updatedAt: at }, approvalRef }
+  }
+
+  /**
+   * F3. Approves or rejects a proposed item with its approval reference. The reference is
+   * consumed: it can't be used again, for this item or any other.
+   */
+  decideActionItem(id: Id, decision: 'approved' | 'rejected', approvalRef: string): ActionItem {
+    const r = this.db.prepare('SELECT * FROM action_items WHERE id = ?').get(id) as Row | undefined
+    if (!r) throw new Error(`Action item ${id} not found`)
+    const item = rowToActionItem(r)
+    if (item.status !== 'proposed') throw new Error(`Action item is already ${item.status}`)
+    const stored = typeof r.approval_ref_hash === 'string' ? Buffer.from(r.approval_ref_hash, 'hex') : null
+    const given = Buffer.from(hashRef(approvalRef), 'hex')
+    if (!stored || stored.length !== given.length || !timingSafeEqual(stored, given)) {
+      throw new Error('Invalid or already used approval reference')
+    }
+    const at = nowIso()
+    // Conditional update: two concurrent calls with the same reference can't both succeed.
+    const res = this.db
+      .prepare("UPDATE action_items SET status = ?, approval_ref_hash = NULL, updated_at = ? WHERE id = ? AND status = 'proposed' AND approval_ref_hash = ?")
+      .run(decision, at, id, hashRef(approvalRef))
+    if (Number(res.changes) !== 1) throw new Error('Invalid or already used approval reference')
+    return { ...item, status: decision, updatedAt: at }
+  }
+
   // ---- face appearances -------------------------------------------------
 
   /** Replaces the meeting's appearances (re-running identification starts over). */
@@ -708,4 +752,8 @@ function rowToActionItem(r: Row): ActionItem {
     proposalRef: optStr(r.proposal_ref),
     updatedAt: str(r.updated_at)
   }
+}
+
+function hashRef(ref: string): string {
+  return createHash('sha256').update(ref).digest('hex')
 }

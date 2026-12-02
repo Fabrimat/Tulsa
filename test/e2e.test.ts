@@ -66,8 +66,8 @@ describe('Mode A end to end (synthetic data, fake providers)', () => {
 
     const pending = (await call('action_items', { unsurfaced_only: true })).actionItems
     expect(pending).toHaveLength(2)
-    await call('mark_action_item_surfaced', { id: pending[0].id, ref: 'orca-bot-item:1' })
-    await call('approve_action_item', { id: pending[0].id })
+    const surfaced = await call('mark_action_item_surfaced', { id: pending[0].id, ref: 'orca-bot-item:1' })
+    await call('approve_action_item', { id: pending[0].id, approval_ref: surfaced.approval_ref })
 
     const note = readFileSync(join(dir, 'memory', r.notePath), 'utf8')
     expect(note).toContain('status: approved')
