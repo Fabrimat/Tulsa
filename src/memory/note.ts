@@ -8,7 +8,8 @@ import { inlineSafe } from '../util/text.ts'
 /**
  * Distilled meeting note for central memory (the memory index reads the
  * same ~/memory folder). Summary, decisions and action items only: no transcript,
- * no biometric information, no processing details beyond provenance.
+ * no biometric information, no processing details beyond provenance, and no
+ * participation statistics (they stay in Tulsa only: the user, 2026-12-02).
  */
 export function notePath(meeting: Meeting): string {
   const date = meeting.occurredAt.slice(0, 10)

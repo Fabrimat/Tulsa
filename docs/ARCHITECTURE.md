@@ -245,6 +245,13 @@ per-meeting memory switch (the user's decision, 2026-11-30). The client tag in
 the folder and frontmatter makes the notes easy to find, scope and remove by
 hand.
 
+Participation statistics (talk time, turns, questions and interruptions per
+speaker) **stay in Tulsa only** and never go into the note (the user's
+decision, 2026-12-02). They are computed on demand from the transcript, for
+the meeting detail, the panel and MCP `get_meeting`, and are never stored. A
+note lasts a long time and other agents read it, while an opt-out can't reach
+it; per-person statistics there would amount to a profile.
+
 ## Action items as Orca bot items
 
 Orca bots can track items for their owner (`orca bot item add/set`). An item

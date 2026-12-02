@@ -41,3 +41,20 @@ describe('participation', () => {
     expect(p.durationSeconds).toBe(6)
   })
 })
+
+describe('participation stays in Tulsa only (D1)', () => {
+  it('the memory note carries no participation statistics', async () => {
+    const { renderNote } = await import('../src/memory/note.ts')
+    const meeting = {
+      id: '00000000-0000-4000-8000-000000000001',
+      title: 'Synthetic',
+      clientTag: 'internal',
+      occurredAt: '2026-12-01T09:00:00.000Z',
+      createdAt: '2026-12-01T09:00:00.000Z',
+      status: 'reported' as const,
+      settings: { cloudProcessing: false, voiceprints: false, faceTracking: false, screenCapture: false }
+    }
+    const note = renderNote(meeting, { meetingId: meeting.id, summary: 'A summary.', decisions: [], producedBy: 'fake', createdAt: 'now' }, [])
+    expect(note).not.toMatch(/participation|talk time|interruption/i)
+  })
+})

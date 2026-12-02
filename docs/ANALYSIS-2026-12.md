@@ -145,6 +145,6 @@ an account or a behaviour change that is his to make.
 - **F16 and F17** (decided 2026-12-02: implemented with F8). A stricter token policy, and refusing plain `http` outside loopback and Tailscale. Both change configuration that already works.
 - **F18, client scoping in MCP.** This depends on who will hold MCP tokens.
 - **F19.** Whether notes of deleted or cloud-off meetings may ground future cloud pills.
-- **D1 in the memory note.** Whether per-person talk statistics may go into the long-lived note.
+- **D1 in the memory note.** Decided 2026-12-02: no, participation stays in Tulsa only.
 - **D3 and D4** (above).
 - **Pending from before:** the OpenAI key for pill tuning and latency measurement.

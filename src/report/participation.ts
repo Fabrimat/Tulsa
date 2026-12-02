@@ -3,6 +3,7 @@ import type { Transcript } from '../domain/types.ts'
 /**
  * Who talked how much, from the transcript alone: no cloud call, no biometrics. Computed on
  * demand (never stored), so a name removed by an opt-out disappears from it at once.
+ * Never written to the memory note: participation stays in Tulsa only (the user, 2026-12-02).
  */
 export interface SpeakerParticipation {
   /** Transcript label, e.g. "S2" or "M1". */
