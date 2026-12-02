@@ -65,6 +65,8 @@ export interface LiveOptions {
 }
 
 const MAX_FRAME = 64 * 1024
+/** Sockets one address may have open before sending the hello (F16). */
+const MAX_PENDING_PER_ADDRESS = 10
 /** Screenshots are bigger than audio frames. */
 const MAX_SCREEN_FRAME = 1024 * 1024
 /** At most one screen description per this interval. */
@@ -84,6 +86,8 @@ export class LiveSessions {
   readonly #active = new Map<Id, LiveSession>()
   readonly #ending = new Set<Promise<void>>()
   readonly #throttle: AuthThrottle
+  /** Sockets per address still waiting for their hello. */
+  readonly #pending = new Map<string, number>()
 
   constructor(opts: LiveOptions) {
     this.#o = opts
@@ -131,6 +135,12 @@ export class LiveSessions {
       socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n')
       return true
     }
+    // At most a few sockets per address may wait for their hello: otherwise many could be
+    // opened before the block kicks in, each getting one more guess.
+    if ((this.#pending.get(from) ?? 0) >= MAX_PENDING_PER_ADDRESS) {
+      socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n')
+      return true
+    }
     this.#wss.handleUpgrade(req, socket, head, (ws) => this.#accept(ws, from))
     return true
   }
@@ -146,9 +156,22 @@ export class LiveSessions {
       send({ type: 'error', message })
       ws.close(code, message.slice(0, 120))
     }
+    this.#pending.set(from, (this.#pending.get(from) ?? 0) + 1)
+    let counted = true
+    const settle = () => {
+      if (!counted) return
+      counted = false
+      const n = (this.#pending.get(from) ?? 1) - 1
+      if (n > 0) this.#pending.set(from, n)
+      else this.#pending.delete(from)
+    }
+    ws.once('close', settle)
     const timer = setTimeout(() => fail('hello expected', 4001), this.#o.helloTimeoutMs ?? 5000)
     ws.once('message', (data, isBinary) => {
       clearTimeout(timer)
+      settle()
+      // Re-checked here: the address may have been blocked after this socket opened.
+      if (this.#throttle.blocked(from)) return fail('too many failed attempts', 4029)
       if (isBinary) return fail('hello expected', 4001)
       let msg: ClientMessage
       try {

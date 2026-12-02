@@ -216,6 +216,29 @@ describe('LiveSessions over WebSocket', () => {
     await expect(blocked.opened).rejects.toThrow(/429/)
   })
 
+  it('a socket opened before the block cannot keep guessing, and pending sockets per address are capped (F16)', async () => {
+    const { AuthThrottle } = await import('../src/util/throttle.ts')
+    await start(new FakeStreamingStt(), { throttle: new AuthThrottle({ maxFailures: 1 }), helloTimeoutMs: 2000 })
+    const m = store.createMeeting({ title: 'a', clientTag: 'internal', settings: { cloudProcessing: false } })
+    // Opened while the address is still fine, hello sent later.
+    const early = client(null)
+    await early.opened
+    const bad = client({ type: 'hello', token: 'w'.repeat(32), meetingId: m.id })
+    await bad.closed
+    early.ws.send(JSON.stringify({ type: 'hello', token: TOKEN, meetingId: m.id }))
+    await early.closed
+    expect(early.code()).toBe(4029)
+    await live.close()
+    await new Promise((r) => server.close(r))
+    // Cap: the 11th silent socket from one address is refused.
+    await start(new FakeStreamingStt(), { helloTimeoutMs: 2000 })
+    const silent = Array.from({ length: 10 }, () => client(null))
+    await Promise.all(silent.map((c) => c.opened))
+    await expect(client(null).opened).rejects.toThrow(/429/)
+    for (const c of silent) c.ws.close()
+    await Promise.all(silent.map((c) => c.closed))
+  })
+
   it('refuses sessions over the limit or the disk quota (both off by default)', async () => {
     await start(new FakeStreamingStt(), { maxSessions: 1, quota: new DiskQuota({ mediaDir: store.mediaDir, totalBytes: 10 }) })
     const a = store.createMeeting({ title: 'a', clientTag: 'internal', settings: { cloudProcessing: false } })
