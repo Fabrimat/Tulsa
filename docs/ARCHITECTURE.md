@@ -261,8 +261,11 @@ items; a dedicated Orca bot (for example `meetings`) pulls them:
    it records the item reference in Tulsa (`ActionItemSink` /
    `OrcaBotItemSink`, run in the bot's process).
 3. the user answers on the item. The bot relays the answer to Tulsa
-   (`approve_action_item` / `reject_action_item`), and Tulsa records `approved`
-   or `rejected`.
+   (`approve_action_item` / `reject_action_item`, with the single-use
+   `approval_ref` that Tulsa issued once when the item was surfaced), and Tulsa
+   records `approved` or `rejected`. At the terminal, `tulsa approve` and
+   `tulsa reject` do the same. Notices and consent answers are recorded only by
+   a person, in the plugin or the CLI, never over MCP.
 4. Only approved items may go to agents or ClickUp, and that step is still
    explicit and separate.
 
@@ -272,7 +275,7 @@ The sink is an adapter with a fake for tests.
 
 It exposes read tools over the store (`list_meetings`, `get_meeting` with the
 processing ledger, `search`, `action_items`, `participant_notice`, `people`) and
-a few writes that stay inside Tulsa: approval relay, surfaced-item references,
+a few writes that stay inside Tulsa: approval relay (with a single-use reference), surfaced-item references,
 notices, consent and template deletion. It runs over stdio for local agents and
 over stateless streamable HTTP for gateways. Details and setup are in
 [MCP.md](MCP.md).

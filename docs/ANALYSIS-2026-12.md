@@ -138,6 +138,7 @@ an account or a behaviour change that is his to make.
   - (c) keep as is.
 
   Recommendation: (b) for approvals and (a) for notices and consent.
+  **Decided 2026-12-02: implemented as recommended.**
 - **F8, scoped tokens.** Separate tokens for MCP (read), the API and live, plus an admin token for opt-out lifting. This changes how MCP gateway and the plugin are configured.
 - **F9, window-accurate capture on Linux** (second batch: done with `-window_id`; still to test on his Xorg session). Use `x11grab -window_id` and re-locate the window every few seconds. It needs testing on his Xorg session, and pausing when the window is covered is a UX choice.
 - **F14, quotas** (second batch: the keys exist, all off by default; he picks the values). Disk quota per meeting and in total, and a concurrency limit for Docker and STT. The values are his.
