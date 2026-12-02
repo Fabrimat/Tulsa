@@ -276,7 +276,7 @@ The sink is an adapter with a fake for tests.
 It exposes read tools over the store (`list_meetings`, `get_meeting` with the
 processing ledger, `search`, `action_items`, `participant_notice`, `people`) and
 a few writes that stay inside Tulsa: approval relay (with a single-use reference), surfaced-item references,
-notices, consent and template deletion. It runs over stdio for local agents and
+and person records. Notices, consent and template deletion are for a person (plugin or CLI). It runs over stdio for local agents and
 over stateless streamable HTTP for gateways. Details and setup are in
 [MCP.md](MCP.md).
 
