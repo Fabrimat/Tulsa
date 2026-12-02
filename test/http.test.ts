@@ -68,6 +68,42 @@ describe('HTTP API', () => {
     expect(list.meetings).toHaveLength(1)
   })
 
+  it('validates the list limit (400, never 500)', async () => {
+    for (let i = 0; i < 3; i++) store.createMeeting({ title: `M${i}`, clientTag: 'internal', settings: { cloudProcessing: false } })
+    for (const bad of ['abc', '0', '-1', '2.5', '501', 'Infinity']) {
+      const r = await fetch(`${base}/meetings?limit=${bad}`, { headers: auth })
+      expect(r.status, bad).toBe(400)
+      expect(((await r.json()) as { error: string }).error).toMatch(/limit/)
+    }
+    const ok = (await (await fetch(`${base}/meetings?limit=2`, { headers: auth })).json()) as { meetings: unknown[] }
+    expect(ok.meetings).toHaveLength(2)
+    expect((await fetch(`${base}/meetings?limit=`, { headers: auth })).status).toBe(200)
+  })
+
+  it('includes participation computed from the transcript', async () => {
+    const m = store.createMeeting({ title: 'Synthetic', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const none = (await (await fetch(`${base}/meetings/${m.id}`, { headers: auth })).json()) as { participation: unknown; brief: { recentMeetings: unknown[] } | null }
+    expect(none.participation).toBeNull()
+    // No transcript yet: the brief is there instead (nothing earlier with this client).
+    expect(none.brief?.recentMeetings).toEqual([])
+    store.saveTranscript({
+      meetingId: m.id,
+      segments: [
+        { speaker: 'S1', start: 0, end: 30, text: 'Synthetic opening.' },
+        { speaker: 'S2', start: 30, end: 40, text: 'A question?' }
+      ],
+      speakerNames: { S1: 'Alex Sample' },
+      producedBy: 'import:txt',
+      createdAt: new Date().toISOString()
+    })
+    const d = (await (await fetch(`${base}/meetings/${m.id}`, { headers: auth })).json()) as { participation: { speakers: { name?: string; share: number; questions: number }[] } }
+    expect((d as unknown as { brief: unknown }).brief).toBeNull()
+    expect(d.participation.speakers.map((s) => [s.name, s.share, s.questions])).toEqual([
+      ['Alex Sample', 0.75, 0],
+      [undefined, 0.25, 1]
+    ])
+  })
+
   it('requires an explicit cloud choice', async () => {
     const res = await fetch(`${base}/meetings`, {
       method: 'POST',
@@ -121,5 +157,48 @@ describe('HTTP hardening', () => {
       body: JSON.stringify({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false } })
     })
     expect(res.status).toBe(415)
+  })
+})
+
+describe('HTTP upload layout', () => {
+  it('accepts layout=mic-system and rejects unknown layouts', async () => {
+    const m = store.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const bad = await fetch(`${base}/meetings/${m.id}/upload?filename=a.wav&layout=weird`, { method: 'POST', headers: auth, body: Buffer.alloc(16) })
+    expect(bad.status).toBe(400)
+    const ok = await fetch(`${base}/meetings/${m.id}/upload?filename=a.wav&layout=mic-system`, { method: 'POST', headers: auth, body: Buffer.alloc(16) })
+    expect(ok.status).toBe(201)
+  })
+})
+
+describe('HTTP delete during a live session', () => {
+  it('is refused with 409', async () => {
+    await new Promise((r) => server.close(r))
+    const ingest = new IngestService({ store, stt: new FakeSttProvider() })
+    const m = store.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false } })
+    server = createHttpServer({ store, ingest, token: new Secret(TOKEN), isLive: (id) => id === m.id })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    expect((await fetch(`${base}/meetings/${m.id}`, { method: 'DELETE', headers: auth })).status).toBe(409)
+    expect(store.getMeeting(m.id)).toBeDefined()
+  })
+})
+
+describe('HTTP roles and throttling (F8, F16)', () => {
+  it('deleting a meeting needs the admin token when one is set; failures get throttled', async () => {
+    const { AuthThrottle } = await import('../src/util/throttle.ts')
+    const ADMIN = 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7'
+    const s2 = createHttpServer({ store, ingest: new IngestService({ store, stt: new FakeSttProvider() }), token: new Secret(TOKEN), adminToken: new Secret(ADMIN), throttle: new AuthThrottle({ maxFailures: 3 }) })
+    await new Promise<void>((r) => s2.listen(0, '127.0.0.1', r))
+    const b2 = `http://127.0.0.1:${(s2.address() as AddressInfo).port}`
+    const m = store.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const asApi = await fetch(`${b2}/meetings/${m.id}`, { method: 'DELETE', headers: auth })
+    expect(asApi.status).toBe(403)
+    expect(store.getMeeting(m.id)).toBeDefined()
+    expect((await fetch(`${b2}/meetings`, { headers: { authorization: `Bearer ${ADMIN}` } })).status).toBe(200)
+    expect((await fetch(`${b2}/meetings/${m.id}`, { method: 'DELETE', headers: { authorization: `Bearer ${ADMIN}` } })).status).toBe(200)
+    for (let i = 0; i < 3; i++) expect((await fetch(`${b2}/meetings`, { headers: { authorization: 'Bearer wrong' } })).status).toBe(401)
+    // Blocked now, even with the right token.
+    expect((await fetch(`${b2}/meetings`, { headers: auth })).status).toBe(429)
+    await new Promise((r) => s2.close(r))
   })
 })

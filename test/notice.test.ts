@@ -9,7 +9,7 @@ const base: Meeting = {
   occurredAt: '2026-11-30T09:00:00.000Z',
   createdAt: '2026-11-29T09:00:00.000Z',
   status: 'created',
-  settings: { cloudProcessing: false, voiceprints: false, faceTracking: false }
+  settings: { cloudProcessing: false, voiceprints: false, faceTracking: false, screenCapture: false }
 }
 const opts = { organizer: 'Sam Organizer', contact: 'privacy@example.com' }
 
@@ -23,7 +23,7 @@ describe('buildParticipantNotice', () => {
 
   it('names cloud processors and biometric processing when enabled', () => {
     const text = buildParticipantNotice(
-      { ...base, settings: { cloudProcessing: true, voiceprints: true, faceTracking: true } },
+      { ...base, settings: { cloudProcessing: true, voiceprints: true, faceTracking: true, screenCapture: true } },
       { ...opts, cloudProcessors: ['Deepgram (EU)', 'Anthropic Claude'], retention: '90 days' }
     )
     expect(text).toContain('Deepgram (EU) and Anthropic Claude')

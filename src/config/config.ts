@@ -2,6 +2,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import { Secret } from '../util/secret.ts'
+import { checkBindHost, resolveTokens, type TokenSet } from './tokens.ts'
 
 /**
  * Configuration comes only from the environment (for example a systemd
@@ -13,14 +14,38 @@ const EnvSchema = z.object({
   TULSA_MEMORY_ROOT: z.string().optional(),
   TULSA_BIND: z.string().default('127.0.0.1:8787'),
   TULSA_API_TOKEN: z.string().min(16).optional(),
+  // Role tokens (F8). Unset: TULSA_API_TOKEN serves every role (migration path).
+  TULSA_LIVE_TOKEN: z.string().optional(),
+  TULSA_MCP_TOKEN: z.string().optional(),
+  TULSA_ADMIN_TOKEN: z.string().optional(),
   TULSA_TEMPLATE_KEY: z.string().optional(),
   TULSA_STT_PROVIDER: z.enum(['deepgram', 'fake']).default('deepgram'),
-  TULSA_LLM_PROVIDER: z.enum(['anthropic', 'fake']).default('anthropic'),
+  TULSA_LLM_PROVIDER: z.enum(['anthropic', 'openai', 'fake']).default('anthropic'),
+  TULSA_PILL_PROVIDER: z.enum(['auto', 'openai', 'anthropic', 'fake']).default('auto'),
+  OPENAI_API_KEY: z.string().optional(),
+  TULSA_OPENAI_MODEL: z.string().default('gpt-6-luna'),
   TULSA_ANTHROPIC_MODEL: z.string().optional(),
   TULSA_ORCA_BOT: z.string().optional(),
+  TULSA_OWNER_NAME: z.string().max(120).optional(),
+  TULSA_VOICE_MODEL: z.string().optional(),
+  TULSA_VOICE_THRESHOLD: z.coerce.number().min(0).max(1).default(0.6),
+  TULSA_LIVE_LANGUAGE: z.string().regex(/^[a-z]{2,3}(-[A-Za-z]{2,4})?$|^multi$/).default('multi'),
+  TULSA_PILL_MODEL: z.string().optional(),
+  TULSA_PILL_EFFORT: z.enum(['low', 'medium', 'high']).default('low'),
+  TULSA_FACE_ANALYZER: z.enum(['fake', 'docker']).optional(),
+  TULSA_FACE_IMAGE: z.string().default('tulsa-face-analyzer:0.1.0'),
+  TULSA_FACE_FPS: z.coerce.number().min(0.1).max(10).default(1),
+  TULSA_FACE_THRESHOLD: z.coerce.number().min(0).max(1).default(0.6),
   DEEPGRAM_API_KEY: z.string().optional(),
   DEEPGRAM_BASE_URL: z.string().url().default('https://api.deepgram.com'),
-  ANTHROPIC_API_KEY: z.string().optional()
+  ANTHROPIC_API_KEY: z.string().optional(),
+  // Limits (F14). 0 means no limit, which is the default: today's behaviour.
+  TULSA_MAX_UPLOAD_BYTES: z.coerce.number().int().min(1).default(2 * 1024 ** 3),
+  TULSA_QUOTA_MEETING_BYTES: z.coerce.number().int().min(0).default(0),
+  TULSA_QUOTA_TOTAL_BYTES: z.coerce.number().int().min(0).default(0),
+  TULSA_MAX_STT_JOBS: z.coerce.number().int().min(0).default(0),
+  TULSA_MAX_FACE_JOBS: z.coerce.number().int().min(0).default(0),
+  TULSA_MAX_LIVE_SESSIONS: z.coerce.number().int().min(0).default(0)
 })
 
 export interface TulsaConfig {
@@ -28,12 +53,36 @@ export interface TulsaConfig {
   /** Root of the local memory folder (default ~/memory). */
   memoryRoot: string
   bind: { host: string; port: number }
+  /** The HTTP API token (`tokens.api`), kept for callers that only need that one. */
   apiToken?: Secret
+  /** One token per role; undefined when no token is configured. */
+  tokens?: TokenSet
   templateKey?: Secret
   stt: { provider: 'deepgram' | 'fake'; deepgramKey?: Secret; deepgramBaseUrl: string }
-  llm: { provider: 'anthropic' | 'fake'; anthropicKey?: Secret; model?: string }
+  llm: { provider: 'anthropic' | 'openai' | 'fake'; anthropicKey?: Secret; model?: string }
+  /** OpenAI: the user's choice for live pills (GPT-6 Luna) and an optional report provider. */
+  openai: { apiKey?: Secret; model: string }
   /** Orca bot that receives proposed action items as bot items. */
   orcaBot?: string
+  /** Display name of the person recording (the mic channel of laptop recordings). */
+  ownerName?: string
+  /** Speaker-embedding ONNX model for voiceprints, or "fake" for demos. Unset: voiceprints off. */
+  voice: { model?: string; threshold: number }
+  /** Mode B streaming speech-to-text language ("multi" or a code such as "it"). */
+  liveLanguage: string
+  /** Mode B pill decisions: model id (default: the report model) and effort. */
+  pills: { provider: 'auto' | 'openai' | 'anthropic' | 'fake'; model?: string; effort: 'low' | 'medium' | 'high' }
+  /** Face analyzer: "docker" (the face-analyzer container) or "fake". Unset: faces off. */
+  face: { analyzer?: 'fake' | 'docker'; threshold: number; image: string; fps: number }
+  /** Resource limits. Every 0 means "no limit" (the default). */
+  limits: {
+    maxUploadBytes: number
+    meetingMediaBytes: number
+    totalMediaBytes: number
+    sttJobs: number
+    faceJobs: number
+    liveSessions: number
+  }
 }
 
 function expandHome(p: string): string {
@@ -53,7 +102,9 @@ const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost'])
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): TulsaConfig {
   const e = EnvSchema.parse(env)
   const bind = parseBind(e.TULSA_BIND)
-  if (!LOOPBACK.has(bind.host) && !e.TULSA_API_TOKEN) {
+  checkBindHost(bind.host, 'TULSA_BIND')
+  const tokens = resolveTokens(env)
+  if (!LOOPBACK.has(bind.host) && !tokens) {
     throw new Error('TULSA_API_TOKEN is required when TULSA_BIND is not loopback')
   }
   const secret = (v: string | undefined) => (v ? new Secret(v) : undefined)
@@ -61,7 +112,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TulsaConfig {
     dataDir: resolve(expandHome(e.TULSA_DATA_DIR ?? '~/.local/share/tulsa')),
     memoryRoot: resolve(expandHome(e.TULSA_MEMORY_ROOT ?? '~/memory')),
     bind,
-    apiToken: secret(e.TULSA_API_TOKEN),
+    apiToken: tokens?.api,
+    tokens,
     templateKey: secret(e.TULSA_TEMPLATE_KEY),
     stt: {
       provider: e.TULSA_STT_PROVIDER,
@@ -73,6 +125,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TulsaConfig {
       anthropicKey: secret(e.ANTHROPIC_API_KEY),
       model: e.TULSA_ANTHROPIC_MODEL
     },
-    orcaBot: e.TULSA_ORCA_BOT
+    orcaBot: e.TULSA_ORCA_BOT,
+    ownerName: e.TULSA_OWNER_NAME,
+    liveLanguage: e.TULSA_LIVE_LANGUAGE,
+    openai: { apiKey: secret(e.OPENAI_API_KEY), model: e.TULSA_OPENAI_MODEL },
+    pills: { provider: e.TULSA_PILL_PROVIDER, model: e.TULSA_PILL_MODEL, effort: e.TULSA_PILL_EFFORT },
+    face: { analyzer: e.TULSA_FACE_ANALYZER, threshold: e.TULSA_FACE_THRESHOLD, image: e.TULSA_FACE_IMAGE, fps: e.TULSA_FACE_FPS },
+    voice: { model: e.TULSA_VOICE_MODEL ? expandHome(e.TULSA_VOICE_MODEL) : undefined, threshold: e.TULSA_VOICE_THRESHOLD },
+    limits: {
+      maxUploadBytes: e.TULSA_MAX_UPLOAD_BYTES,
+      meetingMediaBytes: e.TULSA_QUOTA_MEETING_BYTES,
+      totalMediaBytes: e.TULSA_QUOTA_TOTAL_BYTES,
+      sttJobs: e.TULSA_MAX_STT_JOBS,
+      faceJobs: e.TULSA_MAX_FACE_JOBS,
+      liveSessions: e.TULSA_MAX_LIVE_SESSIONS
+    }
   }
 }

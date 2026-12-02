@@ -1,0 +1,20 @@
+{
+  "name": "smalltalk-silence",
+  "language": "en",
+  "client": "internal",
+  "durationSec": 900,
+  "events": [
+    { "at": 5, "speaker": "M1", "text": "Hi, can you hear me?" },
+    { "at": 10, "speaker": "S1", "text": "Yes, loud and clear." },
+    { "at": 40, "speaker": "S1", "text": "How was the weekend?" },
+    { "at": 55, "speaker": "M1", "text": "Rainy, we stayed in and watched a film." },
+    { "at": 120, "speaker": "S2", "text": "The coffee machine on the second floor is finally fixed." },
+    { "at": 200, "speaker": "S1", "text": "Did anyone see the match yesterday?" },
+    { "at": 260, "speaker": "M1", "text": "Only the second half, it was a good game." },
+    { "at": 400, "speaker": "S2", "text": "My internet keeps dropping today, sorry about that." },
+    { "at": 600, "speaker": "S1", "text": "No problem, it happens." },
+    { "at": 800, "speaker": "M1", "text": "Alright, see you all next week." }
+  ],
+  "expected": [],
+  "forbidden": []
+}

@@ -5,8 +5,8 @@ transcript with speakers, a report (summary, decisions, action items), a
 distilled note in central memory, and action items proposed to the user as Orca
 bot items. Nothing goes to agents or external tools until he approves it.
 
-This document covers Mode A (after the meeting). Mode B (live copilot) is in
-[ROADMAP.md](ROADMAP.md).
+This document covers Mode A (after the meeting). Mode B (the live copilot) is
+designed in [MODE-B.md](MODE-B.md).
 
 ## Principles
 
@@ -90,6 +90,12 @@ upload/import ─► Meeting (client tag, settings) ─► Transcript (segments,
      locally.
    - *Transcribe* audio or video through the `SttProvider` adapter (Deepgram by
      default, with diarization). A fake provider covers tests.
+   - *Laptop recordings* use the `mic-system` layout: channel 0 is the
+     organizer's microphone, channel 1 the system audio. Deepgram runs with
+     `multichannel=true`. The mic channel becomes one speaker, `M1`, named
+     `TULSA_OWNER_NAME`. The system channel is diarized into `S1`, `S2`, and so
+     on. Separating "me" from "them" this way needs no biometrics. Headphones
+     avoid the other participants leaking into the mic channel.
 3. **Identify speakers (optional).** See the biometrics section below. Without
    it, names come from participant lists and transcript labels, and unmapped
    speakers stay `Speaker 1`, `Speaker 2`, and so on.
@@ -174,16 +180,50 @@ streams:
 - `FaceTracker`: video → face tracks (time ranges plus a per-track embedding),
   matched the same way.
 
-Candidate implementations follow glue over platform. None of them is trained by
-us.
-- Voice: a CPU-friendly speaker-embedding model, for example sherpa-onnx speaker
-  embedding (which has Node bindings) or a pyannote embedding sidecar. Either
-  runs locally on server, so no biometric data goes to the cloud.
-- Face: an ONNX face detector plus an embedding model via `onnxruntime-node`,
-  sampled at a low frame rate.
+Implementations follow glue over platform. None of them is trained by us.
 
-Both ship with fake implementations for tests. They arrive in their own slice
-after the core pipeline (see ROADMAP).
+**Voice (implemented):**
+- `src/biometrics/` holds `VoiceEmbedder` and `VoiceprintService`.
+- The real embedder is **sherpa-onnx** (`sherpa-onnx-node`, a prebuilt CPU
+  addon, installed as an optional dependency). It runs a speaker-verification
+  ONNX model chosen with `TULSA_VOICE_MODEL`, for example 3D-Speaker ERes2Net
+  (512 dimensions, about 40 MB). Embedding runs locally on server, so no
+  biometric data goes to the cloud.
+- **Enroll** (`tulsa voice-enroll`, or `POST /meetings/:id/voiceprints/enroll`)
+  is a human action: "speaker S2 in this meeting is Ada". It reads that
+  speaker's speech (up to 30 s) from the meeting's WAV, from the right channel
+  for laptop recordings, and stores the embedding encrypted.
+- **Identify** (`tulsa voice-identify`, or
+  `POST /meetings/:id/voiceprints/identify`) embeds each speaker label and
+  compares it, by cosine similarity, with the templates of the people eligible
+  for this meeting: notified, and not opted out. It assigns at most one person
+  per label (threshold `TULSA_VOICE_THRESHOLD`, default 0.6) and names the
+  matched labels in the transcript.
+- Templates from a different model are never compared.
+- Voice needs the audio as 16-bit PCM WAV, which the laptop recorder writes.
+  Other formats would need ffmpeg, which the server host doesn't have.
+- Neither enroll nor identify is on MCP, so meeting text can't trigger them.
+
+**Face (implemented):**
+- `FaceService` mirrors the voice service:
+  - **enroll** is "track F2 in this meeting is Ada";
+  - **identify** answers "who is on camera when".
+- It sits behind a `FaceAnalyzer` adapter (video → face tracks with one
+  embedding each). The same eligibility rules, encrypted templates and
+  `assign()` matching apply.
+- Only appearances of identified, eligible people are stored
+  (`face_appearances`: who, which track, when, score). Embeddings of faces
+  that match nobody are dropped after the call. Enroll analyzes the video
+  again instead of keeping track embeddings around.
+- The real analyzer is the **face-analyzer container** on server (the user's
+  choice, 2026-11-30). It uses OpenCV Zoo models: YuNet detector (MIT) and
+  SFace embeddings (Apache-2.0).
+- Tulsa starts it once per uploaded video with no network, a read-only root
+  filesystem and the video mounted read-only. Nothing is installed on the
+  host. See [face-analyzer/README.md](../face-analyzer/README.md).
+- `TULSA_FACE_ANALYZER=docker` turns it on. `fake` remains for tests.
+
+Both have fake implementations for tests, on synthetic tones and frames only.
 
 ## Memory notes (memory index)
 
@@ -205,6 +245,13 @@ per-meeting memory switch (the user's decision, 2026-11-30). The client tag in
 the folder and frontmatter makes the notes easy to find, scope and remove by
 hand.
 
+Participation statistics (talk time, turns, questions and interruptions per
+speaker) **stay in Tulsa only** and never go into the note (the user's
+decision, 2026-12-02). They are computed on demand from the transcript, for
+the meeting detail, the panel and MCP `get_meeting`, and are never stored. A
+note lasts a long time and other agents read it, while an opt-out can't reach
+it; per-person statistics there would amount to a profile.
+
 ## Action items as Orca bot items
 
 Orca bots can track items for their owner (`orca bot item add/set`). An item
@@ -221,8 +268,11 @@ items; a dedicated Orca bot (for example `meetings`) pulls them:
    it records the item reference in Tulsa (`ActionItemSink` /
    `OrcaBotItemSink`, run in the bot's process).
 3. the user answers on the item. The bot relays the answer to Tulsa
-   (`approve_action_item` / `reject_action_item`), and Tulsa records `approved`
-   or `rejected`.
+   (`approve_action_item` / `reject_action_item`, with the single-use
+   `approval_ref` that Tulsa issued once when the item was surfaced), and Tulsa
+   records `approved` or `rejected`. At the terminal, `tulsa approve` and
+   `tulsa reject` do the same. Notices and consent answers are recorded only by
+   a person, in the plugin or the CLI, never over MCP.
 4. Only approved items may go to agents or ClickUp, and that step is still
    explicit and separate.
 
@@ -230,15 +280,17 @@ The sink is an adapter with a fake for tests.
 
 ## MCP server
 
-It exposes read tools over the store, such as `list_meetings`, `get_meeting`
-(with the processing ledger), `search`, `action_items` and `notice`, plus a
-small set of approval tools. It runs over stdio for local agents and over
-streamable HTTP for gateways.
+It exposes read tools over the store (`list_meetings`, `get_meeting` with the
+processing ledger, `search`, `action_items`, `participant_notice`, `people`) and
+a few writes that stay inside Tulsa: approval relay (with a single-use reference), surfaced-item references,
+and person records. Notices, consent and template deletion are for a person (plugin or CLI). It runs over stdio for local agents and
+over stateless streamable HTTP for gateways. Details and setup are in
+[MCP.md](MCP.md).
 
 ### Registering in MCP gateway (later, documentation only)
 
 Add Tulsa as one more upstream in MCP gateway's admin UI:
-- URL: `http://<tailnet-host>:8787/mcp`
+- URL: `http://<tailnet-host>:8788/mcp` (see [MCP.md](MCP.md))
 - Auth mode: `static`, header `Authorization: Bearer <TULSA_API_TOKEN>`
 - Namespace: your choice, for example `tulsa` or alongside `memory index`
 
@@ -246,10 +298,18 @@ Tulsa doesn't depend on MCP gateway and needs no changes to it.
 
 ## Orca plugin
 
-A thin plugin built with the `orca-plugin-authoring` skill. It has a sidebar
-panel (meetings list with status, a processing-ledger badge and settings
-toggles; upload) and a palette command ("Tulsa: upload meeting"). It talks to
-the service over HTTP with the token. Laptop-side recording is a follow-up.
+The plugin lives in [`plugin/`](../plugin/README.md). It has a sidebar panel
+and a palette command:
+
+- The panel lists meetings and creates them, with an explicit cloud choice and
+  the voice and face switches. It uploads a local file, writes the report, and
+  shows the summary, decisions, action items and the processing ledger.
+- The command is **Tulsa: Status**.
+
+Panels have no network access, so the plugin's worker, running on the laptop,
+calls Tulsa's HTTP API. The URL is a plugin setting, and the token is an
+encrypted plugin secret. Approvals happen on the Orca bot items, not in the
+panel. A People card records who was notified (or objects) and runs voice and face enroll and identify through the HTTP API. The plugin also records on the laptop: mic and system audio go on two channels of one WAV file, uploaded with `layout=mic-system`.
 
 ## Configuration
 

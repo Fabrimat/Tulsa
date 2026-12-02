@@ -89,5 +89,52 @@ export const MIGRATIONS: readonly string[] = [
     detail TEXT
   );
   CREATE INDEX processing_meeting ON processing_events (meeting_id);
+  `,
+  // 2: when an identified (eligible) person is on camera. No embeddings here: only who and when.
+  `
+  CREATE TABLE face_appearances (
+    meeting_id TEXT NOT NULL REFERENCES meetings (id) ON DELETE CASCADE,
+    person_id TEXT NOT NULL REFERENCES people (id) ON DELETE CASCADE,
+    track TEXT NOT NULL,
+    start_sec REAL NOT NULL,
+    end_sec REAL NOT NULL,
+    score REAL NOT NULL
+  );
+  CREATE INDEX face_appearances_meeting ON face_appearances (meeting_id);
+  `,
+  // 3: Mode B pills, kept with the meeting (text is untrusted: render as plain text).
+  `
+  CREATE TABLE live_pills (
+    id TEXT PRIMARY KEY,
+    meeting_id TEXT NOT NULL REFERENCES meetings (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL,
+    why TEXT NOT NULL,
+    sources TEXT NOT NULL,
+    at_ms INTEGER NOT NULL,
+    latency_ms INTEGER NOT NULL,
+    dismissed INTEGER NOT NULL DEFAULT 0,
+    useful INTEGER
+  );
+  CREATE INDEX live_pills_meeting ON live_pills (meeting_id);
+  `,
+  // 4: Mode B screen understanding switch, and the descriptions it produced (no images kept).
+  `
+  ALTER TABLE meetings ADD COLUMN screen_capture INTEGER NOT NULL DEFAULT 0 CHECK (screen_capture IN (0, 1));
+  CREATE TABLE screen_descriptions (
+    meeting_id TEXT NOT NULL REFERENCES meetings (id) ON DELETE CASCADE,
+    at_ms INTEGER NOT NULL,
+    text TEXT NOT NULL
+  );
+  CREATE INDEX screen_descriptions_meeting ON screen_descriptions (meeting_id);
+  `,
+  // 5: provenance of participant links, so biometric ones can be removed on opt-out.
+  `
+  ALTER TABLE participants ADD COLUMN source TEXT;
+  `,
+  // 6: server-issued, single-use approval references (F3). Only a hash is stored.
+  `
+  ALTER TABLE action_items ADD COLUMN approval_ref_hash TEXT;
+  ALTER TABLE action_items ADD COLUMN approval_ref_issued_at TEXT;
   `
 ]

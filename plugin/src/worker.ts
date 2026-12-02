@@ -1,0 +1,496 @@
+// The plugin's worker: the only part that talks to Tulsa (panels have no network). It runs on the
+// computer with Orca's desktop app, so uploads read local files and stream them to Tulsa.
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import type { OrcaWorkerApi } from 'orca/worker'
+import { checkTulsaUrl, TulsaApiError, TulsaClient } from './client'
+import type { RecordingStatus, TulsaStatus } from './protocol'
+import { buildLiveFfmpegArgs, defaultDevices, Recorder, type Platform } from './recorder'
+import { LiveCapture, LiveConnection, type LiveServerMessage } from './live-client'
+import { buildScreenFfmpegArgs, parseRegion, ScreenCapture, type ScreenTarget } from './screen-capture'
+import { findMeetingWindow, MEETING_APPS, type MeetingApp } from './window-finder'
+import type { LiveStatus } from './protocol'
+
+const recorder = new Recorder()
+const capture = new LiveCapture()
+const screen = new ScreenCapture()
+let lastWatched = ''
+const faceFrames = new ScreenCapture(undefined, 9000)
+let live: { conn: LiveConnection; meetingId: string; startedAt: number } | null = null
+let liveState: LiveStatus = { live: false, pills: [], lines: [] }
+
+function platform(): Platform {
+  return process.platform === 'darwin' || process.platform === 'win32' ? process.platform : 'linux'
+}
+
+/**
+ * The status bar item does two jobs: it shows when Tulsa is recording, and declaring it keeps
+ * this worker resident. Orca stops a worker after 5 idle minutes otherwise, which would kill a
+ * long, quiet recording (deactivate() stops ffmpeg).
+ */
+async function showRecording(orca: OrcaWorkerApi, recording: boolean): Promise<void> {
+  try {
+    await orca.host.call('statusBar.update', {
+      id: 'tulsa',
+      text: recording ? 'Tulsa: recording' : 'Tulsa',
+      icon: recording ? 'activity' : 'calendar',
+      tone: recording ? 'danger' : 'neutral',
+      tooltip: recording ? 'Tulsa is recording this meeting (mic and system audio)' : 'Tulsa: status'
+    })
+  } catch {
+    // The status bar is a nicety; recording works without it.
+  }
+}
+
+/** The meeting window (Windows) or region (macOS/Linux) from settings; never the whole desktop. */
+async function screenTarget(orca: OrcaWorkerApi): Promise<ScreenTarget | null> {
+  const get = async (k: string) => {
+    const v = await orca.settings.get(k)
+    return typeof v === 'string' ? v.trim() : ''
+  }
+  const p = platform()
+  const region = parseRegion(await get('screenRegion'))
+  if (p === 'win32') {
+    // A region wins over the title: titles must match exactly, which meeting apps make hard.
+    if (region) return { platform: 'win32', region }
+    const title = await get('screenWindow')
+    if (title) return { platform: 'win32', windowTitle: title }
+  }
+  if (p === 'linux' && region) return { platform: 'linux', display: (await get('screenDisplay')) || ':0.0', region }
+  // Otherwise find the open Teams, Meet or Discord window (setting "Meeting app").
+  const app = await get('meetingApp')
+  if ((p === 'win32' || p === 'linux') && app !== 'off') {
+    const apps: readonly MeetingApp[] = (MEETING_APPS as readonly string[]).includes(app) ? [app as MeetingApp] : MEETING_APPS
+    const found = await findMeetingWindow(p, apps)
+    if (!found) return null
+    // Say exactly which window is watched, so a wrong match is visible at once.
+    lastWatched = `Watching "${found.title}" (${found.owner})`
+    if (found.platform === 'win32') return { platform: 'win32', windowTitle: found.title }
+    // The window itself (followed when it moves); the region is the fallback for older ffmpeg.
+    return { platform: 'linux', display: (await get('screenDisplay')) || ':0.0', region: found.region, windowId: found.windowId }
+  }
+  if (!region) return null
+  if (p === 'darwin') return { platform: 'darwin', screen: Number((await get('screenDisplay')) || '1'), region }
+  return { platform: 'linux', display: (await get('screenDisplay')) || ':0.0', region }
+}
+
+/**
+ * Starts a capture of `target`. On Linux, ffmpeg older than 5.1 has no x11grab -window_id: it
+ * then exits at once, and the capture retries on the window's region (fixed at start).
+ */
+export async function startCapture(
+  cap: ScreenCapture,
+  opts: { ffmpeg: string; target: ScreenTarget; mode: 'changes' | 'faces'; sink: { sendScreen(j: Uint8Array): void }; onExit: (message: string) => void }
+): Promise<'window' | 'region' | 'other'> {
+  const start = (t: ScreenTarget) => cap.start({ ffmpeg: opts.ffmpeg, args: buildScreenFfmpegArgs(t, opts.mode), sink: opts.sink, onExit: opts.onExit })
+  const t = opts.target
+  if (t.platform !== 'linux' || t.windowId === undefined) {
+    await start(t)
+    return 'other'
+  }
+  try {
+    await start(t)
+    return 'window'
+  } catch {
+    await start({ platform: 'linux', display: t.display, region: t.region })
+    return 'region'
+  }
+}
+
+function recordingStatus(): RecordingStatus {
+  const s = recorder.state
+  return s ? { recording: true, meetingId: s.meetingId, startedAt: s.startedAt } : { recording: false }
+}
+
+const TOKEN = 'apiToken'
+/** TULSA_LIVE_TOKEN (F8). Unset: the API token is used, as with a single-token Tulsa. */
+const LIVE_TOKEN = 'liveToken'
+const URL_SETTING = 'url'
+
+async function config(orca: OrcaWorkerApi): Promise<{ url: string; token: string | null }> {
+  const url = String((await orca.settings.get(URL_SETTING)) ?? '')
+  const token = await orca.secrets.get(TOKEN)
+  return { url, token }
+}
+
+async function client(orca: OrcaWorkerApi): Promise<TulsaClient> {
+  const { url, token } = await config(orca)
+  if (!url) throw codeError('not_configured', 'Set the Tulsa URL first')
+  if (!token) throw codeError('not_configured', 'Set the Tulsa API token first')
+  return new TulsaClient({ url, token })
+}
+
+function codeError(code: string, message: string): Error & { code: string } {
+  return Object.assign(new Error(message), { code })
+}
+
+/** Errors to the panel carry a code and Tulsa's message (ids and step names, never content). */
+function toPanelError(err: unknown): Error & { code: string } {
+  if (err instanceof TulsaApiError) {
+    const code = err.status === 401 ? 'unauthorized' : err.status === 409 ? 'not_allowed' : 'tulsa_error'
+    return codeError(code, err.message)
+  }
+  if ((err as { code?: string }).code) return err as Error & { code: string }
+  return codeError('unreachable', 'Tulsa is not reachable')
+}
+
+async function status(orca: OrcaWorkerApi): Promise<TulsaStatus> {
+  const { url, token } = await config(orca)
+  if (!url || !token) return { url, hasToken: Boolean(token), reachable: false }
+  try {
+    const c = new TulsaClient({ url, token })
+    await c.listMeetings(1)
+    return { url, hasToken: true, reachable: true }
+  } catch (err) {
+    return { url, hasToken: true, reachable: false, error: toPanelError(err).message }
+  }
+}
+
+function guard<I, O>(fn: (input: I) => Promise<O>): (input: I) => Promise<O> {
+  return async (input) => {
+    try {
+      return await fn(input)
+    } catch (err) {
+      throw toPanelError(err)
+    }
+  }
+}
+
+/** A stopping worker must never leave ffmpeg recording in the background. */
+export function deactivate(): void {
+  recorder.abort()
+  capture.abort()
+  screen.abort()
+  faceFrames.abort()
+  void live?.conn.stop(2000)
+}
+
+export default function activate(orca: OrcaWorkerApi): void {
+  orca.panels.handle('tulsa.status', () => status(orca))
+
+  orca.panels.handle('tulsa.configure', async ({ url, token, liveToken }) => {
+    if (url !== undefined) {
+      const parsed = new URL(url) // throws on garbage
+      try {
+        checkTulsaUrl(parsed)
+      } catch (err) {
+        throw codeError('invalid', (err as Error).message)
+      }
+      await orca.settings.set(URL_SETTING, parsed.toString().replace(/\/+$/, ''))
+    }
+    if (token !== undefined && token.trim()) await orca.secrets.set(TOKEN, token.trim())
+    if (liveToken !== undefined && liveToken.trim()) await orca.secrets.set(LIVE_TOKEN, liveToken.trim())
+    return status(orca)
+  })
+
+  orca.panels.handle(
+    'meetings.list',
+    guard(async () => ({ meetings: await (await client(orca)).listMeetings() }))
+  )
+
+  orca.panels.handle(
+    'meeting.get',
+    guard(async ({ id }) => (await client(orca)).getMeeting(id))
+  )
+
+  orca.panels.handle(
+    'meeting.create',
+    guard(async (input) => {
+      const meeting = await (await client(orca)).createMeeting(input)
+      orca.panels.post('meetings.changed', { id: meeting.id })
+      return { meeting }
+    })
+  )
+
+  orca.panels.handle(
+    'meeting.settings',
+    guard(async ({ id, settings }) => {
+      const meeting = await (await client(orca)).updateSettings(id, settings)
+      orca.panels.post('meetings.changed', { id })
+      return { meeting }
+    })
+  )
+
+  orca.panels.handle(
+    'meeting.upload',
+    guard(async ({ id, path }) => {
+      const result = await (await client(orca)).upload(id, path.trim())
+      orca.panels.post('meetings.changed', { id })
+      return result
+    })
+  )
+
+  orca.panels.handle(
+    'meeting.report',
+    guard(async ({ id }) => {
+      const r = await (await client(orca)).report(id)
+      orca.panels.post('meetings.changed', { id })
+      return { notePath: r.notePath, actionItems: r.actionItems.length }
+    })
+  )
+
+  orca.panels.handle('people.list', guard(async () => ({ people: await (await client(orca)).listPeople() })))
+
+  orca.panels.handle(
+    'people.add',
+    guard(async ({ displayName }) => ({ id: (await (await client(orca)).addPerson(displayName.trim())).id }))
+  )
+
+  orca.panels.handle(
+    'notice.record',
+    guard(async ({ meetingId, personId, notified, consent }) => {
+      const c = await client(orca)
+      if (notified) await c.recordNotified(meetingId, personId, notified)
+      if (consent) await c.recordConsent(meetingId, personId, consent)
+      return { ok: true as const }
+    })
+  )
+
+  orca.panels.handle(
+    'biometrics.identify',
+    guard(async ({ meetingId, kind }) => {
+      const r = (await (await client(orca)).identify(meetingId, kind)) as {
+        matches?: unknown[]
+        appearances?: unknown[]
+        skipped?: unknown[]
+        unidentified?: unknown[]
+      }
+      orca.panels.post('meetings.changed', { id: meetingId })
+      const found = (r.matches ?? r.appearances ?? []).length
+      const rest = (r.skipped ?? r.unidentified ?? []).length
+      return { summary: `${found} identified, ${rest} not identified` }
+    })
+  )
+
+  orca.panels.handle(
+    'biometrics.enroll',
+    guard(async ({ meetingId, kind, label, personId }) => {
+      await (await client(orca)).enroll(meetingId, kind, label, personId)
+      return { ok: true as const }
+    })
+  )
+
+  orca.panels.handle('recording.status', async () => recordingStatus())
+
+  orca.panels.handle(
+    'recording.start',
+    guard(async ({ meetingId }) => {
+      if (live) throw codeError('busy', 'Stop the live session first')
+      // Fail before recording if Tulsa or the meeting is not there.
+      await (await client(orca)).getMeeting(meetingId)
+      const defaults = defaultDevices(platform())
+      const setting = async (key: string, fallback: string) => {
+        const v = await orca.settings.get(key)
+        return typeof v === 'string' && v.trim() ? v.trim() : fallback
+      }
+      // A fresh private directory per recording (mkdtemp creates it atomically, mode 0700).
+      const dir = await mkdtemp(join(tmpdir(), 'tulsa-rec-'))
+      try {
+        await recorder.start({
+          ffmpeg: await setting('ffmpegPath', 'ffmpeg'),
+          platform: platform(),
+          devices: { mic: await setting('micDevice', defaults.mic), system: await setting('systemDevice', defaults.system) },
+          meetingId,
+          path: join(dir, 'meeting.wav')
+        })
+      } catch (err) {
+        await rm(dir, { recursive: true, force: true })
+        throw err
+      }
+      await showRecording(orca, true)
+      orca.log(`recording started for ${meetingId}`)
+      return recordingStatus()
+    })
+  )
+
+  orca.panels.handle(
+    'recording.stop',
+    guard(async () => {
+      const done = await recorder.stop()
+      await showRecording(orca, false)
+      // Upload first; delete the local copy only once Tulsa has it. On failure the file stays
+      // in the temp folder and the error names it, so nothing is lost.
+      let result
+      try {
+        result = await (await client(orca)).upload(done.meetingId, done.path, { layout: 'mic-system' })
+      } catch (err) {
+        throw codeError('upload_failed', `${toPanelError(err).message}. The recording is kept at ${done.path}`)
+      }
+      await rm(dirname(done.path), { recursive: true, force: true })
+      orca.panels.post('meetings.changed', { id: done.meetingId })
+      return { ...result, bytes: done.bytes }
+    })
+  )
+
+  const pushLive = (patch: Partial<LiveStatus>) => {
+    liveState = { ...liveState, ...patch }
+    orca.panels.post('live.changed', liveState)
+  }
+
+  const onLiveMessage = async (m: LiveServerMessage) => {
+    if (m.type === 'pill') {
+      pushLive({ pills: [...liveState.pills, m.pill].slice(-20) })
+      const short = m.pill.text.length > 60 ? `${m.pill.text.slice(0, 57)}...` : m.pill.text
+      try {
+        await orca.host.call('statusBar.update', { id: 'tulsa', text: `Tulsa: ${short}`, icon: 'lightbulb', tone: 'accent', tooltip: m.pill.why || m.pill.text })
+      } catch {
+        // optional
+      }
+      // No OS notifications (the user, 2026-11-30): they would also show on a shared screen.
+    } else if (m.type === 'utterance') {
+      pushLive({ lines: [...liveState.lines, `${m.name ?? m.speaker}: ${m.text}`].slice(-6) })
+    } else if (m.type === 'ended') {
+      pushLive({ note: `Ended: ${m.segments} segments, ${m.pills} pill(s), ${Math.round(m.seconds / 60)} min.` })
+    } else if (m.type === 'error' || m.type === 'status') {
+      pushLive({ note: m.message })
+    }
+  }
+
+  orca.panels.handle('live.status', async () => liveState)
+
+  orca.panels.handle(
+    'live.start',
+    guard(async ({ meetingId }) => {
+      if (live) throw codeError('busy', 'A live session is already running')
+      if (recorder.state) throw codeError('busy', 'Stop the recording first')
+      const { url, token } = await config(orca)
+      if (!url || !token) throw codeError('not_configured', 'Set the Tulsa URL and token first')
+      try {
+        checkTulsaUrl(new URL(url)) // F17: plain ws:// only to loopback or Tailscale
+      } catch (err) {
+        throw codeError('invalid', (err as Error).message)
+      }
+      const conn = await LiveConnection.connect({
+        url,
+        token: (await orca.secrets.get(LIVE_TOKEN)) ?? token,
+        meetingId,
+        handlers: {
+          onMessage: (m) => void onLiveMessage(m),
+          onClose: () => {
+            capture.abort()
+            screen.abort()
+            faceFrames.abort()
+            live = null
+            pushLive({ live: false })
+            void showRecording(orca, false)
+            orca.panels.post('meetings.changed', { id: meetingId })
+          }
+        }
+      })
+      const defaults = defaultDevices(platform())
+      const setting = async (key: string, fallback: string) => {
+        const v = await orca.settings.get(key)
+        return typeof v === 'string' && v.trim() ? v.trim() : fallback
+      }
+      try {
+        await capture.start({
+          ffmpeg: await setting('ffmpegPath', 'ffmpeg'),
+          args: buildLiveFfmpegArgs(platform(), {
+            mic: await setting('micDevice', defaults.mic),
+            system: await setting('systemDevice', defaults.system)
+          }),
+          connection: conn,
+          // ffmpeg died later (device unplugged, crash): say so, and end the session cleanly so
+          // Tulsa writes the transcript instead of the panel showing "live" with no audio.
+          onExit: (message) => {
+            pushLive({ note: `${message}. Live session ended; the transcript so far is saved.` })
+            void (async () => {
+              await screen.stop()
+              await faceFrames.stop()
+              await conn.stop()
+            })()
+          }
+        })
+      } catch (err) {
+        await conn.stop(2000)
+        throw err
+      }
+      live = { conn, meetingId, startedAt: Date.now() }
+      liveState = { live: true, meetingId, startedAt: live.startedAt, pills: [], lines: [] }
+      // Screen understanding: only when the meeting allows it and a window or region is set.
+      const meeting = (await (await client(orca)).getMeeting(meetingId)).meeting
+      if (meeting.settings.screenCapture) {
+        const target = await screenTarget(orca).catch((err: unknown) => {
+          liveState.note = (err as Error).message
+          return null
+        })
+        if (target) {
+          try {
+            const how = await startCapture(screen, {
+              ffmpeg: await setting('ffmpegPath', 'ffmpeg'),
+              target,
+              mode: 'changes',
+              sink: conn,
+              onExit: (message) => pushLive({ note: message })
+            })
+            const fallback = how === 'region' ? ' This ffmpeg cannot follow a window (needs 5.1+): its screen area is captured, so keep the window in place and uncovered.' : ''
+            liveState.note = `Listening, and watching the meeting window for screen changes. ${lastWatched}${fallback}`.trim()
+          } catch (err) {
+            liveState.note = `Screen capture not started: ${(err as Error).message}`
+          }
+        } else liveState.note = 'Screen understanding is on, but no meeting window or region is set in the plugin settings.'
+      }
+      // Live face identification: one frame of the meeting window every 10 s, when the meeting allows it.
+      if (meeting.settings.faceTracking) {
+        const target = await screenTarget(orca).catch((err: unknown) => {
+          liveState.note = (err as Error).message
+          return null
+        })
+        if (target) {
+          try {
+            await startCapture(faceFrames, {
+              ffmpeg: await setting('ffmpegPath', 'ffmpeg'),
+              target,
+              mode: 'faces',
+              sink: { sendScreen: (j) => conn.sendFace(j) },
+              onExit: (message) => pushLive({ note: `face frames: ${message}` })
+            })
+          } catch (err) {
+            // Optional: the session runs without it, and says so.
+            liveState.note = `Face frames not started: ${(err as Error).message}`
+          }
+        }
+      }
+      await showRecording(orca, true)
+      orca.panels.post('live.changed', liveState)
+      return liveState
+    })
+  )
+
+  orca.panels.handle(
+    'live.stop',
+    guard(async () => {
+      const current = live
+      if (!current) return liveState
+      await screen.stop()
+      await faceFrames.stop()
+      await capture.stop()
+      await current.conn.stop()
+      return liveState
+    })
+  )
+
+  orca.panels.handle('live.dismiss', async ({ pillId }) => {
+    live?.conn.send({ type: 'dismiss', pillId })
+    pushLive({ pills: liveState.pills.map((p) => (p.id === pillId ? { ...p, dismissed: true } : p)) })
+    return liveState
+  })
+
+  orca.panels.handle('live.feedback', async ({ pillId, useful }) => {
+    live?.conn.send({ type: 'feedback', pillId, useful })
+    pushLive({ pills: liveState.pills.map((p) => (p.id === pillId ? { ...p, useful } : p)) })
+    return liveState
+  })
+
+  // Palette: "Tulsa: Status". A string result is shown as-is in Orca.
+  orca.commands.register('tulsa.status', async () => {
+    const s = await status(orca)
+    if (!s.url || !s.hasToken) return 'Tulsa is not set up yet: open the Tulsa panel to set the URL and token.'
+    if (!s.reachable) return `Tulsa at ${s.url} is not reachable: ${s.error ?? 'unknown error'}`
+    const c = await client(orca)
+    const meetings = await c.listMeetings(200)
+    const waiting = meetings.filter((m) => m.status === 'transcribed').length
+    return `Tulsa: ${meetings.length} meeting(s), ${waiting} transcribed and waiting for a report. Open the Tulsa panel to upload or report.`
+  })
+}

@@ -111,3 +111,45 @@ describe('DeepgramProvider upload over real HTTP', () => {
     }
   })
 })
+
+describe('mic-system layout', () => {
+  const MULTI = {
+    metadata: { duration: 10 },
+    results: {
+      channels: [{ detected_language: 'en', alternatives: [{ transcript: 'a' }] }, { alternatives: [{ transcript: 'b' }] }],
+      utterances: [
+        { channel: 1, speaker: 0, start: 2, end: 4, transcript: 'Remote person speaking.' },
+        { channel: 0, speaker: 1, start: 0, end: 1.5, transcript: 'Organizer on the mic.' },
+        { channel: 1, speaker: 1, start: 5, end: 6, transcript: 'Second remote person.' }
+      ]
+    }
+  }
+
+  it('labels the mic channel M1 and diarizes the system channel, in time order', () => {
+    const r = parseDeepgramResponse(MULTI, 'mic-system')
+    expect(r.segments.map((s) => [s.speaker, s.text])).toEqual([
+      ['M1', 'Organizer on the mic.'],
+      ['S1', 'Remote person speaking.'],
+      ['S2', 'Second remote person.']
+    ])
+  })
+
+  it('asks Deepgram for multichannel only with that layout', async () => {
+    const urls: string[] = []
+    const fetchImpl = (async (url: URL) => {
+      urls.push(String(url))
+      return new Response(JSON.stringify(MULTI), { status: 200 })
+    }) as unknown as typeof fetch
+    const p = new DeepgramProvider({ apiKey: new Secret('k'), baseUrl: 'https://api.deepgram.com', fetchImpl })
+    await p.transcribe(cloudAuth(), { path: audio(), mimeType: 'audio/wav', layout: 'mic-system' })
+    await p.transcribe(cloudAuth(), { path: audio(), mimeType: 'audio/wav' })
+    expect(urls[0]).toContain('multichannel=true')
+    expect(urls[1]).not.toContain('multichannel')
+  })
+})
+
+function audio(): string {
+  const p = join(dir, 'mc.wav')
+  writeFileSync(p, Buffer.alloc(64))
+  return p
+}

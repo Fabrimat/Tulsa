@@ -1,15 +1,17 @@
 import { createWriteStream } from 'node:fs'
-import { mkdir, rm } from 'node:fs/promises'
+import { mkdir, readdir, rename, rm } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { basename, extname, join } from 'node:path'
 import { Transform, type Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { Id, Meeting, Transcript } from '../domain/types.ts'
 import { authorize } from '../privacy/policy.ts'
 import type { Store } from '../store/store.ts'
-import type { SttProvider } from '../stt/provider.ts'
+import { MIC_LABEL, type ChannelLayout, type SttProvider } from '../stt/provider.ts'
 import { nowIso } from '../util/ids.ts'
 import { log } from '../util/log.ts'
 import { importTranscript } from './importers.ts'
+import { QuotaExceededError, type DiskQuota } from '../util/limits.ts'
 
 export const TRANSCRIPT_EXTENSIONS = new Set(['.vtt', '.srt', '.txt'])
 export const MEDIA_EXTENSIONS: Record<string, string> = {
@@ -23,6 +25,23 @@ export const MEDIA_EXTENSIONS: Record<string, string> = {
   '.mp4': 'video/mp4',
   '.mov': 'video/quicktime',
   '.mkv': 'video/x-matroska'
+}
+
+/** Names Tulsa writes itself in a meeting's media folder; uploads never take them. */
+export const RESERVED_MEDIA_NAMES = new Set(['live.wav'])
+
+/** A free file name in `dir`: `name`, else `name-2`, `name-3`... before the extension. Reserved names are renamed too. */
+export async function freePath(dir: string, name: string): Promise<string> {
+  const taken = new Set(await readdir(dir).catch(() => [] as string[]))
+  for (const n of RESERVED_MEDIA_NAMES) taken.add(n)
+  if (!taken.has(name)) return join(dir, name)
+  const ext = extname(name)
+  const stem = name.slice(0, name.length - ext.length)
+  for (let i = 2; i < 1000; i++) {
+    const candidate = `${stem}-${i}${ext}`
+    if (!taken.has(candidate)) return join(dir, candidate)
+  }
+  throw new UploadError('Too many files with this name in the meeting', 409)
 }
 
 export class UploadError extends Error {
@@ -55,6 +74,10 @@ export interface IngestDeps {
   stt: SttProvider
   /** Default 2 GiB. */
   maxUploadBytes?: number
+  /** Disk quota for meeting media (off by default). */
+  quota?: DiskQuota
+  /** Name for the mic channel of laptop recordings (TULSA_OWNER_NAME). */
+  ownerName?: string
 }
 
 /**
@@ -83,20 +106,29 @@ export class IngestService {
     this.#meeting(meetingId)
     const dir = this.mediaDirOf(meetingId)
     await mkdir(dir, { recursive: true, mode: 0o700 })
-    const path = join(dir, safeFileName(fileName))
-    const limit = this.#deps.maxUploadBytes ?? 2 * 1024 ** 3
+    const path = await freePath(dir, safeFileName(fileName))
+    // Written under a temporary name and renamed only when complete: a failed or partial
+    // upload never replaces or deletes a file that is already there.
+    const part = join(dir, `.${randomUUID()}.part`)
+    const max = this.#deps.maxUploadBytes ?? 2 * 1024 ** 3
+    // The quota is checked before writing and enforced while streaming (no partial file kept).
+    const quota = this.#deps.quota
+    const room = quota?.enabled ? quota.remaining(meetingId) : Infinity
+    if (room <= 0) throw new QuotaExceededError('Disk quota for meeting media is used up')
+    const limit = Math.min(max, room)
     let seen = 0
     const guard = new Transform({
       transform(chunk: Buffer, _enc, cb) {
         seen += chunk.length
-        if (seen > limit) cb(new UploadError('Upload too large', 413))
+        if (seen > limit) cb(limit < max ? new QuotaExceededError('Upload would exceed the disk quota for meeting media') : new UploadError('Upload too large', 413))
         else cb(null, chunk)
       }
     })
     try {
-      await pipeline(body, guard, createWriteStream(path, { mode: 0o600 }))
+      await pipeline(body, guard, createWriteStream(part, { mode: 0o600, flags: 'wx' }))
+      await rename(part, path)
     } catch (err) {
-      await rm(path, { force: true })
+      await rm(part, { force: true })
       throw err
     }
     return path
@@ -134,7 +166,7 @@ export class IngestService {
    * cloud processing off; the meeting is left as is so the user can change the
    * switch or import a transcript instead.
    */
-  async transcribe(meetingId: Id, path: string): Promise<Transcript> {
+  async transcribe(meetingId: Id, path: string, opts: { layout?: ChannelLayout } = {}): Promise<Transcript> {
     const { store, stt } = this.#deps
     const meeting = this.#meeting(meetingId)
     const auth = authorize({ meeting, step: 'stt', location: stt.location })
@@ -142,13 +174,17 @@ export class IngestService {
     store.setMeetingStatus(meetingId, 'ingesting')
     const started = Date.now()
     try {
-      const result = await stt.transcribe(auth, { path, mimeType })
+      const layout = opts.layout ?? 'mixed'
+      const result = await stt.transcribe(auth, { path, mimeType, layout })
       const transcript: Transcript = {
         meetingId,
         language: result.language,
         segments: result.segments,
-        speakerNames: {},
+        // The mic channel is the organizer; other names come from participant lists later.
+        speakerNames: layout === 'mic-system' && this.#deps.ownerName ? { [MIC_LABEL]: this.#deps.ownerName } : {},
         producedBy: `stt:${stt.name}`,
+        layout,
+        audioFile: basename(path),
         createdAt: nowIso()
       }
       store.saveTranscript(transcript)
@@ -156,7 +192,7 @@ export class IngestService {
         meetingId,
         step: 'stt',
         location: stt.location,
-        detail: `${stt.name}, ${result.segments.length} segments`
+        detail: `${stt.name}, ${layout}, ${result.segments.length} segments`
       })
       store.setMeetingStatus(meetingId, 'transcribed')
       log('info', 'ingest.transcribed', {
@@ -174,7 +210,12 @@ export class IngestService {
   }
 
   /** One call for an upload: save it, then import or transcribe by type. */
-  async ingestUpload(meetingId: Id, fileName: string, body: Readable): Promise<Transcript> {
+  async ingestUpload(
+    meetingId: Id,
+    fileName: string,
+    body: Readable,
+    opts: { layout?: ChannelLayout } = {}
+  ): Promise<Transcript> {
     const kind = classifyUpload(fileName)
     if (kind === 'transcript') {
       const chunks: Buffer[] = []
@@ -187,7 +228,7 @@ export class IngestService {
       return this.importTranscript(meetingId, fileName, Buffer.concat(chunks).toString('utf8'))
     }
     const path = await this.saveUpload(meetingId, fileName, body)
-    return this.transcribe(meetingId, path)
+    return this.transcribe(meetingId, path, opts)
   }
 
   /** Sets transcript speaker names (label -> name), e.g. from a participant list. */
@@ -216,7 +257,7 @@ export class IngestService {
     const existing = new Set(store.listParticipants(meetingId).map((p) => p.name))
     for (const name of names) {
       if (!existing.has(name)) {
-        store.addParticipant({ meetingId, name })
+        store.addParticipant({ meetingId, name, source: 'transcript' })
         existing.add(name)
       }
     }

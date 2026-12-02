@@ -1,4 +1,5 @@
 import { requireStep, type Authorization } from '../privacy/policy.ts'
+import type { AnswerInput, AnswerProvider } from './ask.ts'
 import type { DraftActionItem, LlmProvider, ReportDraft, SummarizeInput } from './llm.ts'
 
 /**
@@ -6,7 +7,7 @@ import type { DraftActionItem, LlmProvider, ReportDraft, SummarizeInput } from '
  * sentences with "decision"/"agree"/"decided" become decisions, sentences with
  * "I will"/"I'll"/"I can" become action items owned by the speaker.
  */
-export class FakeLlmProvider implements LlmProvider {
+export class FakeLlmProvider implements LlmProvider, AnswerProvider {
   readonly name = 'fake'
   readonly location = 'local' as const
 
@@ -31,5 +32,13 @@ export class FakeLlmProvider implements LlmProvider {
       decisions,
       actionItems
     }
+  }
+
+  /** Extractive: quotes the best passage and cites it. */
+  async answer(auths: Authorization[], input: AnswerInput): Promise<{ answer: string; cited: number[] }> {
+    for (const a of auths) requireStep(a, 'llm-answer')
+    const first = input.passages[0]
+    if (!first) return { answer: 'The passages do not answer this.', cited: [] }
+    return { answer: `${first.text} [${first.n}]`, cited: [first.n] }
   }
 }

@@ -1,3 +1,4 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -34,6 +35,28 @@ export interface NewMeeting {
 }
 
 type Row = Record<string, unknown>
+
+export interface FaceAppearance {
+  personId: Id
+  /** Per-meeting face track label, e.g. "F2". */
+  track: string
+  start: number
+  end: number
+  score: number
+}
+
+export interface SearchHit {
+  meetingId: Id
+  title: string
+  clientTag: string
+  occurredAt: string
+  field: 'title' | 'summary' | 'decision' | 'action-item' | 'transcript'
+  snippet: string
+  actionItemId?: Id
+  /** Seconds, for transcript hits. */
+  at?: number
+  speaker?: string
+}
 
 const str = (v: unknown): string => String(v)
 const optStr = (v: unknown): string | undefined => (v === null || v === undefined ? undefined : String(v))
@@ -99,15 +122,16 @@ export class Store {
       settings: {
         cloudProcessing: input.settings.cloudProcessing,
         voiceprints: input.settings.voiceprints ?? false,
-        faceTracking: input.settings.faceTracking ?? false
+        faceTracking: input.settings.faceTracking ?? false,
+        screenCapture: input.settings.screenCapture ?? false
       },
       source: input.source
     }
     this.db
       .prepare(
         `INSERT INTO meetings (id, title, client_tag, project_tag, occurred_at, created_at, status,
-           cloud_processing, voiceprints, face_tracking, source)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           cloud_processing, voiceprints, face_tracking, screen_capture, source)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         meeting.id,
@@ -120,6 +144,7 @@ export class Store {
         Number(meeting.settings.cloudProcessing),
         Number(meeting.settings.voiceprints),
         Number(meeting.settings.faceTracking),
+        Number(meeting.settings.screenCapture),
         meeting.source ?? null
       )
     return meeting
@@ -148,9 +173,18 @@ export class Store {
     const m = this.getMeeting(id)
     if (!m) throw new Error(`Meeting ${id} not found`)
     const next = { ...m.settings, ...settings }
+    // Turning a switch off drops what it produced for this meeting.
+    if (m.settings.faceTracking && !next.faceTracking) {
+      this.db.prepare('DELETE FROM face_appearances WHERE meeting_id = ?').run(id)
+      this.#forgetBiometricIdentity({ meetingId: id, voice: false })
+    }
+    if (m.settings.voiceprints && !next.voiceprints) this.#forgetBiometricIdentity({ meetingId: id, face: false })
+    if (m.settings.screenCapture && !next.screenCapture) {
+      this.db.prepare('DELETE FROM screen_descriptions WHERE meeting_id = ?').run(id)
+    }
     this.db
-      .prepare('UPDATE meetings SET cloud_processing = ?, voiceprints = ?, face_tracking = ? WHERE id = ?')
-      .run(Number(next.cloudProcessing), Number(next.voiceprints), Number(next.faceTracking), id)
+      .prepare('UPDATE meetings SET cloud_processing = ?, voiceprints = ?, face_tracking = ?, screen_capture = ? WHERE id = ?')
+      .run(Number(next.cloudProcessing), Number(next.voiceprints), Number(next.faceTracking), Number(next.screenCapture), id)
     return { ...m, settings: next }
   }
 
@@ -185,14 +219,19 @@ export class Store {
 
   addParticipant(p: Participant): void {
     this.db
-      .prepare('INSERT INTO participants (meeting_id, person_id, name) VALUES (?, ?, ?)')
-      .run(p.meetingId, p.personId ?? null, p.name)
+      .prepare('INSERT INTO participants (meeting_id, person_id, name, source) VALUES (?, ?, ?, ?)')
+      .run(p.meetingId, p.personId ?? null, p.name, p.source ?? null)
   }
 
   listParticipants(meetingId: Id): Participant[] {
     return (
       this.db.prepare('SELECT * FROM participants WHERE meeting_id = ? ORDER BY rowid').all(meetingId) as Row[]
-    ).map((r) => ({ meetingId: str(r.meeting_id), personId: optStr(r.person_id), name: str(r.name) }))
+    ).map((r) => ({
+      meetingId: str(r.meeting_id),
+      personId: optStr(r.person_id),
+      name: str(r.name),
+      source: optStr(r.source) as Participant['source']
+    }))
   }
 
   recordNotified(meetingId: Id, personId: Id, channel: NoticeChannel, note?: string): ParticipantNotice {
@@ -222,6 +261,9 @@ export class Store {
       this.db
         .prepare('UPDATE people SET biometric_opt_out_at = COALESCE(biometric_opt_out_at, ?) WHERE id = ?')
         .run(now, personId)
+      // Derived biometric results go with the opt-out, in every meeting.
+      this.db.prepare('DELETE FROM face_appearances WHERE person_id = ?').run(personId)
+      this.#forgetBiometricIdentity({ personId })
     } else if (consent === 'given') {
       // Explicit re-consent is the only thing that lifts an opt-out.
       this.db.prepare('UPDATE people SET biometric_opt_out_at = NULL WHERE id = ?').run(personId)
@@ -256,6 +298,14 @@ export class Store {
         )
         .all() as Row[]
     ).map((r) => str(r.id))
+  }
+
+  /**
+   * Lifts a person's biometric opt-out. A human-only action (CLI or plugin):
+   * it is deliberately not exposed over MCP.
+   */
+  liftBiometricOptOut(personId: Id): boolean {
+    return Number(this.db.prepare('UPDATE people SET biometric_opt_out_at = NULL WHERE id = ?').run(personId).changes) > 0
   }
 
   saveTemplate(input: {
@@ -316,6 +366,11 @@ export class Store {
   }
 
   deleteTemplatesOf(personId: Id, kind?: BiometricKind): number {
+    if (kind === undefined || kind === 'face') {
+      this.db.prepare('DELETE FROM face_appearances WHERE person_id = ?').run(personId)
+      this.#forgetBiometricIdentity({ personId, voice: false })
+    }
+    if (kind === undefined || kind === 'voiceprint') this.#forgetBiometricIdentity({ personId, face: false })
     const res = kind
       ? this.db.prepare('DELETE FROM biometric_templates WHERE person_id = ? AND kind = ?').run(personId, kind)
       : this.db.prepare('DELETE FROM biometric_templates WHERE person_id = ?').run(personId)
@@ -406,6 +461,213 @@ export class Store {
     return { ...item, status, proposalRef: proposalRef ?? item.proposalRef, updatedAt }
   }
 
+  /**
+   * F3. Records where a proposed item was surfaced to the user and issues its approval
+   * reference: random, returned once, stored only as a hash. It is issued at most once per
+   * item, so an agent that did not surface the item cannot obtain one later, and cannot
+   * make one up.
+   */
+  issueApprovalRef(id: Id, surfacedAt: string): { item: ActionItem; approvalRef: string } {
+    const r = this.db.prepare('SELECT * FROM action_items WHERE id = ?').get(id) as Row | undefined
+    if (!r) throw new Error(`Action item ${id} not found`)
+    const item = rowToActionItem(r)
+    if (item.status !== 'proposed') throw new Error(`Action item is already ${item.status}`)
+    if (r.approval_ref_issued_at) throw new Error('Action item was already surfaced; its approval reference was issued then')
+    const approvalRef = `tar_${randomBytes(24).toString('base64url')}`
+    const at = nowIso()
+    this.db
+      .prepare('UPDATE action_items SET proposal_ref = ?, approval_ref_hash = ?, approval_ref_issued_at = ?, updated_at = ? WHERE id = ?')
+      .run(surfacedAt, hashRef(approvalRef), at, at, id)
+    return { item: { ...item, proposalRef: surfacedAt, updatedAt: at }, approvalRef }
+  }
+
+  /**
+   * F3. Approves or rejects a proposed item with its approval reference. The reference is
+   * consumed: it can't be used again, for this item or any other.
+   */
+  decideActionItem(id: Id, decision: 'approved' | 'rejected', approvalRef: string): ActionItem {
+    const r = this.db.prepare('SELECT * FROM action_items WHERE id = ?').get(id) as Row | undefined
+    if (!r) throw new Error(`Action item ${id} not found`)
+    const item = rowToActionItem(r)
+    if (item.status !== 'proposed') throw new Error(`Action item is already ${item.status}`)
+    const stored = typeof r.approval_ref_hash === 'string' ? Buffer.from(r.approval_ref_hash, 'hex') : null
+    const given = Buffer.from(hashRef(approvalRef), 'hex')
+    if (!stored || stored.length !== given.length || !timingSafeEqual(stored, given)) {
+      throw new Error('Invalid or already used approval reference')
+    }
+    const at = nowIso()
+    // Conditional update: two concurrent calls with the same reference can't both succeed.
+    const res = this.db
+      .prepare("UPDATE action_items SET status = ?, approval_ref_hash = NULL, updated_at = ? WHERE id = ? AND status = 'proposed' AND approval_ref_hash = ?")
+      .run(decision, at, id, hashRef(approvalRef))
+    if (Number(res.changes) !== 1) throw new Error('Invalid or already used approval reference')
+    return { ...item, status: decision, updatedAt: at }
+  }
+
+  // ---- face appearances -------------------------------------------------
+
+  /** Replaces the meeting's appearances (re-running identification starts over). */
+  saveFaceAppearances(meetingId: Id, rows: FaceAppearance[]): void {
+    this.db.exec('BEGIN')
+    try {
+      this.db.prepare('DELETE FROM face_appearances WHERE meeting_id = ?').run(meetingId)
+      const ins = this.db.prepare(
+        'INSERT INTO face_appearances (meeting_id, person_id, track, start_sec, end_sec, score) VALUES (?, ?, ?, ?, ?, ?)'
+      )
+      for (const r of rows) ins.run(meetingId, r.personId, r.track, r.start, r.end, r.score)
+      this.db.exec('COMMIT')
+    } catch (err) {
+      this.db.exec('ROLLBACK')
+      throw err
+    }
+  }
+
+  /** Live mode: appends a batch's appearances (identified, eligible people only). */
+  addFaceAppearances(meetingId: Id, rows: FaceAppearance[]): void {
+    const ins = this.db.prepare(
+      'INSERT INTO face_appearances (meeting_id, person_id, track, start_sec, end_sec, score) VALUES (?, ?, ?, ?, ?, ?)'
+    )
+    for (const r of rows) ins.run(meetingId, r.personId, r.track, r.start, r.end, r.score)
+  }
+
+  listFaceAppearances(meetingId: Id): FaceAppearance[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT f.* FROM face_appearances f JOIN people p ON p.id = f.person_id
+           WHERE f.meeting_id = ? AND p.biometric_opt_out_at IS NULL ORDER BY f.start_sec`
+        )
+        .all(meetingId) as Row[]
+    ).map((r) => ({
+      personId: str(r.person_id),
+      track: str(r.track),
+      start: Number(r.start_sec),
+      end: Number(r.end_sec),
+      score: Number(r.score)
+    }))
+  }
+
+  // ---- live pills (Mode B) -----------------------------------------------
+
+  saveLivePill(meetingId: Id, p: { id: Id; kind: string; text: string; why: string; sources: string[]; at: number; latencyMs: number }): void {
+    this.db
+      .prepare(
+        'INSERT INTO live_pills (id, meeting_id, kind, text, why, sources, at_ms, latency_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(p.id, meetingId, p.kind, p.text, p.why, JSON.stringify(p.sources), Math.round(p.at), Math.round(p.latencyMs))
+  }
+
+  updateLivePill(meetingId: Id, id: Id, change: { dismissed?: boolean; useful?: boolean }): boolean {
+    const res = this.db
+      .prepare(
+        'UPDATE live_pills SET dismissed = COALESCE(?, dismissed), useful = COALESCE(?, useful) WHERE id = ? AND meeting_id = ?'
+      )
+      .run(
+        change.dismissed === undefined ? null : Number(change.dismissed),
+        change.useful === undefined ? null : Number(change.useful),
+        id,
+        meetingId
+      )
+    return Number(res.changes) > 0
+  }
+
+  listLivePills(meetingId: Id): { id: Id; kind: string; text: string; why: string; sources: string[]; at: number; latencyMs: number; dismissed: boolean; useful: boolean | null }[] {
+    return (this.db.prepare('SELECT * FROM live_pills WHERE meeting_id = ? ORDER BY at_ms').all(meetingId) as Row[]).map((r) => ({
+      id: str(r.id),
+      kind: str(r.kind),
+      text: str(r.text),
+      why: str(r.why),
+      sources: JSON.parse(str(r.sources)) as string[],
+      at: Number(r.at_ms),
+      latencyMs: Number(r.latency_ms),
+      dismissed: Number(r.dismissed) === 1,
+      useful: r.useful === null || r.useful === undefined ? null : Number(r.useful) === 1
+    }))
+  }
+
+  // ---- screen descriptions (Mode B) ---------------------------------------
+
+  saveScreenDescription(meetingId: Id, atMs: number, text: string): void {
+    this.db.prepare('INSERT INTO screen_descriptions (meeting_id, at_ms, text) VALUES (?, ?, ?)').run(meetingId, Math.round(atMs), text)
+  }
+
+  listScreenDescriptions(meetingId: Id): { at: number; text: string }[] {
+    return (
+      this.db.prepare('SELECT at_ms, text FROM screen_descriptions WHERE meeting_id = ? ORDER BY at_ms').all(meetingId) as Row[]
+    ).map((r) => ({ at: Number(r.at_ms), text: str(r.text) }))
+  }
+
+  /**
+   * Removes identities that came from biometrics: speaker names set by voice identification
+   * (Transcript.voiceMatches) and participant links with a voiceprint/face source. Scoped to one
+   * person (opt-out, template deletion) or one meeting (switch turned off).
+   */
+  #forgetBiometricIdentity(scope: { personId?: Id; meetingId?: Id; voice?: boolean; face?: boolean }): void {
+    const voice = scope.voice ?? true
+    const face = scope.face ?? true
+    const sources = [...(voice ? ['voiceprint'] : []), ...(face ? ['face'] : [])]
+    for (const src of sources) {
+      if (scope.personId) this.db.prepare('DELETE FROM participants WHERE person_id = ? AND source = ?').run(scope.personId, src)
+      if (scope.meetingId) this.db.prepare('DELETE FROM participants WHERE meeting_id = ? AND source = ?').run(scope.meetingId, src)
+    }
+    if (!voice) return
+    const rows = (
+      scope.meetingId
+        ? this.db.prepare('SELECT meeting_id FROM transcripts WHERE meeting_id = ?').all(scope.meetingId)
+        : this.db.prepare("SELECT meeting_id FROM transcripts WHERE body LIKE '%voiceMatches%'").all()
+    ) as Row[]
+    for (const r of rows) {
+      const t = this.getTranscript(str(r.meeting_id))
+      if (!t?.voiceMatches) continue
+      const drop = new Set(Object.entries(t.voiceMatches).filter(([, pid]) => !scope.personId || pid === scope.personId).map(([label]) => label))
+      if (drop.size === 0) continue
+      const keep = <V>(o: Record<string, V>) => Object.fromEntries(Object.entries(o).filter(([label]) => !drop.has(label)))
+      this.saveTranscript({ ...t, speakerNames: keep(t.speakerNames), voiceMatches: keep(t.voiceMatches) })
+    }
+  }
+
+  // ---- search -------------------------------------------------------------
+
+  /**
+   * Plain substring search (case-insensitive) over titles, report summaries and
+   * decisions, action items and transcript segments. Small data, no index needed.
+   */
+  search(query: string, opts: { clientTag?: string; limit?: number } = {}): SearchHit[] {
+    const q = query.trim().toLowerCase()
+    if (q.length < 2) return []
+    const limit = Math.min(Math.max(opts.limit ?? 20, 1), 100)
+    const hits: SearchHit[] = []
+    const meetings = this.listMeetings({ clientTag: opts.clientTag, limit: 500 })
+    const snippet = (text: string): string => {
+      const i = text.toLowerCase().indexOf(q)
+      const start = Math.max(0, i - 60)
+      return (start > 0 ? '...' : '') + text.slice(start, i + q.length + 60) + (i + q.length + 60 < text.length ? '...' : '')
+    }
+    const push = (m: Meeting, field: SearchHit['field'], text: string, extra: Partial<SearchHit> = {}) => {
+      if (hits.length < limit && text.toLowerCase().includes(q)) {
+        hits.push({ meetingId: m.id, title: m.title, clientTag: m.clientTag, occurredAt: m.occurredAt, field, snippet: snippet(text), ...extra })
+      }
+    }
+    for (const m of meetings) {
+      if (hits.length >= limit) break
+      push(m, 'title', m.title)
+      const report = this.getReport(m.id)
+      if (report) {
+        push(m, 'summary', report.summary)
+        for (const d of report.decisions) push(m, 'decision', d.text)
+      }
+      for (const a of this.listActionItems({ meetingId: m.id })) push(m, 'action-item', a.text, { actionItemId: a.id })
+      const t = this.getTranscript(m.id)
+      for (const seg of t?.segments ?? []) push(m, 'transcript', seg.text, { at: seg.start, speaker: t?.speakerNames[seg.speaker] ?? seg.speaker })
+    }
+    return hits
+  }
+
+  getActionItem(id: Id): ActionItem | undefined {
+    const r = this.db.prepare('SELECT * FROM action_items WHERE id = ?').get(id) as Row | undefined
+    return r ? rowToActionItem(r) : undefined
+  }
+
   // ---- processing ledger --------------------------------------------------
 
   recordProcessing(e: Omit<ProcessingEvent, 'at'> & { at?: string }): ProcessingEvent {
@@ -445,7 +707,8 @@ function rowToMeeting(r: Row): Meeting {
     settings: {
       cloudProcessing: Number(r.cloud_processing) === 1,
       voiceprints: Number(r.voiceprints) === 1,
-      faceTracking: Number(r.face_tracking) === 1
+      faceTracking: Number(r.face_tracking) === 1,
+      screenCapture: Number(r.screen_capture) === 1
     },
     source: optStr(r.source)
   }
@@ -489,4 +752,8 @@ function rowToActionItem(r: Row): ActionItem {
     proposalRef: optStr(r.proposal_ref),
     updatedAt: str(r.updated_at)
   }
+}
+
+function hashRef(ref: string): string {
+  return createHash('sha256').update(ref).digest('hex')
 }

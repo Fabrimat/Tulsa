@@ -1,0 +1,123 @@
+{
+  "manifestVersion": 2,
+  "id": "tulsa",
+  "name": "Tulsa",
+  "version": "0.1.0",
+  "description": "Meetings from Tulsa in Orca: record (mic and system audio), upload a recording or transcript, write the report, and see what was processed where.",
+  "repository": "https://github.com/Fabrimat/Tulsa",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "meetings",
+        "title": "Tulsa meetings",
+        "icon": "calendar",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "tulsa.status",
+        "title": "Tulsa: Status"
+      }
+    ],
+    "settings": [
+      {
+        "key": "url",
+        "title": "Tulsa URL",
+        "description": "Base URL of the Tulsa HTTP API, e.g. http://tulsa:8787 over Tailscale. The API token is set in the panel and stored encrypted.",
+        "type": "string",
+        "default": "",
+        "placeholder": "http://tulsa:8787"
+      },
+      {
+        "key": "ffmpegPath",
+        "title": "ffmpeg",
+        "description": "ffmpeg executable used to record meetings on this computer.",
+        "type": "string",
+        "default": "",
+        "placeholder": "ffmpeg"
+      },
+      {
+        "key": "micDevice",
+        "title": "Microphone device",
+        "description": "macOS: avfoundation audio device name or index. Linux: PulseAudio/PipeWire source. Windows: DirectShow device name. Empty uses a platform default.",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "systemDevice",
+        "title": "System audio device",
+        "description": "What the other participants say. macOS: a loopback device such as BlackHole 2ch. Linux: the output monitor source. Windows: Stereo Mix or a virtual capture device.",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "meetingApp",
+        "title": "Meeting app",
+        "description": "Which meeting window to watch for screen understanding and face frames: found automatically when no region or window title is set. Windows and Linux (Xorg). Auto tries Teams, then Google Meet (browser tab), then Discord.",
+        "type": "string",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "teams",
+          "meet",
+          "discord",
+          "off"
+        ],
+        "enumLabels": [
+          "Auto (Teams, Meet, Discord)",
+          "Microsoft Teams",
+          "Google Meet (browser)",
+          "Discord",
+          "Off"
+        ]
+      },
+      {
+        "key": "screenWindow",
+        "title": "Meeting window title (Windows)",
+        "description": "Windows: the exact title of the meeting window (gdigrab needs an exact match; meeting apps often put the meeting name in it). The screen region below is easier and wins if set. Empty: no screen capture.",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "screenRegion",
+        "title": "Screen region (x,y,width,height)",
+        "description": "The area of the screen where the meeting window is, e.g. 0,0,1280,720. On Windows it wins over the window title. Empty: no screen capture.",
+        "type": "string",
+        "default": "",
+        "placeholder": "0,0,1280,720"
+      },
+      {
+        "key": "screenDisplay",
+        "title": "Screen (macOS index or Linux display)",
+        "description": "macOS: avfoundation screen index (often 1). Linux: X display, e.g. :0.0.",
+        "type": "string",
+        "default": ""
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "tulsa",
+        "text": "Tulsa",
+        "icon": "calendar",
+        "tooltip": "Tulsa: status",
+        "command": "tulsa.status"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "secrets:own"
+    }
+  ]
+}

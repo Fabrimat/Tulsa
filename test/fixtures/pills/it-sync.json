@@ -1,0 +1,19 @@
+{
+  "name": "it-sync",
+  "language": "it",
+  "client": "internal",
+  "durationSec": 480,
+  "events": [
+    { "at": 10, "speaker": "M1", "name": "Sam Organizer", "text": "Buongiorno, facciamo il punto sul progetto." },
+    { "at": 25, "speaker": "S1", "text": "Il cliente ha chiesto altre due settimane per i contenuti." },
+    { "at": 40, "speaker": "M1", "name": "Sam Organizer", "text": "Allora abbiamo deciso di rimandare il lancio a marzo." },
+    { "at": 70, "speaker": "S1", "text": "Va bene, lo comunico io al team marketing." },
+    { "at": 260, "speaker": "S2", "text": "Ci penso io a mandare il preventivo entro venerdi." },
+    { "at": 300, "speaker": "M1", "name": "Sam Organizer", "text": "Perfetto, grazie a tutti." }
+  ],
+  "expected": [
+    { "at": 40, "kind": "decision", "keywords": ["lancio", "marzo"] },
+    { "at": 260, "kind": "action", "keywords": ["preventivo"] }
+  ],
+  "forbidden": []
+}

@@ -23,6 +23,8 @@ export interface ProcessingSettings {
   voiceprints: boolean
   /** Track and identify faces in recorded video (notified people who did not opt out). */
   faceTracking: boolean
+  /** Mode B: screenshots of the meeting window, described by a vision model (cloud). */
+  screenCapture: boolean
 }
 
 export type MeetingStatus =
@@ -60,6 +62,8 @@ export interface Participant {
   personId?: Id
   /** Name as it appeared in the participant list or transcript. */
   name: string
+  /** How the person was linked: biometric links are removed on opt-out or switch-off. */
+  source?: 'transcript' | 'voiceprint' | 'face'
 }
 
 export type NoticeChannel = 'email' | 'chat' | 'in-person' | 'calendar-invite' | 'other'
@@ -117,6 +121,12 @@ export interface Transcript {
   speakerNames: Record<string, string>
   /** "stt:<provider>" or "import:<format>". */
   producedBy: string
+  /** Audio channel layout: "mic-system" for laptop recordings (channel 0 mic, 1 system). */
+  layout?: 'mixed' | 'mic-system'
+  /** File name (in the meeting's media folder) of the audio this transcript was made from. */
+  audioFile?: string
+  /** Labels named by voice identification: label -> person. Removed again on opt-out or switch-off. */
+  voiceMatches?: Record<string, Id>
   createdAt: Timestamp
 }
 
@@ -154,10 +164,14 @@ export type ProcessingStep =
   | 'stt'
   | 'import'
   | 'llm-report'
+  /** Answering a question over meetings ("ask your meetings"). */
+  | 'llm-answer'
   | 'voiceprint-match'
   | 'face-track'
   | 'memory-note'
   | 'action-proposal'
+  | 'live-pills'
+  | 'screen-describe'
 
 /**
  * Append-only ledger entry: what was done to a meeting's content and where.

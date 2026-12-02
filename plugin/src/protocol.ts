@@ -1,0 +1,70 @@
+// The panel <-> worker contract, declared once: src/panel.tsx and src/worker.ts both read it.
+import type { MeetingDetail, MeetingRow, MeetingSettings, PersonRow } from './client'
+import type { LivePill } from './live-client'
+
+export interface LiveStatus {
+  live: boolean
+  meetingId?: string
+  startedAt?: number
+  pills: (LivePill & { dismissed?: boolean; useful?: boolean })[]
+  /** Last few transcript lines, newest last. */
+  lines: string[]
+  note?: string
+}
+
+export interface RecordingStatus {
+  recording: boolean
+  meetingId?: string
+  startedAt?: number
+}
+
+export interface TulsaStatus {
+  url: string
+  hasToken: boolean
+  reachable: boolean
+  error?: string
+}
+
+declare module 'orca' {
+  interface PluginRequests {
+    'tulsa.status': { output: TulsaStatus }
+    /** Saves the URL (a setting) and/or the token (an encrypted secret). */
+    'tulsa.configure': { input: { url?: string; token?: string; liveToken?: string }; output: TulsaStatus }
+    'meetings.list': { output: { meetings: MeetingRow[] } }
+    'meeting.get': { input: { id: string }; output: MeetingDetail }
+    'meeting.create': {
+      input: { title: string; clientTag: string; settings: MeetingSettings }
+      output: { meeting: MeetingRow }
+    }
+    'meeting.settings': { input: { id: string; settings: Partial<MeetingSettings> }; output: { meeting: MeetingRow } }
+    /** `path` is a file on this computer; the worker streams it to Tulsa. */
+    'meeting.upload': { input: { id: string; path: string }; output: { producedBy: string; segments: number } }
+    'meeting.report': { input: { id: string }; output: { notePath: string | null; actionItems: number } }
+    'people.list': { output: { people: PersonRow[] } }
+    'people.add': { input: { displayName: string }; output: { id: string } }
+    /** What the user did or heard: never sent to anyone by Tulsa. */
+    'notice.record': {
+      input: { meetingId: string; personId: string; notified?: string; consent?: 'given' | 'refused' | 'withdrawn' }
+      output: { ok: true }
+    }
+    'biometrics.identify': { input: { meetingId: string; kind: 'voice' | 'face' }; output: { summary: string } }
+    'biometrics.enroll': { input: { meetingId: string; kind: 'voice' | 'face'; label: string; personId: string }; output: { ok: true } }
+    /** Mode B: live copilot for a meeting (audio streamed to Tulsa, pills back). */
+    'live.status': { output: LiveStatus }
+    'live.start': { input: { meetingId: string }; output: LiveStatus }
+    'live.stop': { output: LiveStatus }
+    'live.dismiss': { input: { pillId: string }; output: LiveStatus }
+    'live.feedback': { input: { pillId: string; useful: boolean }; output: LiveStatus }
+    /** Laptop recording: mic and system audio as two channels. */
+    'recording.status': { output: RecordingStatus }
+    'recording.start': { input: { meetingId: string }; output: RecordingStatus }
+    /** Stops, uploads to the meeting, and deletes the local file once Tulsa has it. */
+    'recording.stop': { output: { producedBy: string; segments: number; bytes: number } }
+  }
+  interface PluginPanelEvents {
+    /** Something changed in Tulsa through this plugin: panels reload their list. */
+    'meetings.changed': { id?: string }
+    /** Pills, transcript lines and state changes of the live session. */
+    'live.changed': LiveStatus
+  }
+}

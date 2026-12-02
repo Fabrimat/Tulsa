@@ -4,7 +4,7 @@ import { Readable } from 'node:stream'
 import type { TranscriptSegment } from '../domain/types.ts'
 import { requireStep, type Authorization } from '../privacy/policy.ts'
 import type { Secret } from '../util/secret.ts'
-import { SttError, type SttInput, type SttProvider, type SttResult } from './provider.ts'
+import { MIC_LABEL, SttError, type ChannelLayout, type SttInput, type SttProvider, type SttResult } from './provider.ts'
 
 export interface DeepgramOptions {
   apiKey: Secret
@@ -40,6 +40,7 @@ export class DeepgramProvider implements SttProvider {
     url.searchParams.set('punctuate', 'true')
     url.searchParams.set('utterances', 'true')
     url.searchParams.set('detect_language', 'true')
+    if (input.layout === 'mic-system') url.searchParams.set('multichannel', 'true')
 
     const size = (await stat(input.path)).size
     const ctrl = new AbortController()
@@ -67,18 +68,23 @@ export class DeepgramProvider implements SttProvider {
       await res.body?.cancel()
       throw new SttError(`Deepgram returned HTTP ${res.status}`, res.status)
     }
-    return parseDeepgramResponse(await res.json())
+    return parseDeepgramResponse(await res.json(), input.layout)
   }
 }
 
 interface DgUtterance {
+  channel?: number
   speaker?: number
   start?: number
   end?: number
   transcript?: string
 }
 
-export function parseDeepgramResponse(json: unknown): SttResult {
+/**
+ * With `mic-system`, channel 0 is the organizer's microphone: one person, label M1, whatever
+ * diarization says. Channel 1 is diarized as usual (S1, S2, ...). Segments are time-ordered.
+ */
+export function parseDeepgramResponse(json: unknown, layout: ChannelLayout = 'mixed'): SttResult {
   const root = (json ?? {}) as {
     metadata?: { duration?: number }
     results?: {
@@ -91,11 +97,12 @@ export function parseDeepgramResponse(json: unknown): SttResult {
   let segments: TranscriptSegment[] = utterances
     .filter((u) => (u.transcript ?? '').trim() !== '')
     .map((u) => ({
-      speaker: `S${(u.speaker ?? 0) + 1}`,
+      speaker: layout === 'mic-system' && (u.channel ?? 0) === 0 ? MIC_LABEL : `S${(u.speaker ?? 0) + 1}`,
       start: u.start ?? 0,
       end: u.end ?? u.start ?? 0,
       text: (u.transcript ?? '').trim()
     }))
+  segments.sort((a, b) => a.start - b.start)
   if (segments.length === 0) {
     const plain = channel?.alternatives?.[0]?.transcript?.trim()
     const duration = root.metadata?.duration ?? 0

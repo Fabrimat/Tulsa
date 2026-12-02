@@ -87,6 +87,10 @@ export function authorize(input: AuthorizeInput): Authorization {
     )
   }
 
+  if (step === 'screen-describe' && !s.screenCapture) {
+    throw new ProcessingNotAllowedError(meeting.id, step, 'screen capture is off for this meeting')
+  }
+
   let eligiblePersonIds: Id[] = []
   if (BIOMETRIC_STEPS.has(step)) {
     if (step === 'voiceprint-match' && !s.voiceprints) {

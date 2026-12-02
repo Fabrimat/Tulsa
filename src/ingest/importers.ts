@@ -48,7 +48,8 @@ export function importTranscript(fileName: string, content: string): ImportedTra
   const raw = format === 'vtt' ? parseVtt(text) : format === 'srt' ? parseSrt(text) : parseTxt(text)
   if (raw.length > MAX_IMPORT_LINES) throw new ImportError('Transcript has too many lines to import')
   if (raw.length === 0) throw new ImportError(`No transcript lines found in ${format} file`)
-  return { format, ...labelSpeakers(mergeAdjacent(raw)) }
+  // Subtitle cues are fragments of sentences and get merged; a text line is already a turn.
+  return { format, ...labelSpeakers(format === 'txt' ? raw : mergeAdjacent(raw)) }
 }
 
 interface RawLine {
@@ -165,11 +166,13 @@ export function parseTxt(text: string): RawLine[] {
     const [speaker, content] = splitSpeakerPrefix(line)
     if (!content.trim()) continue
     const prev = out[out.length - 1]
-    if (speaker === undefined && prev) {
+    // An untimed line without a speaker continues the previous one. A timed one starts a new
+    // segment (same speaker as before), so its timestamp is kept.
+    if (speaker === undefined && prev && !t?.[1]) {
       prev.text += ' ' + content.trim()
       continue
     }
-    out.push({ speaker, start, end: start, text: content.trim() })
+    out.push({ speaker: speaker ?? prev?.speaker, start, end: start, text: content.trim() })
     lastStart = start
   }
   // Without explicit ends, a line ends where the next one starts.
@@ -185,7 +188,9 @@ function mergeAdjacent(lines: RawLine[]): RawLine[] {
   const out: RawLine[] = []
   for (const l of lines) {
     const prev = out[out.length - 1]
-    if (prev && prev.speaker === l.speaker && l.start - prev.end <= 2) {
+    // Unknown speakers are not merged: with no names, merging would collapse the whole
+    // transcript into one segment and lose every timestamp.
+    if (prev && l.speaker !== undefined && prev.speaker === l.speaker && l.start - prev.end <= 2) {
       prev.text += ' ' + l.text
       prev.end = Math.max(prev.end, l.end)
     } else {
