@@ -153,8 +153,9 @@ export class AskService {
 /** The prompt body both cloud providers use: passages as untrusted data, numbered for citation. */
 export function renderPassages(input: AnswerInput, escape: (s: string) => string): string {
   const lines = input.passages.map((p) => {
-    const where = p.kind === 'transcript' ? `${p.speaker ?? '?'} at ${Math.floor((p.at ?? 0) / 60)}:${String(Math.floor((p.at ?? 0) % 60)).padStart(2, '0')}` : p.kind
-    return `[${p.n}] ${escape(p.title)} (${p.date}), ${where}: ${escape(p.text)}`
+    // Every field from the store goes through `escape`: speaker names come from participants too.
+    const where = p.kind === 'transcript' ? `${escape(p.speaker ?? '?')} at ${Math.floor((p.at ?? 0) / 60)}:${String(Math.floor((p.at ?? 0) % 60)).padStart(2, '0')}` : p.kind
+    return `[${p.n}] ${escape(p.title)} (${escape(p.date)}), ${where}: ${escape(p.text)}`
   })
   return `<question>\n${escape(input.question)}\n</question>\n\n<passages>\n${lines.join('\n')}\n</passages>`
 }
