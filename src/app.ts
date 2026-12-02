@@ -8,6 +8,7 @@ import { DockerFaceAnalyzer } from './biometrics/docker-face-analyzer.ts'
 import { TemplateCipher } from './privacy/template-cipher.ts'
 import { createLlmProvider } from './report/index.ts'
 import type { LlmProvider } from './report/llm.ts'
+import { AskService } from './report/ask.ts'
 import { ReportService } from './report/service.ts'
 import { DEFAULT_MODEL } from './report/anthropic.ts'
 import { ClaudePillModel } from './live/claude-pill-model.ts'
@@ -27,6 +28,7 @@ export interface App {
   llm: LlmProvider
   ingest: IngestService
   report: ReportService
+  ask: AskService
   /** Present when a template key and a voice model are configured. */
   voiceprints?: VoiceprintService
   /** Present when a template key and a face analyzer are configured. */
@@ -51,6 +53,7 @@ export function createApp(
   const llm = overrides.llm ?? createLlmProvider(config)
   const ingest = new IngestService({ store, stt, ownerName: config.ownerName })
   const report = new ReportService({ store, llm, memoryRoot: config.memoryRoot })
+  const ask = new AskService({ store, llm })
   const embedder =
     overrides.voiceEmbedder ??
     (config.voice.model === 'fake' ? new FakeVoiceEmbedder() : config.voice.model ? lazySherpa(config.voice.model) : undefined)
@@ -75,7 +78,7 @@ export function createApp(
         ? new ClaudeScreenDescriber({ apiKey: config.llm.anthropicKey, model: config.llm.model ?? DEFAULT_MODEL })
         : new FakeScreenDescriber()
   }
-  return { config, store, stt, llm, ingest, report, voiceprints, faces, live, close: () => store.close() }
+  return { config, store, stt, llm, ingest, report, ask, voiceprints, faces, live, close: () => store.close() }
 }
 
 /** Loads the native model only on first use, so startup never fails on it. */

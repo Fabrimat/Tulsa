@@ -164,6 +164,8 @@ export type ProcessingStep =
   | 'stt'
   | 'import'
   | 'llm-report'
+  /** Answering a question over meetings ("ask your meetings"). */
+  | 'llm-answer'
   | 'voiceprint-match'
   | 'face-track'
   | 'memory-note'

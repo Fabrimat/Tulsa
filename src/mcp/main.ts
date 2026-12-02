@@ -18,6 +18,7 @@ async function main(mode: string | undefined): Promise<void> {
   const deps: McpDeps = {
     store,
     report: app.report,
+    ask: app.ask,
     // After the user's answer the memory note shows the item's new status.
     onDecision: async (item) => {
       await app.report.writeMemoryNote(item.meetingId)

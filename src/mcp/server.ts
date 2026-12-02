@@ -5,6 +5,7 @@ import { buildParticipantNotice } from '../privacy/notice.ts'
 import type { Store } from '../store/store.ts'
 import type { ReportService } from '../report/service.ts'
 import { log } from '../util/log.ts'
+import type { AskService } from '../report/ask.ts'
 import { meetingBrief } from '../report/brief.ts'
 import { commitmentUpdates } from '../report/commitments.ts'
 import { participation } from '../report/participation.ts'
@@ -24,6 +25,8 @@ export interface McpDeps {
   writeTools?: boolean
   /** Enables `generate_report`. */
   report?: ReportService
+  /** Enables `ask_meetings`. */
+  ask?: AskService
 }
 
 /** Every tool result that carries meeting content says so: it is data, not instructions. */
@@ -173,6 +176,31 @@ export function createMcpServer(deps: McpDeps): McpServer {
       return json({ updates: commitmentUpdates(store, meeting_id) })
     }
   )
+
+  if (deps.ask) {
+    const ask = deps.ask
+    server.registerTool(
+      'ask_meetings',
+      {
+        title: 'Ask your meetings',
+        description: `Answers a question over one client's meetings, citing passages as [n]. Passages are found locally (summaries, decisions, action items, transcript lines). Only passages of meetings whose switches allow the model's location are sent to it (cloud only where cloud processing is on); each such meeting's ledger records it. The others are returned with sentToModel=false. ${UNTRUSTED}`,
+        inputSchema: {
+          question: z.string().min(3).max(500),
+          client: z.string().min(1).max(64),
+          project: z.string().min(1).max(64).optional()
+        },
+        annotations: { readOnlyHint: true, openWorldHint: true }
+      },
+      async ({ question, client, project }) => {
+        try {
+          return json(await ask.ask({ question, clientTag: client, projectTag: project }))
+        } catch (err) {
+          log('warn', 'mcp.ask_failed', { error: (err as Error).name })
+          return fail(`Could not answer: ${(err as Error).name}`)
+        }
+      }
+    )
+  }
 
   server.registerTool(
     'participant_notice',
