@@ -18,7 +18,8 @@ Commands:
   report <meeting-id>                     Write report, action items and memory note
   delete <meeting-id>                     Delete a meeting and its stored data (not its memory note)
 
-  pills-eval [--model fake|claude|openai] [--budget-usd 5] [--repeat N] <fixture.json>...
+  pills-eval [--model fake|claude|openai] [--budget-usd 5] [--repeat N] [--effort none|low|medium]
+             [--min-interval-sec N] [--max-per-hour N] [--budget-ms N] <fixture.json>...
                                           (openai stops at the budget and reports spend)
   openai-models [--filter luna]           List OpenAI models available to OPENAI_API_KEY
                                           Replay synthetic meetings through the pill engine
@@ -67,7 +68,11 @@ async function main(argv: string[]): Promise<number> {
       model: { type: 'string' },
       'budget-usd': { type: 'string' },
       repeat: { type: 'string' },
-      filter: { type: 'string' }
+      filter: { type: 'string' },
+      effort: { type: 'string' },
+      'min-interval-sec': { type: 'string' },
+      'max-per-hour': { type: 'string' },
+      'budget-ms': { type: 'string' }
     }
   })
 
@@ -181,7 +186,7 @@ async function main(argv: string[]): Promise<number> {
           model = new OpenAIPillModel({
             client: new OpenAIClient({ apiKey: app.config.openai.apiKey, meter }),
             model: app.config.pills.model ?? app.config.openai.model,
-            effort: 'none'
+            effort: (values.effort as 'none' | 'low' | 'medium' | undefined) ?? 'none'
           })
         } else if (values.model === 'claude') {
           const { ClaudePillModel } = await import('../live/claude-pill-model.ts')
@@ -198,7 +203,14 @@ async function main(argv: string[]): Promise<number> {
         const fixtures = Array.from({ length: repeat }, () => once).flat()
         let r
         try {
-          r = await runEval(fixtures, model)
+          // Engine knobs for tuning; unset means the engine's defaults (what production uses).
+          const num = (v: string | undefined) => (v === undefined ? undefined : Number(v))
+          const opts = {
+            ...(values['min-interval-sec'] !== undefined ? { minIntervalMs: Number(values['min-interval-sec']) * 1000 } : {}),
+            ...(values['max-per-hour'] !== undefined ? { maxPerHour: num(values['max-per-hour']) } : {}),
+            ...(values['budget-ms'] !== undefined ? { budgetMs: num(values['budget-ms']) } : {})
+          }
+          r = await runEval(fixtures, model, opts)
         } catch (err) {
           if ((err as Error).name !== 'BudgetExceededError') throw err
           console.log(`stopped: ${(err as Error).message}`)

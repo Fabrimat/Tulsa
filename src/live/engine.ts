@@ -11,7 +11,11 @@ export interface EngineOptions {
   header: string
   /** A pill later than this after its trigger is dropped, never shown late. Default 5000 ms. */
   budgetMs?: number
-  /** At most one pill per this interval. Default 3 minutes. */
+  /**
+   * At most one pill per this interval. Default 90 s: on the bench, 3 minutes dropped an open
+   * question 2 minutes after a decision (recall 83%), 90 s kept it with no false pills
+   * (docs/PILL-TUNING.md, 2026-12-02).
+   */
   minIntervalMs?: number
   /** At most this many pills per hour. Default 8. */
   maxPerHour?: number
@@ -77,7 +81,7 @@ export class PillEngine {
   }
 
   constructor(opts: EngineOptions) {
-    this.#o = { budgetMs: 5000, minIntervalMs: 3 * 60_000, maxPerHour: 8, dedupeWindowMs: 15 * 60_000, maxContextLines: 800, ...opts }
+    this.#o = { budgetMs: 5000, minIntervalMs: 90_000, maxPerHour: 8, dedupeWindowMs: 15 * 60_000, maxContextLines: 800, ...opts }
   }
 
   get pills(): readonly Pill[] {

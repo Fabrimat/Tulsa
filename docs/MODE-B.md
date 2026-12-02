@@ -178,6 +178,8 @@ the deadline passes. **A late pill is dropped, never shown late.**
   exists (`TULSA_LLM_PROVIDER=openai`) but is not the default.
 - Paid harness runs go through a spend meter that stops at the budget
   (`--budget-usd`, default 5).
+- Measured on 2026-12-02: p50 1.2 s, p95 1.7 s against the 5 s budget, with
+  precision 100% and recall 99% on the bench. See [PILL-TUNING.md](PILL-TUNING.md).
 
 **Context and prompt caching.**
 - Stable instructions come first.
@@ -206,7 +208,8 @@ the deadline passes. **A late pill is dropped, never shown late.**
   That is the "why this pill".
 
 **Rate limits.**
-- At most one pill every N minutes (default 3, user-tunable, per meeting).
+- At most one pill every N seconds (default 90 since the tuning of 2026-12-02,
+  see [PILL-TUNING.md](PILL-TUNING.md); it was 3 minutes).
 - At most M per hour.
 - No near-duplicates of a pill shown in the last 15 minutes.
 - Dismissing a pill also mutes its kind for a while.
