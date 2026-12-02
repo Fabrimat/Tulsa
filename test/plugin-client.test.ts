@@ -83,3 +83,17 @@ describe('plugin TulsaClient against the real HTTP API', () => {
     expect(leftHost([{ step: 'stt', location: 'cloud:deepgram', at: 'now' }])).toBe(true)
   })
 })
+
+describe('plain http only to loopback and Tailscale (F17)', () => {
+  it('allows loopback, Tailscale and MagicDNS over http, anything over https', async () => {
+    const { plainHttpAllowed } = await import('../plugin/src/client.ts')
+    for (const h of ['127.0.0.1', 'localhost', '[::1]', '100.101.102.103', 'tulsa', 'tulsa.tail1234.ts.net', '[fd7a:115c:a1e0::5]']) {
+      expect(plainHttpAllowed(h), h).toBe(true)
+    }
+    for (const h of ['192.168.1.20', '10.0.0.5', 'tulsa.example.com', '100.128.0.1', '8.8.8.8', '[2001:db8::1]']) {
+      expect(plainHttpAllowed(h), h).toBe(false)
+    }
+    expect(() => new TulsaClient({ url: 'http://tulsa.example.com', token: TOKEN })).toThrow(/Plain http/)
+    expect(() => new TulsaClient({ url: 'https://tulsa.example.com', token: TOKEN })).not.toThrow()
+  })
+})

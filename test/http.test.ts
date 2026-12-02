@@ -182,3 +182,23 @@ describe('HTTP delete during a live session', () => {
     expect(store.getMeeting(m.id)).toBeDefined()
   })
 })
+
+describe('HTTP roles and throttling (F8, F16)', () => {
+  it('deleting a meeting needs the admin token when one is set; failures get throttled', async () => {
+    const { AuthThrottle } = await import('../src/util/throttle.ts')
+    const ADMIN = 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7'
+    const s2 = createHttpServer({ store, ingest: new IngestService({ store, stt: new FakeSttProvider() }), token: new Secret(TOKEN), adminToken: new Secret(ADMIN), throttle: new AuthThrottle({ maxFailures: 3 }) })
+    await new Promise<void>((r) => s2.listen(0, '127.0.0.1', r))
+    const b2 = `http://127.0.0.1:${(s2.address() as AddressInfo).port}`
+    const m = store.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const asApi = await fetch(`${b2}/meetings/${m.id}`, { method: 'DELETE', headers: auth })
+    expect(asApi.status).toBe(403)
+    expect(store.getMeeting(m.id)).toBeDefined()
+    expect((await fetch(`${b2}/meetings`, { headers: { authorization: `Bearer ${ADMIN}` } })).status).toBe(200)
+    expect((await fetch(`${b2}/meetings/${m.id}`, { method: 'DELETE', headers: { authorization: `Bearer ${ADMIN}` } })).status).toBe(200)
+    for (let i = 0; i < 3; i++) expect((await fetch(`${b2}/meetings`, { headers: { authorization: 'Bearer wrong' } })).status).toBe(401)
+    // Blocked now, even with the right token.
+    expect((await fetch(`${b2}/meetings`, { headers: auth })).status).toBe(429)
+    await new Promise((r) => s2.close(r))
+  })
+})

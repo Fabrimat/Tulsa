@@ -139,10 +139,10 @@ an account or a behaviour change that is his to make.
 
   Recommendation: (b) for approvals and (a) for notices and consent.
   **Decided 2026-12-02: implemented as recommended.**
-- **F8, scoped tokens.** Separate tokens for MCP (read), the API and live, plus an admin token for opt-out lifting. This changes how MCP gateway and the plugin are configured.
+- **F8, scoped tokens** (decided 2026-12-02: implemented, with a single-token migration path). Separate tokens for MCP (read), the API and live, plus an admin token for opt-out lifting. This changes how MCP gateway and the plugin are configured.
 - **F9, window-accurate capture on Linux** (second batch: done with `-window_id`; still to test on his Xorg session). Use `x11grab -window_id` and re-locate the window every few seconds. It needs testing on his Xorg session, and pausing when the window is covered is a UX choice.
 - **F14, quotas** (second batch: the keys exist, all off by default; he picks the values). Disk quota per meeting and in total, and a concurrency limit for Docker and STT. The values are his.
-- **F16 and F17.** A stricter token policy, and refusing plain `http` outside loopback and Tailscale. Both change configuration that already works.
+- **F16 and F17** (decided 2026-12-02: implemented with F8). A stricter token policy, and refusing plain `http` outside loopback and Tailscale. Both change configuration that already works.
 - **F18, client scoping in MCP.** This depends on who will hold MCP tokens.
 - **F19.** Whether notes of deleted or cloud-off meetings may ground future cloud pills.
 - **D1 in the memory note.** Whether per-person talk statistics may go into the long-lived note.

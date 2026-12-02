@@ -31,6 +31,7 @@ import type { LiveUtterance, StreamingSession, StreamingStt } from './streaming-
 import type { LiveEvent, Pill } from './types.ts'
 import { WavWriter } from './wav-writer.ts'
 import type { DiskQuota } from '../util/limits.ts'
+import { AuthThrottle } from '../util/throttle.ts'
 
 export interface LiveOptions {
   store: Store
@@ -44,7 +45,10 @@ export interface LiveOptions {
   faces?: FaceService
   /** How often live identification runs. Default 60 s. */
   identifyEveryMs?: number
+  /** TULSA_LIVE_TOKEN (or the legacy single token). */
   token: Secret
+  /** Brute-force throttle for hellos (F16); a default one is created when omitted. */
+  throttle?: AuthThrottle
   memoryRoot?: string
   ownerName?: string
   /** Default 4 hours. */
@@ -79,9 +83,11 @@ export class LiveSessions {
   readonly #wss: WebSocketServer
   readonly #active = new Map<Id, LiveSession>()
   readonly #ending = new Set<Promise<void>>()
+  readonly #throttle: AuthThrottle
 
   constructor(opts: LiveOptions) {
     this.#o = opts
+    this.#throttle = opts.throttle ?? new AuthThrottle()
     this.#wss = new WebSocketServer({ noServer: true, maxPayload: MAX_SCREEN_FRAME + 1 })
   }
 
@@ -119,11 +125,17 @@ export class LiveSessions {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return true
     }
-    this.#wss.handleUpgrade(req, socket, head, (ws) => this.#accept(ws))
+    const from = req.socket.remoteAddress ?? 'unknown'
+    if (this.#throttle.blocked(from)) {
+      // F16: too many failed hellos from this address.
+      socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n')
+      return true
+    }
+    this.#wss.handleUpgrade(req, socket, head, (ws) => this.#accept(ws, from))
     return true
   }
 
-  #accept(ws: WebSocket): void {
+  #accept(ws: WebSocket, from: string): void {
     // A socket error (malformed frame, oversize payload, reset) must never crash the server.
     ws.on('error', (err) => {
       log('warn', 'live.socket_error', { error: err.name })
@@ -145,7 +157,11 @@ export class LiveSessions {
         return fail('invalid hello', 4001)
       }
       if (msg.type !== 'hello') return fail('hello expected', 4001)
-      if (!timingSafeEqual(digest(msg.token), digest(this.#o.token.reveal()))) return fail('unauthorized', 4003)
+      if (!timingSafeEqual(digest(msg.token), digest(this.#o.token.reveal()))) {
+        this.#throttle.failure(from)
+        return fail('unauthorized', 4003)
+      }
+      this.#throttle.success(from)
       const meeting = this.#o.store.getMeeting(msg.meetingId)
       if (!meeting) return fail('meeting not found', 4004)
       if (this.#active.has(meeting.id)) return fail('a live session is already running for this meeting', 4009)

@@ -236,3 +236,33 @@ describe('MCP meeting_brief', () => {
     expect((await call('meeting_brief', {})).isError).toBe(true)
   })
 })
+
+describe('MCP over HTTP with role tokens (F8)', () => {
+  it('the MCP token is read-only without ask_meetings; the admin token gets everything', async () => {
+    const { AskService } = await import('../src/report/ask.ts')
+    const { FakeLlmProvider } = await import('../src/report/fake.ts')
+    const store = memoryStore()
+    seed(store)
+    const MCP = 'M1n2B3v4C5x6Z7l8K9j0H1g2F3d4S5a6Q7'
+    const ADMIN = 'A1s2D3f4G5h6J7k8L9q0W1e2R3t4Y5u6I7'
+    const server = createMcpHttpServer({ store, ask: new AskService({ store, llm: new FakeLlmProvider() }), token: new Secret(MCP), adminToken: new Secret(ADMIN) })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`
+    const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }
+    const tools = async (token: string) => {
+      const res = await fetch(url, { method: 'POST', headers: { ...headers, authorization: `Bearer ${token}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) })
+      return ((await res.json()) as { result: { tools: { name: string }[] } }).result.tools.map((t) => t.name)
+    }
+    try {
+      const read = await tools(MCP)
+      expect(read).not.toContain('ask_meetings')
+      expect(read).not.toContain('approve_action_item')
+      expect(read).toContain('search')
+      const all = await tools(ADMIN)
+      expect(all).toContain('ask_meetings')
+      expect(all).toContain('approve_action_item')
+    } finally {
+      await new Promise((r) => server.close(r))
+    }
+  })
+})

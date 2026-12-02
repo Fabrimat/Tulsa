@@ -117,6 +117,8 @@ describe('plugin worker setup', () => {
     expect(await o.call('tulsa.status')).toMatchObject({ hasToken: false, reachable: false })
     expect(await o.commands.get('tulsa.status')!()).toMatch(/not set up/)
     await expect(o.call('tulsa.configure', { url: 'ftp://x' })).rejects.toThrow(/http/)
+    // F17: plain http only to loopback or Tailscale.
+    await expect(o.call('tulsa.configure', { url: 'http://tulsa.example.com:8787' })).rejects.toMatchObject({ code: 'invalid' })
     await expect(o.call('meetings.list')).rejects.toMatchObject({ code: 'not_configured' })
     expect(await o.call('tulsa.configure', { url: `${url}/`, token: ` ${TOKEN} ` })).toMatchObject({ hasToken: true, reachable: true })
     // Stored without the trailing slash; the token goes to secrets, never settings.

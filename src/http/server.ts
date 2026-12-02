@@ -16,6 +16,7 @@ import { meetingBrief } from '../report/brief.ts'
 import { commitmentUpdates } from '../report/commitments.ts'
 import { participation } from '../report/participation.ts'
 import { QuotaExceededError } from '../util/limits.ts'
+import { AuthThrottle } from '../util/throttle.ts'
 
 export interface HttpDeps {
   store: Store
@@ -31,6 +32,13 @@ export interface HttpDeps {
   voiceprints?: VoiceprintService
   /** Enables /meetings/:id/faces/{identify,enroll}. */
   faces?: FaceService
+  /**
+   * TULSA_ADMIN_TOKEN (F8): needed to delete a meeting. Unset: the API token may (tests, and
+   * the legacy single-token setup passes the same token here).
+   */
+  adminToken?: Secret
+  /** Brute-force throttle; a default one is created when omitted. */
+  throttle?: AuthThrottle
   /** True while a live session runs for the meeting (deleting it then is refused). */
   isLive?: (meetingId: string) => boolean
 }
@@ -76,10 +84,26 @@ function digest(s: string): Buffer {
   return createHash('sha256').update(s).digest()
 }
 
-function checkAuth(req: IncomingMessage, token: Secret): void {
+const matches = (given: string, token: Secret) => timingSafeEqual(digest(given), digest(token.reveal()))
+
+/**
+ * Which role the bearer token grants: `admin` (TULSA_ADMIN_TOKEN) or `api` (TULSA_API_TOKEN).
+ * Repeated failures from one address are throttled (F16).
+ */
+function checkAuth(req: IncomingMessage, deps: Pick<HttpDeps, 'token' | 'adminToken'>, throttle: AuthThrottle): 'admin' | 'api' {
+  const from = req.socket.remoteAddress ?? 'unknown'
+  if (throttle.blocked(from)) throw new HttpError(429, 'Too many failed attempts, try again later')
   const header = req.headers.authorization ?? ''
   const given = header.startsWith('Bearer ') ? header.slice(7) : ''
-  if (!timingSafeEqual(digest(given), digest(token.reveal()))) throw new HttpError(401, 'Unauthorized')
+  // Both compares always run, so timing doesn't tell which token was close.
+  const admin = deps.adminToken ? matches(given, deps.adminToken) : false
+  const api = matches(given, deps.token)
+  if (!admin && !api) {
+    throttle.failure(from)
+    throw new HttpError(401, 'Unauthorized')
+  }
+  throttle.success(from)
+  return admin ? 'admin' : 'api'
 }
 
 /** A whole-number query parameter in [min, max]; anything else is a 400, never a 500. */
@@ -121,6 +145,7 @@ function send(res: ServerResponse, status: number, body: unknown): void {
 export function createHttpServer(deps: HttpDeps): Server {
   const { store, ingest } = deps
   if (!deps.token || deps.token.reveal().length < 16) throw new Error('The HTTP API needs TULSA_API_TOKEN (16+ chars)')
+  const throttle = deps.throttle ?? new AuthThrottle()
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost')
@@ -128,7 +153,7 @@ export function createHttpServer(deps: HttpDeps): Server {
     const method = req.method ?? 'GET'
 
     if (method === 'GET' && url.pathname === '/health') return send(res, 200, { ok: true })
-    checkAuth(req, deps.token)
+    const role = checkAuth(req, deps, throttle)
 
     if (parts[0] === 'people' && parts.length === 1) {
       if (method === 'GET') {
@@ -180,6 +205,7 @@ export function createHttpServer(deps: HttpDeps): Server {
         })
       }
       if (method === 'DELETE') {
+        if (deps.adminToken && role !== 'admin') throw new HttpError(403, 'Deleting a meeting needs the admin token')
         if (deps.isLive?.(id)) throw new HttpError(409, 'A live session is running for this meeting: stop it first')
         await ingest.deleteMeeting(id)
         return send(res, 200, { deleted: id })

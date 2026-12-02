@@ -4,6 +4,8 @@ import { createApp } from '../app.ts'
 import { installProcessGuards } from '../util/process-guards.ts'
 import type { McpDeps } from './server.ts'
 import { log } from '../util/log.ts'
+import { parseBind } from '../config/config.ts'
+import { checkBindHost } from '../config/tokens.ts'
 import { createMcpHttpServer } from './http.ts'
 import { createMcpServer } from './server.ts'
 
@@ -27,10 +29,20 @@ async function main(mode: string | undefined): Promise<void> {
   }
 
   if (mode === 'http') {
-    if (!config.apiToken) throw new Error('http mode needs TULSA_API_TOKEN')
-    const [host, portText] = (process.env.TULSA_MCP_BIND ?? '127.0.0.1:8788').split(/:(?=\d+$)/)
-    const port = Number(portText)
-    const server = createMcpHttpServer({ ...deps, token: config.apiToken, writeTools: process.env.TULSA_MCP_WRITE === '1' })
+    const tokens = config.tokens
+    if (!tokens) throw new Error('http mode needs TULSA_MCP_TOKEN and TULSA_ADMIN_TOKEN (or the legacy TULSA_API_TOKEN)')
+    const { host, port } = parseBind(process.env.TULSA_MCP_BIND ?? '127.0.0.1:8788')
+    checkBindHost(host, 'TULSA_MCP_BIND')
+    // Legacy single token: as before, read-only unless TULSA_MCP_WRITE=1 (which then also allows
+    // ask_meetings). Role tokens: the MCP token is read-only, the admin token gets everything.
+    const legacyWrite = tokens.legacy && process.env.TULSA_MCP_WRITE === '1'
+    const server = createMcpHttpServer({
+      ...deps,
+      token: tokens.mcp,
+      adminToken: tokens.legacy ? undefined : tokens.admin,
+      writeTools: legacyWrite,
+      cloudTools: legacyWrite
+    })
     await new Promise<void>((resolve) => server.listen(port, host, resolve))
     log('info', 'mcp.http_listening', { host, port })
     const stop = () => server.close(() => store.close())

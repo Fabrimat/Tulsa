@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { TulsaApiError, TulsaClient } from './client'
+import { checkTulsaUrl, TulsaApiError, TulsaClient } from './client'
 import type { RecordingStatus, TulsaStatus } from './protocol'
 import { buildLiveFfmpegArgs, defaultDevices, Recorder, type Platform } from './recorder'
 import { LiveCapture, LiveConnection, type LiveServerMessage } from './live-client'
@@ -104,6 +104,8 @@ function recordingStatus(): RecordingStatus {
 }
 
 const TOKEN = 'apiToken'
+/** TULSA_LIVE_TOKEN (F8). Unset: the API token is used, as with a single-token Tulsa. */
+const LIVE_TOKEN = 'liveToken'
 const URL_SETTING = 'url'
 
 async function config(orca: OrcaWorkerApi): Promise<{ url: string; token: string | null }> {
@@ -167,13 +169,18 @@ export function deactivate(): void {
 export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('tulsa.status', () => status(orca))
 
-  orca.panels.handle('tulsa.configure', async ({ url, token }) => {
+  orca.panels.handle('tulsa.configure', async ({ url, token, liveToken }) => {
     if (url !== undefined) {
       const parsed = new URL(url) // throws on garbage
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw codeError('invalid', 'URL must be http(s)')
+      try {
+        checkTulsaUrl(parsed)
+      } catch (err) {
+        throw codeError('invalid', (err as Error).message)
+      }
       await orca.settings.set(URL_SETTING, parsed.toString().replace(/\/+$/, ''))
     }
     if (token !== undefined && token.trim()) await orca.secrets.set(TOKEN, token.trim())
+    if (liveToken !== undefined && liveToken.trim()) await orca.secrets.set(LIVE_TOKEN, liveToken.trim())
     return status(orca)
   })
 
@@ -349,9 +356,14 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (recorder.state) throw codeError('busy', 'Stop the recording first')
       const { url, token } = await config(orca)
       if (!url || !token) throw codeError('not_configured', 'Set the Tulsa URL and token first')
+      try {
+        checkTulsaUrl(new URL(url)) // F17: plain ws:// only to loopback or Tailscale
+      } catch (err) {
+        throw codeError('invalid', (err as Error).message)
+      }
       const conn = await LiveConnection.connect({
         url,
-        token,
+        token: (await orca.secrets.get(LIVE_TOKEN)) ?? token,
         meetingId,
         handlers: {
           onMessage: (m) => void onLiveMessage(m),

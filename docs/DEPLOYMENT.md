@@ -37,7 +37,7 @@ Set at least the following.
 | Key | Value |
 | --- | --- |
 | `TULSA_BIND` | `<tailnet-host>:8787`. The plugin on the laptop reaches the API here |
-| `TULSA_API_TOKEN` | `openssl rand -hex 32`. Required, also on loopback |
+| `TULSA_API_TOKEN`, `TULSA_LIVE_TOKEN`, `TULSA_MCP_TOKEN`, `TULSA_ADMIN_TOKEN` | One per role, each `openssl rand -hex 32`, all different. See [Tokens](#tokens) |
 | `TULSA_STT_PROVIDER`, `DEEPGRAM_API_KEY` | Speech-to-text. Optional `DEEPGRAM_BASE_URL=https://api.eu.deepgram.com` |
 | `TULSA_LLM_PROVIDER`, `ANTHROPIC_API_KEY` | Reports and answers |
 | `OPENAI_API_KEY` | Live pills on GPT-6 Luna (`TULSA_PILL_PROVIDER=auto` picks it when the key is set) |
@@ -48,6 +48,42 @@ A few rules for this file:
 - Keys live only here. Never put them in the repo, in logs or in a prompt.
 - `~` is expanded by Tulsa itself, so paths like `TULSA_DATA_DIR=~/.local/share/tulsa` work under systemd too.
 - The file is read by both `node --env-file` and systemd's `EnvironmentFile`. Keep one `KEY=value` per line, with no quotes and no inline comments after values.
+
+### Tokens
+
+Each role has its own token (F8, decided on 2026-12-02):
+
+| Token | Who holds it | What it allows |
+| --- | --- | --- |
+| `TULSA_API_TOKEN` | Plugin (API token) | The HTTP API: meetings, uploads, reports, people, notices |
+| `TULSA_LIVE_TOKEN` | Plugin (live token) | Live sessions on `/live` only |
+| `TULSA_MCP_TOKEN` | A gateway such as MCP gateway | MCP read tools only. Never write tools, never `ask_meetings` (no cloud calls) |
+| `TULSA_ADMIN_TOKEN` | You, rarely | Deleting meetings over HTTP; the full MCP surface over HTTP |
+
+Rules for these tokens:
+- Each must be at least 32 characters, varied, and different from the others.
+- `openssl rand -hex 32` gives a good one.
+- After 20 failed attempts from one address within 10 minutes, that address is
+  refused for 15 minutes.
+
+**Migrating from one token.** An env file with only `TULSA_API_TOKEN` keeps
+working: that token serves every role, as before, and the service logs
+`auth.single_token` at start. To switch:
+
+1. Generate the three new tokens and add `TULSA_LIVE_TOKEN`, `TULSA_MCP_TOKEN`
+   and `TULSA_ADMIN_TOKEN` in one edit. Once any of them is set, all four are
+   required, and a short or repeated one is refused at start.
+2. If the existing `TULSA_API_TOKEN` is shorter than 32 characters, replace it
+   too.
+3. Restart the services.
+4. In the plugin, enter the live token in "Live token". Keep the API token as
+   it is.
+5. Give a gateway the MCP token, not the API token.
+
+**Plain HTTP.** Tulsa speaks plain HTTP, so it only listens on loopback or a
+Tailscale address: `0.0.0.0` and LAN addresses are refused. The plugin also
+refuses `http://` to anything other than loopback, Tailscale addresses or
+MagicDNS names (`server`, `*.ts.net`).
 
 ### Optional: voice and face identification
 

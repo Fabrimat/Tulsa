@@ -77,7 +77,15 @@ async function main(argv: string[]): Promise<number> {
       case 'serve': {
         const { installProcessGuards } = await import('../util/process-guards.ts')
         installProcessGuards()
-        if (!app.config.apiToken) throw new Error('serve needs TULSA_API_TOKEN (e.g. openssl rand -hex 32)')
+        const tokens = app.config.tokens
+        if (!tokens) throw new Error('serve needs tokens: TULSA_API_TOKEN, TULSA_LIVE_TOKEN, TULSA_MCP_TOKEN, TULSA_ADMIN_TOKEN (each: openssl rand -hex 32)')
+        if (tokens.legacy) {
+          // Migration path (F8): today's single token still works for every role, with a nudge.
+          log('warn', 'auth.single_token', { hint: 'set TULSA_LIVE_TOKEN, TULSA_MCP_TOKEN and TULSA_ADMIN_TOKEN; see docs/DEPLOYMENT.md' })
+        }
+        // Shared by the HTTP API and /live: failed attempts from one address add up (F16).
+        const { AuthThrottle } = await import('../util/throttle.ts')
+        const throttle = new AuthThrottle()
         // Filled once the live sessions exist; the HTTP server asks it before deleting a meeting.
         const liveRef: { current?: { isLive(id: string): boolean } } = {}
         const server = createHttpServer({
@@ -86,7 +94,9 @@ async function main(argv: string[]): Promise<number> {
           report: app.report,
           voiceprints: app.voiceprints,
           faces: app.faces,
-          token: app.config.apiToken,
+          token: tokens.api,
+          adminToken: tokens.admin,
+          throttle,
           isLive: (id) => liveRef.current?.isLive(id) ?? false
         })
         const { LiveSessions } = await import('../live/session.ts')
@@ -99,7 +109,8 @@ async function main(argv: string[]): Promise<number> {
           screen: app.live.screen,
           voiceprints: app.voiceprints,
           faces: app.faces,
-          token: app.config.apiToken,
+          token: tokens.live,
+          throttle,
           memoryRoot: app.config.memoryRoot,
           ownerName: app.config.ownerName,
           maxSessions: app.config.limits.liveSessions,

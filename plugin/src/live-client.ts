@@ -34,6 +34,7 @@ export interface LiveHandlers {
 /** ws:// or wss:// /live from the Tulsa HTTP URL (http:// -> ws://, https:// -> wss://). */
 export function liveUrl(tulsaUrl: string): string {
   const u = new URL(tulsaUrl)
+  // The worker checks the URL with checkTulsaUrl (client.ts) first: plain ws only to loopback or Tailscale.
   if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('Tulsa URL must be http(s)')
   u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:'
   u.pathname = '/live'

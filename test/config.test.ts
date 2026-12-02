@@ -8,9 +8,12 @@ describe('loadConfig', () => {
     expect(c.bind).toEqual({ host: '127.0.0.1', port: 8787 })
   })
 
-  it('requires a token for non-loopback binds', () => {
-    expect(() => loadConfig({ TULSA_BIND: '0.0.0.0:8787' })).toThrow(/TULSA_API_TOKEN/)
+  it('requires a token for non-loopback binds, and binds only to loopback or Tailscale (F17)', () => {
+    expect(() => loadConfig({ TULSA_BIND: '100.64.0.1:8787' })).toThrow(/TULSA_API_TOKEN/)
     expect(loadConfig({ TULSA_BIND: '100.64.0.1:8787', TULSA_API_TOKEN: 'x'.repeat(32) }).bind.port).toBe(8787)
+    for (const bad of ['0.0.0.0:8787', '[::]:8787', '192.168.1.10:8787', '100.128.0.1:8787', '8.8.8.8:8787']) {
+      expect(() => loadConfig({ TULSA_BIND: bad, TULSA_API_TOKEN: 'x'.repeat(32) }), bad).toThrow(/loopback or Tailscale/)
+    }
   })
 
   it('never prints secrets', () => {

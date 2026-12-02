@@ -2,6 +2,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import { Secret } from '../util/secret.ts'
+import { checkBindHost, resolveTokens, type TokenSet } from './tokens.ts'
 
 /**
  * Configuration comes only from the environment (for example a systemd
@@ -13,6 +14,10 @@ const EnvSchema = z.object({
   TULSA_MEMORY_ROOT: z.string().optional(),
   TULSA_BIND: z.string().default('127.0.0.1:8787'),
   TULSA_API_TOKEN: z.string().min(16).optional(),
+  // Role tokens (F8). Unset: TULSA_API_TOKEN serves every role (migration path).
+  TULSA_LIVE_TOKEN: z.string().optional(),
+  TULSA_MCP_TOKEN: z.string().optional(),
+  TULSA_ADMIN_TOKEN: z.string().optional(),
   TULSA_TEMPLATE_KEY: z.string().optional(),
   TULSA_STT_PROVIDER: z.enum(['deepgram', 'fake']).default('deepgram'),
   TULSA_LLM_PROVIDER: z.enum(['anthropic', 'openai', 'fake']).default('anthropic'),
@@ -48,7 +53,10 @@ export interface TulsaConfig {
   /** Root of the local memory folder (default ~/memory). */
   memoryRoot: string
   bind: { host: string; port: number }
+  /** The HTTP API token (`tokens.api`), kept for callers that only need that one. */
   apiToken?: Secret
+  /** One token per role; undefined when no token is configured. */
+  tokens?: TokenSet
   templateKey?: Secret
   stt: { provider: 'deepgram' | 'fake'; deepgramKey?: Secret; deepgramBaseUrl: string }
   llm: { provider: 'anthropic' | 'openai' | 'fake'; anthropicKey?: Secret; model?: string }
@@ -94,7 +102,9 @@ const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost'])
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): TulsaConfig {
   const e = EnvSchema.parse(env)
   const bind = parseBind(e.TULSA_BIND)
-  if (!LOOPBACK.has(bind.host) && !e.TULSA_API_TOKEN) {
+  checkBindHost(bind.host, 'TULSA_BIND')
+  const tokens = resolveTokens(env)
+  if (!LOOPBACK.has(bind.host) && !tokens) {
     throw new Error('TULSA_API_TOKEN is required when TULSA_BIND is not loopback')
   }
   const secret = (v: string | undefined) => (v ? new Secret(v) : undefined)
@@ -102,7 +112,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TulsaConfig {
     dataDir: resolve(expandHome(e.TULSA_DATA_DIR ?? '~/.local/share/tulsa')),
     memoryRoot: resolve(expandHome(e.TULSA_MEMORY_ROOT ?? '~/memory')),
     bind,
-    apiToken: secret(e.TULSA_API_TOKEN),
+    apiToken: tokens?.api,
+    tokens,
     templateKey: secret(e.TULSA_TEMPLATE_KEY),
     stt: {
       provider: e.TULSA_STT_PROVIDER,

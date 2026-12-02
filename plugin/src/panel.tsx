@@ -48,6 +48,7 @@ const enrollPerson = atom('enrollPerson', '')
 // Form state (keyed so a hot reload keeps a half-filled form).
 const urlDraft = atom('urlDraft', '')
 const tokenDraft = atom('tokenDraft', '')
+const liveTokenDraft = atom('liveTokenDraft', '')
 const titleDraft = atom('titleDraft', '')
 const clientDraft = atom('clientDraft', 'internal')
 /** Cloud processing has no default: the person must pick one. */
@@ -132,6 +133,7 @@ function Setup() {
       <Stack gap="sm">
         <Input label="Tulsa URL" placeholder={s?.url || 'http://tulsa:8787'} value={read(urlDraft)} onChange={(v) => set(urlDraft, v)} />
         <Input label="API token" type="password" value={read(tokenDraft)} onChange={(v) => set(tokenDraft, v)} />
+        <Input label="Live token (optional: TULSA_LIVE_TOKEN; empty uses the API token)" type="password" value={read(liveTokenDraft)} onChange={(v) => set(liveTokenDraft, v)} />
         <Row gap="xs">
           <Button
             tone="accent"
@@ -139,12 +141,15 @@ function Setup() {
               run('Saving', async () => {
                 const url = read(urlDraft).trim()
                 const token = read(tokenDraft).trim()
+                const liveToken = read(liveTokenDraft).trim()
                 const s2 = await plugin.request('tulsa.configure', {
                   ...(url ? { url } : {}),
-                  ...(token ? { token } : {})
+                  ...(token ? { token } : {}),
+                  ...(liveToken ? { liveToken } : {})
                 })
                 set(status, s2)
                 set(tokenDraft, '')
+                set(liveTokenDraft, '')
                 if (s2.reachable) {
                   set(view, 'list')
                   await refreshList()

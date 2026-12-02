@@ -87,6 +87,29 @@ export class TulsaApiError extends Error {
 /** Biggest file the panel may upload, matching the service's default limit. */
 export const MAX_UPLOAD_BYTES = 2 * 1024 ** 3
 
+/**
+ * F17: Tulsa speaks plain HTTP, so `http://` is allowed only to hosts where the network itself
+ * protects the traffic: loopback, Tailscale addresses (100.64.0.0/10, fd7a:115c:a1e0::/48),
+ * MagicDNS names (`*.ts.net`, or a bare name such as `server`). Anything else needs https.
+ */
+export function plainHttpAllowed(hostname: string): boolean {
+  const h = hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  if (h === 'localhost' || h === '::1' || /^127\.\d+\.\d+\.\d+$/.test(h)) return true
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(h)
+  if (v4) return Number(v4[1]) === 100 && Number(v4[2]) >= 64 && Number(v4[2]) <= 127
+  if (h.includes(':')) return h.startsWith('fd7a:115c:a1e0:')
+  // MagicDNS: the tailnet's own domain, or a single-label name resolved by it.
+  return h.endsWith('.ts.net') || !h.includes('.')
+}
+
+/** Throws when `url` is not https and not to a host where plain http is allowed. */
+export function checkTulsaUrl(url: URL): void {
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('Tulsa URL must be http(s)')
+  if (url.protocol === 'http:' && !plainHttpAllowed(url.hostname)) {
+    throw new Error('Plain http is only allowed to loopback or Tailscale (MagicDNS) addresses; use https for this host')
+  }
+}
+
 export class TulsaClient {
   readonly #base: string
   readonly #token: string
@@ -94,7 +117,7 @@ export class TulsaClient {
 
   constructor(opts: { url: string; token: string; fetchImpl?: typeof fetch }) {
     const url = new URL(opts.url)
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('Tulsa URL must be http(s)')
+    checkTulsaUrl(url)
     this.#base = url.toString().replace(/\/+$/, '')
     this.#token = opts.token
     this.#fetch = opts.fetchImpl ?? fetch

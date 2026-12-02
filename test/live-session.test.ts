@@ -203,6 +203,19 @@ describe('LiveSessions over WebSocket', () => {
     await first.closed
   })
 
+  it('throttles repeated wrong hellos from one address (F16)', async () => {
+    const { AuthThrottle } = await import('../src/util/throttle.ts')
+    await start(new FakeStreamingStt(), { throttle: new AuthThrottle({ maxFailures: 2 }) })
+    const m = store.createMeeting({ title: 'a', clientTag: 'internal', settings: { cloudProcessing: false } })
+    for (let i = 0; i < 2; i++) {
+      const bad = client({ type: 'hello', token: 'w'.repeat(32), meetingId: m.id })
+      await bad.closed
+      expect(bad.code()).toBe(4003)
+    }
+    const blocked = client({ type: 'hello', token: TOKEN, meetingId: m.id })
+    await expect(blocked.opened).rejects.toThrow(/429/)
+  })
+
   it('refuses sessions over the limit or the disk quota (both off by default)', async () => {
     await start(new FakeStreamingStt(), { maxSessions: 1, quota: new DiskQuota({ mediaDir: store.mediaDir, totalBytes: 10 }) })
     const a = store.createMeeting({ title: 'a', clientTag: 'internal', settings: { cloudProcessing: false } })

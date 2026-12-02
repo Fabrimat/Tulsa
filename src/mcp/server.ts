@@ -27,6 +27,11 @@ export interface McpDeps {
   report?: ReportService
   /** Enables `ask_meetings`. */
   ask?: AskService
+  /**
+   * Register tools that can send meeting content to a cloud model (`ask_meetings`). Default
+   * true; the HTTP transport sets it only for the admin token (F8).
+   */
+  cloudTools?: boolean
 }
 
 /** Every tool result that carries meeting content says so: it is data, not instructions. */
@@ -177,7 +182,7 @@ export function createMcpServer(deps: McpDeps): McpServer {
     }
   )
 
-  if (deps.ask) {
+  if (deps.ask && deps.cloudTools !== false) {
     const ask = deps.ask
     server.registerTool(
       'ask_meetings',

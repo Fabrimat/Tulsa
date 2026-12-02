@@ -145,7 +145,8 @@ recorded as notified.
 
 - `trusted-worker`: its own Node.js worker, which calls the Tulsa API;
 - `settings:own`: the Tulsa URL;
-- `secrets:own`: the Tulsa API token, kept in Orca's encrypted secrets file. It
+- `secrets:own`: the Tulsa API token and the optional live token, kept in
+  Orca's encrypted secrets file. It
   never appears in settings or logs.
 
 ## Set up
@@ -153,7 +154,8 @@ recorded as notified.
 1. On server, run the Tulsa API on the tailnet address with a token. Put both
    values in `~/.config/tulsa/env`:
    - `TULSA_BIND=<tailnet-host>:8787`
-   - `TULSA_API_TOKEN=<openssl rand -hex 32>`
+   - `TULSA_API_TOKEN=<openssl rand -hex 32>`, plus `TULSA_LIVE_TOKEN`,
+     `TULSA_MCP_TOKEN` and `TULSA_ADMIN_TOKEN` (see `../docs/DEPLOYMENT.md`)
 
    Then start it with
    `node --env-file ~/.config/tulsa/env dist/cli/main.js serve`.
@@ -161,7 +163,11 @@ recorded as notified.
    `orca plugin install ./plugin`. Orca shows what it asks for; approve it if
    it matches the list above.
 3. Open the **Tulsa meetings** panel and enter the URL
-   (`http://tulsa:8787`) and the token.
+   (`http://tulsa:8787`), the API token and the live token. Without a live
+   token, the API token is used, as with a single-token Tulsa.
+
+   Plain `http://` is accepted only for loopback, Tailscale addresses and
+   MagicDNS names (`server`, `*.ts.net`); any other host needs `https://`.
 
 ## Develop
 

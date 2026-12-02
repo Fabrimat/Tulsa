@@ -29,7 +29,7 @@ declare module 'orca' {
   interface PluginRequests {
     'tulsa.status': { output: TulsaStatus }
     /** Saves the URL (a setting) and/or the token (an encrypted secret). */
-    'tulsa.configure': { input: { url?: string; token?: string }; output: TulsaStatus }
+    'tulsa.configure': { input: { url?: string; token?: string; liveToken?: string }; output: TulsaStatus }
     'meetings.list': { output: { meetings: MeetingRow[] } }
     'meeting.get': { input: { id: string }; output: MeetingDetail }
     'meeting.create': {
