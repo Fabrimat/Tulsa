@@ -21,6 +21,15 @@ describe('screen capture args', () => {
     expect(() => buildScreenFfmpegArgs({ platform: 'win32', windowTitle: ' ' })).toThrow(/window title/)
   })
 
+  it('on Linux, records the window itself when its id is known', () => {
+    const region = { x: 100, y: 50, width: 1280, height: 720 }
+    const args = buildScreenFfmpegArgs({ platform: 'linux', display: ':0.0', region, windowId: '0x3a00003' })
+    expect(args.slice(args.indexOf('-f'), args.indexOf('-i') + 2)).toEqual(['-f', 'x11grab', '-framerate', '1', '-window_id', '0x3a00003', '-i', ':0.0'])
+    expect(args).not.toContain('-video_size')
+    expect(() => buildScreenFfmpegArgs({ platform: 'linux', display: ':0.0', region, windowId: '0x1; rm' })).toThrow(/window id/)
+    expect(() => buildScreenFfmpegArgs({ platform: 'linux', display: ':0 -f x', region, windowId: '0x1' })).toThrow(/display/)
+  })
+
   it('parses regions strictly', () => {
     expect(parseRegion('0,0,1280,720')).toEqual({ x: 0, y: 0, width: 1280, height: 720 })
     expect(parseRegion('')).toBeNull()

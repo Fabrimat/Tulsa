@@ -52,8 +52,8 @@ xwininfo: Window id: 0x1e5 (the root window) (has no name)
 describe('Linux (X11) windows', () => {
   it('parses class and absolute geometry, skipping tiny or off-screen windows', () => {
     expect(parseXwininfoTree(XWININFO)).toEqual([
-      { title: 'Meet - abc-defg-hij - Google Chrome', owner: 'google-chrome', region: { x: 100, y: 50, width: 1280, height: 720 } },
-      { title: 'Discord', owner: 'discord', region: { x: 1400, y: 0, width: 1024, height: 768 } }
+      { id: '0x3a00003', title: 'Meet - abc-defg-hij - Google Chrome', owner: 'google-chrome', region: { x: 100, y: 50, width: 1280, height: 720 } },
+      { id: '0x4200007', title: 'Discord', owner: 'discord', region: { x: 1400, y: 0, width: 1024, height: 768 } }
     ])
   })
 
@@ -62,7 +62,7 @@ describe('Linux (X11) windows', () => {
       expect([cmd, ...args]).toEqual(['xwininfo', '-root', '-tree'])
       return XWININFO
     }, { XDG_SESSION_TYPE: 'x11' })
-    expect(linux).toMatchObject({ platform: 'linux', app: 'meet', owner: 'google-chrome', region: { x: 100, y: 50, width: 1280, height: 720 } })
+    expect(linux).toMatchObject({ platform: 'linux', app: 'meet', owner: 'google-chrome', windowId: '0x3a00003', region: { x: 100, y: 50, width: 1280, height: 720 } })
     const win = await findMeetingWindow('win32', ['teams'], async (cmd) => {
       expect(cmd).toBe('powershell.exe')
       return WINDOWS.map((w) => `${w.owner}\t${w.title}`).join('\r\n')

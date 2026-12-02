@@ -67,11 +67,35 @@ async function screenTarget(orca: OrcaWorkerApi): Promise<ScreenTarget | null> {
     // Say exactly which window is watched, so a wrong match is visible at once.
     lastWatched = `Watching "${found.title}" (${found.owner})`
     if (found.platform === 'win32') return { platform: 'win32', windowTitle: found.title }
-    return { platform: 'linux', display: (await get('screenDisplay')) || ':0.0', region: found.region }
+    // The window itself (followed when it moves); the region is the fallback for older ffmpeg.
+    return { platform: 'linux', display: (await get('screenDisplay')) || ':0.0', region: found.region, windowId: found.windowId }
   }
   if (!region) return null
   if (p === 'darwin') return { platform: 'darwin', screen: Number((await get('screenDisplay')) || '1'), region }
   return { platform: 'linux', display: (await get('screenDisplay')) || ':0.0', region }
+}
+
+/**
+ * Starts a capture of `target`. On Linux, ffmpeg older than 5.1 has no x11grab -window_id: it
+ * then exits at once, and the capture retries on the window's region (fixed at start).
+ */
+export async function startCapture(
+  cap: ScreenCapture,
+  opts: { ffmpeg: string; target: ScreenTarget; mode: 'changes' | 'faces'; sink: { sendScreen(j: Uint8Array): void }; onExit: (message: string) => void }
+): Promise<'window' | 'region' | 'other'> {
+  const start = (t: ScreenTarget) => cap.start({ ffmpeg: opts.ffmpeg, args: buildScreenFfmpegArgs(t, opts.mode), sink: opts.sink, onExit: opts.onExit })
+  const t = opts.target
+  if (t.platform !== 'linux' || t.windowId === undefined) {
+    await start(t)
+    return 'other'
+  }
+  try {
+    await start(t)
+    return 'window'
+  } catch {
+    await start({ platform: 'linux', display: t.display, region: t.region })
+    return 'region'
+  }
 }
 
 function recordingStatus(): RecordingStatus {
@@ -381,13 +405,15 @@ export default function activate(orca: OrcaWorkerApi): void {
         })
         if (target) {
           try {
-            await screen.start({
+            const how = await startCapture(screen, {
               ffmpeg: await setting('ffmpegPath', 'ffmpeg'),
-              args: buildScreenFfmpegArgs(target),
+              target,
+              mode: 'changes',
               sink: conn,
               onExit: (message) => pushLive({ note: message })
             })
-            liveState.note = `Listening, and watching the meeting window for screen changes. ${lastWatched}`.trim()
+            const fallback = how === 'region' ? ' This ffmpeg cannot follow a window (needs 5.1+): its screen area is captured, so keep the window in place and uncovered.' : ''
+            liveState.note = `Listening, and watching the meeting window for screen changes. ${lastWatched}${fallback}`.trim()
           } catch (err) {
             liveState.note = `Screen capture not started: ${(err as Error).message}`
           }
@@ -401,9 +427,10 @@ export default function activate(orca: OrcaWorkerApi): void {
         })
         if (target) {
           try {
-            await faceFrames.start({
+            await startCapture(faceFrames, {
               ffmpeg: await setting('ffmpegPath', 'ffmpeg'),
-              args: buildScreenFfmpegArgs(target, 'faces'),
+              target,
+              mode: 'faces',
               sink: { sendScreen: (j) => conn.sendFace(j) },
               onExit: (message) => pushLive({ note: `face frames: ${message}` })
             })

@@ -60,8 +60,10 @@ this order:
 3. Otherwise the open **Teams, Google Meet or Discord window**, found by its
    title ("Meeting app": Auto, Teams, Meet, Discord or Off).
    - On Windows the title comes from PowerShell's window list.
-   - On Linux, `xwininfo` gives the window's position (the `x11-utils`
-     package).
+   - On Linux, `xwininfo` gives the window's id and position (the
+     `x11-utils` package). With ffmpeg 5.1 or newer, `x11grab -window_id`
+     records **that window only** and follows it when it moves. Older ffmpeg
+     falls back to the window's screen area at start, and the panel says so.
    - Call windows are preferred over the app's main window, for example
      "Weekly sync | Microsoft Teams".
 
@@ -69,8 +71,11 @@ Limits:
 - **Linux needs an Xorg session.** Under Wayland, `x11grab` only records black
   frames, so screen and face capture are refused with a clear message. Audio
   works either way.
-- The window is located when the live session starts. Moving it afterwards
-  means stopping and starting live again.
+- The window is located when the live session starts. On Windows (and on
+  Linux with older ffmpeg), moving it afterwards means stopping and starting
+  live again.
+- On Linux, a window covered by another one may still show the covering
+  content unless the desktop uses a compositor (GNOME and KDE on Xorg do).
 - On Windows, `gdigrab` records a minimized window as black.
 
 macOS stays best-effort: set a region.
@@ -82,7 +87,8 @@ is too, the live session also watches the screen. It captures **only the
 meeting window**:
 - **Windows:** the "Meeting window title" setting, for example
   `Microsoft Teams`;
-- **macOS and Linux:** a region (`x,y,width,height`).
+- **Linux:** the meeting window found above, or a region (`x,y,width,height`);
+- **macOS:** a region (`x,y,width,height`).
 
 It never captures the whole desktop. ffmpeg's scene-change filter keeps only
 frames where the screen changed, and the worker sends at most one every 5 s.

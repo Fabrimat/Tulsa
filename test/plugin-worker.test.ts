@@ -53,7 +53,11 @@ let app: App
 let server: Server
 let live: LiveSessions
 let url: string
-let worker: { default: (orca: unknown) => void; deactivate: () => void }
+let worker: {
+  default: (orca: unknown) => void
+  deactivate: () => void
+  startCapture: (cap: unknown, opts: Record<string, unknown>) => Promise<'window' | 'region' | 'other'>
+}
 let o: ReturnType<typeof fakeOrca>
 
 beforeAll(async () => {
@@ -175,5 +179,31 @@ describe('plugin worker', () => {
     await new Promise((r) => setTimeout(r, 100))
     const notes = o.posts.slice(before).filter((p) => p.topic === 'live.changed').map((p) => String(p.payload.note ?? ''))
     expect(notes.some((n) => /capture stopped/.test(n))).toBe(false)
+  })
+})
+
+describe('Linux window capture', () => {
+  it('follows the window, and falls back to its region when ffmpeg is too old for -window_id', async () => {
+    const { ScreenCapture } = await import('../plugin/src/screen-capture.ts')
+    const { spawn } = await import('node:child_process')
+    const runs: string[][] = []
+    // "Old ffmpeg": exits at once on -window_id, runs fine with a region.
+    const cap = new ScreenCapture((_cmd, args) => {
+      runs.push(args)
+      const script = args.includes('-window_id')
+      ? 'process.stderr.write("Unrecognized option window_id\\n"); process.exit(1)'
+      : 'process.stdin.on("data", () => process.exit(0)); setInterval(() => {}, 1000)'
+      return spawn(process.execPath, ['-e', script], { stdio: ['pipe', 'pipe', 'pipe'] })
+    })
+    const target = { platform: 'linux', display: ':0.0', region: { x: 100, y: 50, width: 1280, height: 720 }, windowId: '0x3a00003' }
+    const how = await worker.startCapture(cap, { ffmpeg: 'ffmpeg', target, mode: 'changes', sink: { sendScreen: () => undefined }, onExit: () => undefined })
+    expect(how).toBe('region')
+    expect(runs[0]).toContain('-window_id')
+    expect(runs[1]).toEqual(expect.arrayContaining(['-video_size', '1280x720', ':0.0+100,50']))
+    await cap.stop()
+
+    const modern = new ScreenCapture(() => spawn(process.execPath, ['-e', 'process.stdin.on("data", () => process.exit(0)); setInterval(() => {}, 1000)'], { stdio: ['pipe', 'pipe', 'pipe'] }))
+    expect(await worker.startCapture(modern, { ffmpeg: 'ffmpeg', target, mode: 'faces', sink: { sendScreen: () => undefined }, onExit: () => undefined })).toBe('window')
+    await modern.stop()
   })
 })

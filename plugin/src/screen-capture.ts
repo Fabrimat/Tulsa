@@ -9,7 +9,11 @@ export type ScreenTarget =
   | { platform: 'win32'; windowTitle: string }
   | { platform: 'win32'; region: Region }
   | { platform: 'darwin'; screen: number; region: Region }
-  | { platform: 'linux'; display: string; region: Region }
+  /**
+   * Linux/Xorg. With `windowId`, x11grab records that window only and follows it when it
+   * moves (`-window_id`, ffmpeg 5.1 or newer); `region` is the fallback for older ffmpeg.
+   */
+  | { platform: 'linux'; display: string; region: Region; windowId?: string }
 
 export interface Region {
   x: number
@@ -47,6 +51,10 @@ export function buildScreenFfmpegArgs(target: ScreenTarget, mode: 'changes' | 'f
     const r = target.region
     input = ['-f', 'avfoundation', '-capture_cursor', '0', '-framerate', '1', '-i', `${target.screen}:none`]
     crop = `crop=${r.width}:${r.height}:${r.x}:${r.y},`
+  } else if (target.windowId !== undefined) {
+    if (!/^0x[0-9a-f]{1,8}$/i.test(target.windowId)) throw new Error('Invalid X11 window id')
+    if (!/^[A-Za-z0-9.:-]*$/.test(target.display)) throw new Error('Invalid X display')
+    input = ['-f', 'x11grab', '-framerate', '1', '-window_id', target.windowId, '-i', target.display]
   } else {
     const r = target.region
     input = ['-f', 'x11grab', '-framerate', '1', '-video_size', `${r.width}x${r.height}`, '-i', `${target.display}+${r.x},${r.y}`]

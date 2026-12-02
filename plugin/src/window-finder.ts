@@ -65,20 +65,22 @@ export function firstMeetingWindow(windows: readonly WindowInfo[], apps: readonl
 
 /** `xwininfo -root -tree` lines: 0x3a00003 "Title": ("class" "Class")  1280x720+0+0  +100+50 */
 export interface X11Window extends WindowInfo {
+  /** X11 window id ("0x3a00003"): x11grab -window_id follows the window when it moves. */
+  id: string
   region: Region
 }
 
 export function parseXwininfoTree(output: string): X11Window[] {
   const out: X11Window[] = []
   for (const line of output.split('\n')) {
-    const m = /0x[0-9a-f]+ "(.*)":\s+\("([^"]*)"[^)]*\)\s+(\d+)x(\d+)[+-]-?\d+[+-]-?\d+\s+\+(-?\d+)\+(-?\d+)\s*$/i.exec(line)
+    const m = /(0x[0-9a-f]+) "(.*)":\s+\("([^"]*)"[^)]*\)\s+(\d+)x(\d+)[+-]-?\d+[+-]-?\d+\s+\+(-?\d+)\+(-?\d+)\s*$/i.exec(line)
     if (!m) continue
-    const [, title, owner, w, h, x, y] = m
+    const [, id, title, owner, w, h, x, y] = m
     const width = Number(w)
     const height = Number(h)
     // Skip tiny helper windows and anything partly off screen (x11grab cannot capture it).
     if (width < 200 || height < 150 || Number(x) < 0 || Number(y) < 0) continue
-    out.push({ title: title ?? '', owner: owner ?? '', region: { x: Number(x), y: Number(y), width, height } })
+    out.push({ id: (id ?? '').toLowerCase(), title: title ?? '', owner: owner ?? '', region: { x: Number(x), y: Number(y), width, height } })
   }
   return out
 }
@@ -125,7 +127,7 @@ export async function x11Windows(run: Runner = defaultRunner, env: NodeJS.Proces
 
 export type FoundWindow =
   | { platform: 'win32'; app: MeetingApp; title: string; owner: string }
-  | { platform: 'linux'; app: MeetingApp; title: string; owner: string; region: Region }
+  | { platform: 'linux'; app: MeetingApp; title: string; owner: string; windowId: string; region: Region }
 
 /** Finds the meeting window for `apps` on this platform, or null when none is open. */
 export async function findMeetingWindow(
@@ -142,5 +144,5 @@ export async function findMeetingWindow(
   const hit = firstMeetingWindow(windows, apps)
   if (!hit) return null
   const w = hit.window as X11Window
-  return { platform, app: hit.app, title: w.title, owner: w.owner, region: w.region }
+  return { platform, app: hit.app, title: w.title, owner: w.owner, windowId: w.id, region: w.region }
 }
