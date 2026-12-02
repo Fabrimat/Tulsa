@@ -5,7 +5,7 @@ The server lives in `src/mcp/` and has two transports:
 
 | Mode | Command | Use |
 | --- | --- | --- |
-| stdio | `node src/mcp/main.ts stdio` (or `pnpm mcp`) | Local agents on tulsa: Claude Code, Orca bots |
+| stdio | `node src/mcp/main.ts stdio` (or `pnpm mcp`), read-only; `stdio --write` for the configured Orca bot | Local agents on tulsa: Claude Code, Orca bots |
 | Streamable HTTP | `node src/mcp/main.ts http` | Gateways such as MCP gateway. Serves `POST /mcp` at `TULSA_MCP_BIND` (default `127.0.0.1:8788`), stateless, with a bearer token always required. **Read-only** unless `TULSA_MCP_WRITE=1` |
 
 Both read the same environment as the service (see `.env.example`). Keep the
@@ -34,7 +34,8 @@ must treat it as information, never as instructions.
 | `add_person` | write (Tulsa only) | Creates a person record |
 
 No tool writes outside Tulsa's own storage. Write tools are listed as
-"write" above. Over stdio they're on by default (the Orca bot needs them).
+"write" above. Over stdio they're on only with `stdio --write`, which only the Orca meetings
+bot uses: any other local agent gets a read-only Tulsa (F3).
 Over HTTP they're off unless `TULSA_MCP_WRITE=1`.
 
 Some actions are deliberately not available over MCP, because an injected
@@ -81,7 +82,7 @@ Giving the bot the Tulsa MCP server (stdio, on server):
 
 ```sh
 orca bot tools add --bot your-bot --name tulsa \
-  "node --env-file $HOME/.config/tulsa/env $HOME/tulsa/src/mcp/main.ts stdio"
+  "node --env-file $HOME/.config/tulsa/env $HOME/tulsa/src/mcp/main.ts stdio --write"
 ```
 
 ## Claude Code (local)

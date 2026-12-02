@@ -8,7 +8,8 @@ import { createMcpHttpServer } from './http.ts'
 import { createMcpServer } from './server.ts'
 
 /**
- * tulsa-mcp stdio   MCP over stdio, for local agents (Claude Code, Orca bots)
+ * tulsa-mcp stdio   MCP over stdio, read-only, for local agents (Claude Code)
+ * tulsa-mcp stdio --write   the same with write tools, for the configured Orca bot only
  * tulsa-mcp http    MCP over streamable HTTP at TULSA_MCP_BIND (default 127.0.0.1:8788)/mcp
  */
 async function main(mode: string | undefined): Promise<void> {
@@ -37,8 +38,10 @@ async function main(mode: string | undefined): Promise<void> {
     process.once('SIGTERM', stop)
     return
   }
-  if (mode !== undefined && mode !== 'stdio') throw new Error('usage: tulsa-mcp [stdio|http]')
-  const server = createMcpServer(deps)
+  if (mode !== undefined && mode !== 'stdio') throw new Error('usage: tulsa-mcp [stdio [--write]|http]')
+  // F3: write tools (surfacing, approval relay, people) only for the process started with
+  // --write, i.e. the configured Orca bot. Any other local agent gets a read-only Tulsa.
+  const server = createMcpServer({ ...deps, writeTools: process.argv.includes('--write') })
   await server.connect(new StdioServerTransport())
   log('info', 'mcp.stdio_ready', {})
 }

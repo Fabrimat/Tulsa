@@ -124,8 +124,10 @@ RestartSec=5
 WantedBy=default.target
 ```
 
-Local agents on server (Claude Code, Orca bots) use the stdio transport
-instead: `node dist/mcp/main.js stdio`, started by the agent itself.
+Local agents on server use the stdio transport instead, started by the agent
+itself:
+- Claude Code and other agents: `node dist/mcp/main.js stdio` (read-only);
+- the configured Orca bot only: `node dist/mcp/main.js stdio --write`.
 
 Enable and start the units:
 
