@@ -15,6 +15,7 @@ import { FaceError, type FaceService } from '../biometrics/faces.ts'
 import { meetingBrief } from '../report/brief.ts'
 import { commitmentUpdates } from '../report/commitments.ts'
 import { participation } from '../report/participation.ts'
+import { QuotaExceededError } from '../util/limits.ts'
 
 export interface HttpDeps {
   store: Store
@@ -244,8 +245,10 @@ export function createHttpServer(deps: HttpDeps): Server {
         // Messages here never contain content: ids, step names and validation paths only.
         const message =
           err instanceof z.ZodError ? 'Invalid request: ' + err.issues.map((i) => i.path.join('.')).join(', ') : (err as Error).message
-        if (status >= 500) log('error', 'http.error', { method: req.method, error: (err as Error).name })
-        if (!res.headersSent) send(res, status, { error: status >= 500 ? 'Internal error' : message })
+        // A used-up quota (507) is expected and says so; other 5xx stay opaque.
+        const opaque = status >= 500 && !(err instanceof QuotaExceededError)
+        if (opaque) log('error', 'http.error', { method: req.method, error: (err as Error).name })
+        if (!res.headersSent) send(res, status, { error: opaque ? 'Internal error' : message })
         else res.destroy()
       })
       .finally(() => {
@@ -257,6 +260,7 @@ export function createHttpServer(deps: HttpDeps): Server {
 function errorStatus(err: unknown): number {
   if (err instanceof HttpError) return err.status
   if (err instanceof UploadError) return err.status
+  if (err instanceof QuotaExceededError) return err.status
   if (err instanceof ReportError) return err.status
   if (err instanceof VoiceprintError) return err.status
   if (err instanceof FaceError) return err.status

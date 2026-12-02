@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:http'
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,10 +8,11 @@ import WebSocket, { WebSocketServer } from 'ws'
 import { parseWav } from '../src/biometrics/wav.ts'
 import { FakePillModel } from '../src/live/pill-model.ts'
 import { FRAME_AUDIO, AUDIO_BYTES_PER_SEC, type ServerMessage } from '../src/live/protocol.ts'
-import { LiveSessions } from '../src/live/session.ts'
+import { LiveSessions, type LiveOptions } from '../src/live/session.ts'
 import { DeepgramStreaming, FakeStreamingStt, UtteranceBuilder, type LiveUtterance, type StreamingStt } from '../src/live/streaming-stt.ts'
 import { authorize } from '../src/privacy/policy.ts'
 import { Store } from '../src/store/store.ts'
+import { DiskQuota } from '../src/util/limits.ts'
 import { Secret } from '../src/util/secret.ts'
 import { memoryStore } from './helpers.ts'
 
@@ -90,8 +91,8 @@ describe('LiveSessions over WebSocket', () => {
   let base: string
   let live: LiveSessions
 
-  function start(stt: StreamingStt) {
-    live = new LiveSessions({ store, stt, pillModel: new FakePillModel({ latencyMs: 10 }), token: new Secret(TOKEN), ownerName: 'Sam Organizer', helloTimeoutMs: 300, engine: { minIntervalMs: 0 } })
+  function start(stt: StreamingStt, extra: Partial<LiveOptions> = {}) {
+    live = new LiveSessions({ store, stt, pillModel: new FakePillModel({ latencyMs: 10 }), token: new Secret(TOKEN), ownerName: 'Sam Organizer', helloTimeoutMs: 300, engine: { minIntervalMs: 0 }, ...extra })
     server = createServer((_req, res) => res.writeHead(404).end())
     server.on('upgrade', (req, socket, head) => {
       if (!live.handleUpgrade(req, socket, head)) socket.destroy()
@@ -200,6 +201,27 @@ describe('LiveSessions over WebSocket', () => {
     expect(second.code()).toBe(4009)
     first.ws.close()
     await first.closed
+  })
+
+  it('refuses sessions over the limit or the disk quota (both off by default)', async () => {
+    await start(new FakeStreamingStt(), { maxSessions: 1, quota: new DiskQuota({ mediaDir: store.mediaDir, totalBytes: 10 }) })
+    const a = store.createMeeting({ title: 'a', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const b = store.createMeeting({ title: 'b', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const first = client({ type: 'hello', token: TOKEN, meetingId: a.id })
+    await until(() => first.messages.some((x) => x.type === 'ready'))
+    const second = client({ type: 'hello', token: TOKEN, meetingId: b.id })
+    await second.closed
+    expect(second.code()).toBe(4029)
+    expect(second.messages).toContainEqual({ type: 'error', message: 'too many live sessions (limit 1)' })
+    first.ws.close()
+    await first.closed
+    await until(() => !live.isLive(a.id))
+    // The quota is used up: no new session.
+    mkdirSync(join(store.mediaDir, b.id), { recursive: true })
+    writeFileSync(join(store.mediaDir, b.id, 'old.wav'), Buffer.alloc(20))
+    const third = client({ type: 'hello', token: TOKEN, meetingId: b.id })
+    await third.closed
+    expect(third.messages).toContainEqual({ type: 'error', message: 'disk quota for meeting media is used up' })
   })
 
   it('refuses a cloud speech-to-text when the meeting has cloud processing off', async () => {

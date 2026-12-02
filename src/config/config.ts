@@ -33,7 +33,14 @@ const EnvSchema = z.object({
   TULSA_FACE_THRESHOLD: z.coerce.number().min(0).max(1).default(0.6),
   DEEPGRAM_API_KEY: z.string().optional(),
   DEEPGRAM_BASE_URL: z.string().url().default('https://api.deepgram.com'),
-  ANTHROPIC_API_KEY: z.string().optional()
+  ANTHROPIC_API_KEY: z.string().optional(),
+  // Limits (F14). 0 means no limit, which is the default: today's behaviour.
+  TULSA_MAX_UPLOAD_BYTES: z.coerce.number().int().min(1).default(2 * 1024 ** 3),
+  TULSA_QUOTA_MEETING_BYTES: z.coerce.number().int().min(0).default(0),
+  TULSA_QUOTA_TOTAL_BYTES: z.coerce.number().int().min(0).default(0),
+  TULSA_MAX_STT_JOBS: z.coerce.number().int().min(0).default(0),
+  TULSA_MAX_FACE_JOBS: z.coerce.number().int().min(0).default(0),
+  TULSA_MAX_LIVE_SESSIONS: z.coerce.number().int().min(0).default(0)
 })
 
 export interface TulsaConfig {
@@ -59,6 +66,15 @@ export interface TulsaConfig {
   pills: { provider: 'auto' | 'openai' | 'anthropic' | 'fake'; model?: string; effort: 'low' | 'medium' | 'high' }
   /** Face analyzer: "docker" (the face-analyzer container) or "fake". Unset: faces off. */
   face: { analyzer?: 'fake' | 'docker'; threshold: number; image: string; fps: number }
+  /** Resource limits. Every 0 means "no limit" (the default). */
+  limits: {
+    maxUploadBytes: number
+    meetingMediaBytes: number
+    totalMediaBytes: number
+    sttJobs: number
+    faceJobs: number
+    liveSessions: number
+  }
 }
 
 function expandHome(p: string): string {
@@ -104,6 +120,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TulsaConfig {
     openai: { apiKey: secret(e.OPENAI_API_KEY), model: e.TULSA_OPENAI_MODEL },
     pills: { provider: e.TULSA_PILL_PROVIDER, model: e.TULSA_PILL_MODEL, effort: e.TULSA_PILL_EFFORT },
     face: { analyzer: e.TULSA_FACE_ANALYZER, threshold: e.TULSA_FACE_THRESHOLD, image: e.TULSA_FACE_IMAGE, fps: e.TULSA_FACE_FPS },
-    voice: { model: e.TULSA_VOICE_MODEL ? expandHome(e.TULSA_VOICE_MODEL) : undefined, threshold: e.TULSA_VOICE_THRESHOLD }
+    voice: { model: e.TULSA_VOICE_MODEL ? expandHome(e.TULSA_VOICE_MODEL) : undefined, threshold: e.TULSA_VOICE_THRESHOLD },
+    limits: {
+      maxUploadBytes: e.TULSA_MAX_UPLOAD_BYTES,
+      meetingMediaBytes: e.TULSA_QUOTA_MEETING_BYTES,
+      totalMediaBytes: e.TULSA_QUOTA_TOTAL_BYTES,
+      sttJobs: e.TULSA_MAX_STT_JOBS,
+      faceJobs: e.TULSA_MAX_FACE_JOBS,
+      liveSessions: e.TULSA_MAX_LIVE_SESSIONS
+    }
   }
 }

@@ -95,7 +95,9 @@ async function main(argv: string[]): Promise<number> {
           faces: app.faces,
           token: app.config.apiToken,
           memoryRoot: app.config.memoryRoot,
-          ownerName: app.config.ownerName
+          ownerName: app.config.ownerName,
+          maxSessions: app.config.limits.liveSessions,
+          quota: app.quota
         })
         liveRef.current = live
         server.on('upgrade', (req, socket, head) => {

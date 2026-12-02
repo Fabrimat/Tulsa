@@ -11,6 +11,7 @@ import { MIC_LABEL, type ChannelLayout, type SttProvider } from '../stt/provider
 import { nowIso } from '../util/ids.ts'
 import { log } from '../util/log.ts'
 import { importTranscript } from './importers.ts'
+import { QuotaExceededError, type DiskQuota } from '../util/limits.ts'
 
 export const TRANSCRIPT_EXTENSIONS = new Set(['.vtt', '.srt', '.txt'])
 export const MEDIA_EXTENSIONS: Record<string, string> = {
@@ -73,6 +74,8 @@ export interface IngestDeps {
   stt: SttProvider
   /** Default 2 GiB. */
   maxUploadBytes?: number
+  /** Disk quota for meeting media (off by default). */
+  quota?: DiskQuota
   /** Name for the mic channel of laptop recordings (TULSA_OWNER_NAME). */
   ownerName?: string
 }
@@ -107,12 +110,17 @@ export class IngestService {
     // Written under a temporary name and renamed only when complete: a failed or partial
     // upload never replaces or deletes a file that is already there.
     const part = join(dir, `.${randomUUID()}.part`)
-    const limit = this.#deps.maxUploadBytes ?? 2 * 1024 ** 3
+    const max = this.#deps.maxUploadBytes ?? 2 * 1024 ** 3
+    // The quota is checked before writing and enforced while streaming (no partial file kept).
+    const quota = this.#deps.quota
+    const room = quota?.enabled ? quota.remaining(meetingId) : Infinity
+    if (room <= 0) throw new QuotaExceededError('Disk quota for meeting media is used up')
+    const limit = Math.min(max, room)
     let seen = 0
     const guard = new Transform({
       transform(chunk: Buffer, _enc, cb) {
         seen += chunk.length
-        if (seen > limit) cb(new UploadError('Upload too large', 413))
+        if (seen > limit) cb(limit < max ? new QuotaExceededError('Upload would exceed the disk quota for meeting media') : new UploadError('Upload too large', 413))
         else cb(null, chunk)
       }
     })

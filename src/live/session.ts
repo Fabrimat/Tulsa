@@ -30,6 +30,7 @@ import {
 import type { LiveUtterance, StreamingSession, StreamingStt } from './streaming-stt.ts'
 import type { LiveEvent, Pill } from './types.ts'
 import { WavWriter } from './wav-writer.ts'
+import type { DiskQuota } from '../util/limits.ts'
 
 export interface LiveOptions {
   store: Store
@@ -53,6 +54,10 @@ export interface LiveOptions {
   /** First message must arrive within this. Default 5 s. */
   helloTimeoutMs?: number
   engine?: { budgetMs?: number; minIntervalMs?: number; maxPerHour?: number }
+  /** At most this many live sessions at once (0 or unset: no limit). */
+  maxSessions?: number
+  /** Disk quota for meeting media: a session doesn't start when it is used up (checked at start only). */
+  quota?: DiskQuota
 }
 
 const MAX_FRAME = 64 * 1024
@@ -144,6 +149,9 @@ export class LiveSessions {
       const meeting = this.#o.store.getMeeting(msg.meetingId)
       if (!meeting) return fail('meeting not found', 4004)
       if (this.#active.has(meeting.id)) return fail('a live session is already running for this meeting', 4009)
+      const max = this.#o.maxSessions ?? 0
+      if (max > 0 && this.#active.size >= max) return fail(`too many live sessions (limit ${max})`, 4029)
+      if (this.#o.quota?.enabled && this.#o.quota.remaining(meeting.id) <= 0) return fail('disk quota for meeting media is used up', 4029)
       const session = new LiveSession(this.#o, meeting, ws, send)
       this.#active.set(meeting.id, session)
       session.starting = session

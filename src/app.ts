@@ -20,6 +20,7 @@ import { ClaudeScreenDescriber, FakeScreenDescriber, type ScreenDescriber } from
 import { Store } from './store/store.ts'
 import { createSttProvider } from './stt/index.ts'
 import type { SttProvider } from './stt/provider.ts'
+import { DiskQuota, limitFaceAnalyzer, limitStt, Semaphore } from './util/limits.ts'
 
 export interface App {
   config: TulsaConfig
@@ -29,6 +30,7 @@ export interface App {
   ingest: IngestService
   report: ReportService
   ask: AskService
+  quota: DiskQuota
   /** Present when a template key and a voice model are configured. */
   voiceprints?: VoiceprintService
   /** Present when a template key and a face analyzer are configured. */
@@ -49,9 +51,11 @@ export function createApp(
 ): App {
   const cipher = config.templateKey ? TemplateCipher.fromBase64(config.templateKey.reveal()) : undefined
   const store = overrides.store ?? new Store({ dataDir: config.dataDir, cipher })
-  const stt = overrides.stt ?? createSttProvider(config)
+  // Limits are off by default (0): the wrappers then return the provider unchanged.
+  const stt = limitStt(overrides.stt ?? createSttProvider(config), new Semaphore(config.limits.sttJobs))
   const llm = overrides.llm ?? createLlmProvider(config)
-  const ingest = new IngestService({ store, stt, ownerName: config.ownerName })
+  const quota = new DiskQuota({ mediaDir: store.mediaDir, meetingBytes: config.limits.meetingMediaBytes, totalBytes: config.limits.totalMediaBytes })
+  const ingest = new IngestService({ store, stt, ownerName: config.ownerName, maxUploadBytes: config.limits.maxUploadBytes, quota })
   const report = new ReportService({ store, llm, memoryRoot: config.memoryRoot })
   const ask = new AskService({ store, llm })
   const embedder =
@@ -66,7 +70,8 @@ export function createApp(
       : config.face.analyzer === 'docker'
         ? new DockerFaceAnalyzer({ image: config.face.image, fps: config.face.fps })
         : undefined)
-  const faces = cipher && analyzer ? new FaceService({ store, analyzer, threshold: config.face.threshold }) : undefined
+  const faces =
+    cipher && analyzer ? new FaceService({ store, analyzer: limitFaceAnalyzer(analyzer, new Semaphore(config.limits.faceJobs)), threshold: config.face.threshold }) : undefined
   const live = {
     stt:
       config.stt.provider === 'deepgram' && config.stt.deepgramKey
@@ -78,7 +83,7 @@ export function createApp(
         ? new ClaudeScreenDescriber({ apiKey: config.llm.anthropicKey, model: config.llm.model ?? DEFAULT_MODEL })
         : new FakeScreenDescriber()
   }
-  return { config, store, stt, llm, ingest, report, ask, voiceprints, faces, live, close: () => store.close() }
+  return { config, store, stt, llm, ingest, report, ask, voiceprints, faces, live, quota, close: () => store.close() }
 }
 
 /** Loads the native model only on first use, so startup never fails on it. */
