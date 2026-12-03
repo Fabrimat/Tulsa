@@ -273,3 +273,50 @@ failSecondRefresh = false
 await secondMount.press('Retry details')
 assert.match(secondMount.html('dark'), /Action items are unavailable/)
 assert.doesNotMatch(secondMount.html('dark'), /Synthetic pre-withdrawal/)
+
+
+// The open intent survives a stale initial response and a failed safe reread.
+const staleOpen = Promise.withResolvers()
+let openingReads = 0
+const deferredOpen = await createPreview(root, {
+  ...requests,
+  'meeting.get': () => {
+    const read = ++openingReads
+    if (read === 1) return staleOpen.promise.then(requests['meeting.get'])
+    if (read === 2) throw new Error('Current detail could not load')
+    return { ...requests['meeting.get'](), speakerExposureRestricted: true, transcript: null }
+  }
+})
+const openPending = deferredOpen.press(rows[0].title)
+await deferredOpen.emit('privacy.changed', { revision: 'synthetic-open-revision' })
+assert.match(deferredOpen.html('light'), /Meeting details unavailable/)
+staleOpen.resolve()
+await openPending
+assert.match(deferredOpen.html('light'), /Meeting details unavailable/)
+assert.doesNotMatch(deferredOpen.html('light'), /Show transcript|Synthetic meeting starts/)
+await deferredOpen.press('Retry details')
+assert.match(deferredOpen.html('light'), /Some speaker information is hidden/)
+assert.ok(deferredOpen.html('light').includes('<h2>Studio planning</h2>'))
+
+// An active recording can stop even while all sensitive details are hidden.
+let recordingStopped = false
+let recordingReads = 0
+const recordingPanel = await createPreview(root, {
+  ...requests,
+  'recording.status': () => ({ recording: !recordingStopped, meetingId: rows[0].id, mode: 'laptop' }),
+  'meeting.get': () => {
+    if (++recordingReads > 1) throw new Error('Current recording detail could not load')
+    return requests['meeting.get']()
+  },
+  'recording.stop': () => {
+    recordingStopped = true
+    return { segments: 2, bytes: 42, producedBy: 'synthetic' }
+  }
+})
+await recordingPanel.press(rows[0].title)
+await recordingPanel.emit('privacy.changed', { revision: 'synthetic-recording-revision' })
+assert.match(recordingPanel.html('dark'), /Meeting details unavailable/)
+await recordingPanel.press('Stop and upload')
+assert.equal(recordingStopped, true)
+assert.match(recordingPanel.html('dark'), /Recording uploaded/)
+assert.doesNotMatch(recordingPanel.html('dark'), /Stop and upload|Show transcript/)

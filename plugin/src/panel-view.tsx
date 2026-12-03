@@ -153,8 +153,14 @@ async function loadMeeting(id: string): Promise<void> {
   set(newPerson, '')
   set(pendingOptOut, null)
   set(meetingTab, 'overview')
-  await readDetail(id, true)
-  if (read(selected)?.meeting.id === id) set(view, 'detail')
+  const previous = read(view)
+  set(view, 'detail')
+  try {
+    await readDetail(id, true)
+  } catch (err) {
+    if (read(view) === 'detail') set(view, previous)
+    throw err
+  }
 }
 
 function open(id: string): Promise<void> {
@@ -377,6 +383,7 @@ function NewMeeting() {
 }
 
 function Detail() {
+  const currentRecording = read(recording)
   const d = read(selected)
   if (!d) return (
     <Stack gap="sm">
@@ -385,6 +392,10 @@ function Detail() {
         <Button size="sm" tone="danger" icon="stop" onPress={() => run('Stopping', () =>
           receiveLive(() => plugin.request('live.stop', undefined, { timeoutMs: 60000 }))
         )}>Stop live</Button>
+      ) : null}
+      {detailTarget && (currentRecording.meetingId === detailTarget && currentRecording.recording ||
+        currentRecording.recoveries?.some((item) => item.meetingId === detailTarget)) ? (
+        <RecordingControls id={detailTarget} />
       ) : null}
       {read(privacyRefresh) === 'failed' ? <Stack gap="xs">
         <Callout tone="warning" title="Meeting details unavailable">Refresh to load current privacy settings and results.</Callout>
@@ -887,14 +898,12 @@ function LiveSuggestion({ pill }: { pill: LiveStatus['pills'][number] }) {
   )
 }
 
-function RecordCard({ detail }: { detail: MeetingDetail }) {
-  const { id } = detail.meeting
+function RecordingControls({ id }: { id: string }) {
   const capture = read(recording)
   const here = capture.recording && capture.meetingId === id
-  const elsewhere = capture.recording && !here
+  const recovery = capture.recoveries?.find((item) => item.meetingId === id)
   const failure = read(recordingFailure)
   const captureError = failure?.meetingId === id ? failure.message : undefined
-  const recovery = capture.recoveries?.find((item) => item.meetingId === id)
   const uploading = read(recordingUploads).includes(id)
   async function upload(request: () => Promise<RecordingUpload>) {
     if (read(recordingUploads).includes(id)) return
@@ -919,6 +928,38 @@ function RecordCard({ detail }: { detail: MeetingDetail }) {
     }
   }
   return (
+    <Stack gap="xs">
+      {captureError ? <Callout tone="danger" title="Recording could not be completed">{captureError}</Callout> : null}
+      {here ? (
+        <Button tone="danger" icon="stop" disabled={uploading}
+          onPress={() => upload(() => plugin.request('recording.stop', undefined, { timeoutMs: 120000 }))}
+        >
+          {uploading ? 'Stopping and uploading' : 'Stop and upload'}
+        </Button>
+      ) : recovery ? (
+        <Stack gap="xs">
+          {!captureError ? <Text size="sm">Saved recording: {recovery.path}</Text> : null}
+          <Button tone="accent" icon="upload" disabled={uploading}
+            onPress={() => upload(() => plugin.request('recording.retry', { meetingId: id }, { timeoutMs: 120000 }))}
+          >
+            {uploading ? 'Uploading recording' : 'Retry recording upload'}
+          </Button>
+        </Stack>
+      ) : null}
+    </Stack>
+  )
+}
+
+function RecordCard({ detail }: { detail: MeetingDetail }) {
+  const { id } = detail.meeting
+  const capture = read(recording)
+  const here = capture.recording && capture.meetingId === id
+  const elsewhere = capture.recording && !here
+  const failure = read(recordingFailure)
+  const captureError = failure?.meetingId === id ? failure.message : undefined
+  const recovery = capture.recoveries?.find((item) => item.meetingId === id)
+  const uploading = read(recordingUploads).includes(id)
+  return (
     <Card title="Record on this computer" description="Tulsa receives the recording for transcription when you stop.">
       <Stack gap="sm">
         {here ? (
@@ -935,26 +976,8 @@ function RecordCard({ detail }: { detail: MeetingDetail }) {
             Tell participants before recording. Use the Tulsa participant notice and record who was told under People.
           </Callout>
         ) : null}
-        {captureError ? <Callout tone="danger" title="Recording could not be completed">{captureError}</Callout> : null}
-        {here ? (
-          <Button
-            tone="danger"
-            icon="stop"
-            disabled={uploading}
-            onPress={() => upload(() => plugin.request('recording.stop', undefined, { timeoutMs: 120000 }))}
-          >
-            {uploading ? 'Stopping and uploading' : 'Stop and upload'}
-          </Button>
-        ) : recovery ? (
-          <Stack gap="xs">
-            {!captureError ? <Text size="sm">Saved recording: {recovery.path}</Text> : null}
-            <Button tone="accent" icon="upload" disabled={uploading} onPress={() =>
-              upload(() => plugin.request('recording.retry', { meetingId: id }, { timeoutMs: 120000 }))
-            }>
-              {uploading ? 'Uploading recording' : 'Retry recording upload'}
-            </Button>
-          </Stack>
-        ) : (
+        {!here && !recovery && captureError ? <Callout tone="danger" title="Recording could not be completed">{captureError}</Callout> : null}
+        {here || recovery ? <RecordingControls id={id} /> : (
           <Button
             variant="outline"
             icon="play"

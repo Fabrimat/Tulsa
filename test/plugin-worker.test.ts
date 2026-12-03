@@ -233,6 +233,51 @@ describe('plugin worker', () => {
     expect(app.store.getTranscript(meeting.id)?.segments).toHaveLength(1)
   })
 
+  it.skipIf(process.platform === 'win32').each(['laptop', 'room'])('discards buffered %s output after a withdrawal during startup', async (mode) => {
+    const settings = { cloudProcessing: false }
+    const meeting = app.store.createMeeting({ title: 'Synthetic deferred start', clientTag: 'internal', settings })
+    const other = app.store.createMeeting({ title: 'Synthetic deferred withdrawal', clientTag: 'internal', settings })
+    const person = app.store.createPerson('Synthetic deferred participant')
+    let releaseStartup = () => {}
+    let reachedStartupGate = () => {}
+    const gate = new Promise<void>((resolve) => { releaseStartup = resolve })
+    const waiting = new Promise<void>((resolve) => { reachedStartupGate = resolve })
+    const get = o.orca.settings.get
+    o.settings.set('ffmpegPath', fakeFfmpeg('fake-ffmpeg-pcm.mjs'))
+    o.orca.settings.get = async (key) => {
+      if (key === 'ffmpegPath') {
+        reachedStartupGate()
+        await gate
+      }
+      return get(key)
+    }
+    const start = o.call('live.start', { meetingId: meeting.id, mode })
+    try {
+      await waiting
+      expect(await o.call('live.status')).toMatchObject({ live: false })
+      expect(live.isLive(meeting.id)).toBe(true)
+      await o.call('notice.record', { meetingId: other.id, personId: person.id, consent: 'withdrawn' })
+      const before = o.posts.length
+      releaseStartup()
+      await start
+      const firstLive = o.posts.slice(before).find((post) => post.topic === 'live.changed' && post.payload.live)
+      expect(firstLive?.payload).toMatchObject({ mode, pills: [] })
+      expect(firstLive?.payload.roomVoices).toBeUndefined()
+      if (mode === 'laptop') {
+        expect(firstLive?.payload.pillPrivacy).toBe('paused')
+        expect(o.posts.slice(before).some((post) => post.payload.pillPrivacy === 'allowed')).toBe(false)
+      } else {
+        await until(() => o.posts.slice(before).some((post) => post.topic === 'live.changed' && Array.isArray(post.payload.roomVoices)))
+      }
+    } finally {
+      releaseStartup()
+      await start.catch(() => undefined)
+      if ((await o.call<{ live: boolean }>('live.status')).live) await o.call('live.stop')
+      o.orca.settings.get = get
+      app.store.liftBiometricOptOut(person.id)
+    }
+  })
+
   it.skipIf(process.platform === 'win32')('fences the room roster after a cross-meeting refusal until Tulsa answers', async () => {
     const settings = { cloudProcessing: false }
     const meeting = app.store.createMeeting({ title: 'Synthetic room fence', clientTag: 'internal', settings })

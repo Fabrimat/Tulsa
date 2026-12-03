@@ -261,7 +261,16 @@ export default function activate(orca: OrcaWorkerApi): void {
     orca.panels.post('live.changed', liveState)
   }
 
+  let latestPrivacyChange: string | undefined
   let pendingRoomPrivacy: string | undefined
+
+  function invalidateLivePrivacy(revision: string): void {
+    const room = liveState.mode === 'room'
+    pendingRoomPrivacy = room ? revision : undefined
+    pushLive({ pills: [], pillPrivacy: room ? undefined : 'paused', roomVoices: undefined })
+    // Only a snapshot produced in response to this fence can reopen the display.
+    if (room) live?.conn.send({ type: 'room-privacy-sync', revision })
+  }
 
   orca.panels.handle(
     'notice.record',
@@ -272,14 +281,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (consent !== 'refused' && consent !== 'withdrawn') return { ok: true as const }
 
       const revision = randomUUID()
+      latestPrivacyChange = revision
       orca.panels.post('privacy.changed', { revision })
       if (liveState.live) {
-        const room = liveState.mode === 'room'
-        pendingRoomPrivacy = room ? revision : undefined
-        pushLive({ pills: [], pillPrivacy: room ? undefined : 'paused', roomVoices: undefined })
-        // A roster already queued on the socket might predate the HTTP write.
-        // Only a snapshot produced in response to this fence can reopen the display.
-        if (room) live?.conn.send({ type: 'room-privacy-sync', revision })
+        invalidateLivePrivacy(revision)
         await updateStatusBar(orca)
       }
       return { ok: true as const, privacyRevision: revision }
@@ -386,7 +391,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('recording.retry', guard(async ({ meetingId }) => uploadRecording(meetingId)))
 
   const onLiveMessage = async (m: LiveServerMessage) => {
-    if (m.type === 'ready' && liveState.mode === 'laptop') {
+    if (m.type === 'ready' && liveState.mode === 'laptop' && liveState.pillPrivacy !== 'paused') {
       pushLive({ pillPrivacy: m.pillPrivacy ?? 'unverified' })
     } else if (m.type === 'pills-paused' && liveState.mode === 'laptop') {
       pushLive({ pills: [], pillPrivacy: 'paused' })
@@ -433,6 +438,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle(
     'live.start',
     guard(async ({ meetingId, mode }) => {
+      const startingPrivacy = latestPrivacyChange
       if (live) throw codeError('busy', 'A live session is already running')
       if (recorder.state) throw codeError('busy', 'Stop the recording first')
       const { url, token } = await config(orca)
@@ -498,7 +504,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       liveState = { live: true, meetingId, startedAt: live.startedAt, mode: mode ?? 'laptop', pills: [] }
       const initialMessages = pending
       pending = null
-      for (const message of initialMessages) void onLiveMessage(message)
+      if (latestPrivacyChange && latestPrivacyChange !== startingPrivacy) {
+        // The socket may have queued suggestions or a roster before the opt-out.
+        invalidateLivePrivacy(latestPrivacyChange)
+      } else {
+        for (const message of initialMessages) void onLiveMessage(message)
+      }
       await updateStatusBar(orca)
       // Screen understanding: only when the meeting allows it and a window or region is set.
       const meeting = (await (await client(orca)).getMeeting(meetingId)).meeting
