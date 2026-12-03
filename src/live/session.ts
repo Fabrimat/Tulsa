@@ -27,7 +27,7 @@ import {
   LIVE_SAMPLE_RATE,
   type ServerMessage
 } from './protocol.ts'
-import type { LiveUtterance, StreamingSession, StreamingStt } from './streaming-stt.ts'
+import { firstChannel, type LiveLayout, type LiveUtterance, type StreamingSession, type StreamingStt } from './streaming-stt.ts'
 import type { LiveEvent, Pill } from './types.ts'
 import { WavWriter } from './wav-writer.ts'
 import type { DiskQuota } from '../util/limits.ts'
@@ -191,7 +191,7 @@ export class LiveSessions {
       const max = this.#o.maxSessions ?? 0
       if (max > 0 && this.#active.size >= max) return fail(`too many live sessions (limit ${max})`, 4029)
       if (this.#o.quota?.enabled && this.#o.quota.remaining(meeting.id) <= 0) return fail('disk quota for meeting media is used up', 4029)
-      const session = new LiveSession(this.#o, meeting, ws, send)
+      const session = new LiveSession(this.#o, meeting, ws, send, msg.layout ?? 'mic-system')
       this.#active.set(meeting.id, session)
       session.starting = session
         .start()
@@ -262,12 +262,15 @@ class LiveSession {
   readonly meeting: Meeting
   readonly ws: WebSocket
   readonly send: (m: ServerMessage) => void
+  /** mic-system: laptop (mic, system audio). room: one room microphone, everyone diarized. */
+  readonly layout: LiveLayout
 
-  constructor(o: LiveOptions, meeting: Meeting, ws: WebSocket, send: (m: ServerMessage) => void) {
+  constructor(o: LiveOptions, meeting: Meeting, ws: WebSocket, send: (m: ServerMessage) => void, layout: LiveLayout = 'mic-system') {
     this.o = o
     this.meeting = meeting
     this.ws = ws
     this.send = send
+    this.layout = layout
   }
 
   async start(): Promise<void> {
@@ -293,8 +296,13 @@ class LiveSession {
     if (previous && previous.audioFile !== LIVE_WAV) {
       throw new ProcessingNotAllowedError(m.id, 'stt', 'this meeting already has a transcript from an upload or import; use a new meeting for live')
     }
+    // A reconnect continues the same WAV, so it must keep the same layout (and channel count).
+    if (previous && (previous.layout ?? 'mic-system') !== this.layout) {
+      throw new ProcessingNotAllowedError(m.id, 'stt', `this meeting was recorded live as ${previous.layout ?? 'mic-system'}; reconnect with the same audio mode`)
+    }
     this.#previous = previous ?? null
-    this.#wav = new WavWriter(join(dir, LIVE_WAV), LIVE_SAMPLE_RATE, LIVE_CHANNELS)
+    // Room: only the room microphone is kept (mono). Laptop: mic and system audio (stereo).
+    this.#wav = new WavWriter(join(dir, LIVE_WAV), LIVE_SAMPLE_RATE, this.layout === 'room' ? 1 : LIVE_CHANNELS)
     await this.#wav.open()
     this.#offset = this.#wav.existingSeconds
 
@@ -303,7 +311,7 @@ class LiveSession {
     this.#engine = new PillEngine({
       model: pillModel,
       memory,
-      header: `Meeting: ${m.title}. Client: ${m.clientTag}.${m.projectTag ? ` Project: ${m.projectTag}.` : ''} Organizer (M1): ${this.o.ownerName ?? 'the organizer'}. Known names: ${Object.entries(names).map(([k, v]) => `${k}=${v}`).join(', ') || 'none'}.`,
+      header: `Meeting: ${m.title}. Client: ${m.clientTag}.${m.projectTag ? ` Project: ${m.projectTag}.` : ''} ${this.layout === 'room' ? 'Audio: one room microphone, speakers S1, S2... by diarization.' : `Organizer (M1): ${this.o.ownerName ?? 'the organizer'}.`} Known names: ${Object.entries(names).map(([k, v]) => `${k}=${v}`).join(', ') || 'none'}.`,
       ...this.o.engine,
       onPill: (p) => {
         this.#pills.push(p)
@@ -319,10 +327,14 @@ class LiveSession {
     })
     this.#startedAt = Date.now()
     if (this.#ended) throw new Error('closed during start')
-    this.#stt = await stt.open(sttAuth, {
-      onUtterance: (u) => this.#utterance(u),
-      onError: () => this.send({ type: 'status', message: 'speech-to-text reported an error' })
-    })
+    this.#stt = await stt.open(
+      sttAuth,
+      {
+        onUtterance: (u) => this.#utterance(u),
+        onError: () => this.send({ type: 'status', message: 'speech-to-text reported an error' })
+      },
+      { layout: this.layout }
+    )
     if (this.#ended) throw new Error('closed during start')
     store.recordProcessing({ meetingId: m.id, step: 'stt', location: stt.location, detail: `${stt.name}, live session` })
     this.#statusBefore = store.getMeeting(m.id)?.status ?? null
@@ -363,8 +375,10 @@ class LiveSession {
       // Audio may not outrun real time by much (2x plus a 10 s allowance).
       const elapsed = (Date.now() - this.#startedAt) / 1000
       if (this.#audioBytes > (elapsed * 2 + 10) * AUDIO_BYTES_PER_SEC) return void this.ws.close(4029, 'audio faster than real time')
-      this.#wav?.write(pcm)
-      this.#stt?.send(pcm)
+      // Room: channel 0 is the room microphone; the laptop's second channel is silence.
+      const audio = this.layout === 'room' ? firstChannel(pcm) : pcm
+      this.#wav?.write(audio)
+      this.#stt?.send(audio)
       return
     }
     let msg: ClientMessage
@@ -458,7 +472,7 @@ class LiveSession {
         let ran = false
         if (unnamed.length > 0) {
           try {
-            ;({ matches, tried } = await this.o.voiceprints.matchLive(m, this.#segments, this.#wav.path, unnamed))
+            ;({ matches, tried } = await this.o.voiceprints.matchLive(m, this.#segments, this.#wav.path, unnamed, this.layout))
             ran = true
           } catch {
             // Not allowed right now (switch, eligibility) or audio not ready: nothing ran.
@@ -577,7 +591,7 @@ class LiveSession {
   #utterance(u: LiveUtterance): void {
     if (this.#ended) return
     const names = { ...(this.o.store.getTranscript(this.meeting.id)?.speakerNames ?? {}), ...this.#voiceNames() }
-    const name = u.speaker === MIC_LABEL ? (this.o.ownerName ?? names[MIC_LABEL]) : names[u.speaker]
+    const name = u.speaker === MIC_LABEL && this.layout === 'mic-system' ? (this.o.ownerName ?? names[MIC_LABEL]) : names[u.speaker]
     this.#segments.push({ speaker: u.speaker, start: u.start + this.#offset, end: u.end + this.#offset, text: u.text })
     const at = Date.now() - this.#startedAt
     this.send({ type: 'utterance', at, speaker: u.speaker, name, text: u.text })
@@ -638,11 +652,11 @@ class LiveSession {
       store.saveTranscript({
         meetingId: m.id,
         segments,
-        speakerNames: { ...earlierNames, ...(this.o.ownerName ? { [MIC_LABEL]: this.o.ownerName } : {}), ...this.#voiceNames() },
+        speakerNames: { ...earlierNames, ...(this.o.ownerName && this.layout === 'mic-system' ? { [MIC_LABEL]: this.o.ownerName } : {}), ...this.#voiceNames() },
         // Provenance, so an opt-out or switch-off can remove these names later.
         voiceMatches: { ...Object.fromEntries(earlierVoice), ...Object.fromEntries([...this.#voiceMatches()].map(([l, v]) => [l, v.personId])) },
         producedBy: `stt:${this.o.stt.name}`,
-        layout: 'mic-system',
+        layout: this.layout,
         audioFile: LIVE_WAV,
         createdAt: nowIso()
       })

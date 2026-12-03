@@ -112,6 +112,43 @@ Each meeting's **People** card does the following:
 Lifting an opt-out and deleting templates stay CLI-only on the Tulsa host
 (`lift-opt-out`, `delete-templates`).
 
+## In the room (one microphone)
+
+For an in-person meeting, choose **Audio: In the room** on the Record or Live
+card. Tulsa then works like this:
+- It records **one** device: the "Room microphone device" setting, or the
+  Microphone device if that is empty.
+- Everyone is on that one channel. Tulsa tells the voices apart by
+  diarization (S1, S2...). Nobody is assumed to be you: there is no M1.
+- Names come from voiceprints, and only for people recorded as notified who
+  didn't opt out, as for online calls.
+
+The same works for a file recorded elsewhere: upload it with `layout=room`
+(CLI: `tulsa ingest <id> <file> --layout room`).
+
+Recommended setup:
+- **A USB conference speakerphone** (omnidirectional, with echo cancelling),
+  for example a Jabra Speak or Anker PowerConf class device. Put it in the
+  middle of the table, 1 to 2 m from everyone. A laptop's built-in mic,
+  pointed at one person, works poorly.
+- **For 6 to 8 people or a long table, a second puck** chained to the first,
+  if your device supports it. Tulsa still sees one channel.
+- **A quiet room:** close the door, no music. Fans and air conditioning lower
+  diarization quality more than they lower transcription quality.
+
+Limits:
+- **Overlapping speech:** when two people talk at once, both voices are
+  attributed to one speaker.
+- **Similar voices, and people who say only a few words,** may be merged or
+  split across labels.
+- **Hybrid meetings** (some people in the room, some on a call played through
+  a speaker): the room mic also picks up the speaker, so remote voices land on
+  the same channel. Echo cancelling on a speakerphone helps, but for hybrid
+  meetings prefer the laptop mode, where the call audio comes as system audio.
+- **Speech-to-text has to separate everyone from voice alone,** so
+  transcription and diarization are weaker than with the laptop mode's two
+  channels.
+
 ## Recording on the laptop
 
 The panel's **Record on this computer** card records a meeting with ffmpeg.

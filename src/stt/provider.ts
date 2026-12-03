@@ -2,10 +2,15 @@ import type { ProcessingLocation, TranscriptSegment } from '../domain/types.ts'
 import type { Authorization } from '../privacy/policy.ts'
 
 /**
- * How a recording's channels map to people. `mic-system` is the laptop recorder's layout:
- * channel 0 is the organizer's microphone, channel 1 the system audio (everyone else).
+ * How a recording's channels map to people.
+ * - `mic-system`: the laptop recorder. Channel 0 is the organizer's microphone, channel 1 the
+ *   system audio (everyone else).
+ * - `room`: one microphone in the room, everyone on one channel and told apart by diarization
+ *   only. Nobody is assumed to be the organizer.
+ * - `mixed`: anything else (an uploaded file): diarization over the mixed-down audio.
  */
-export type ChannelLayout = 'mixed' | 'mic-system'
+export type ChannelLayout = 'mixed' | 'mic-system' | 'room'
+export const CHANNEL_LAYOUTS: readonly ChannelLayout[] = ['mixed', 'mic-system', 'room']
 
 /** Label of the organizer's own microphone channel in a `mic-system` transcript. */
 export const MIC_LABEL = 'M1'

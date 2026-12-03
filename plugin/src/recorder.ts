@@ -44,7 +44,41 @@ function input(platform: Platform, device: string): string[] {
 /** 16 kHz is what speech models use; WAV/PCM keeps the file decodable without ffmpeg on tulsa. */
 export const SAMPLE_RATE = 16000
 
-export function buildFfmpegArgs(platform: Platform, devices: DeviceConfig, outPath: string): string[] {
+/**
+ * How the meeting is captured.
+ * - `laptop`: an online call. The microphone (you) and the system audio (the others) on two channels.
+ * - `room`: an in-person meeting. One microphone in the room picks up everyone; Tulsa tells the
+ *   voices apart by diarization. No system audio.
+ */
+export type AudioMode = 'laptop' | 'room'
+
+/**
+ * Room mode: one input. A recording is mono. A live stream keeps the 2-channel wire format, with
+ * the room microphone on channel 0 and silence on channel 1 (Tulsa reads channel 0 only).
+ */
+function roomArgs(platform: Platform, device: string, outPath: string): string[] {
+  if (!device.trim()) throw new Error('A room microphone device is needed')
+  const live = outPath === '-'
+  return [
+    '-hide_banner',
+    '-nostats',
+    '-loglevel',
+    'error',
+    ...input(platform, device),
+    '-filter_complex',
+    `[0:a]aformat=channel_layouts=mono,aresample=${SAMPLE_RATE}${live ? ',pan=stereo|c0=c0|c1=0*c0' : ''}[out]`,
+    '-map',
+    '[out]',
+    '-c:a',
+    'pcm_s16le',
+    '-ar',
+    String(SAMPLE_RATE),
+    ...(live ? ['-f', 's16le', '-flush_packets', '1', 'pipe:1'] : ['-y', outPath])
+  ]
+}
+
+export function buildFfmpegArgs(platform: Platform, devices: DeviceConfig, outPath: string, mode: AudioMode = 'laptop'): string[] {
+  if (mode === 'room') return roomArgs(platform, devices.mic, outPath)
   if (!devices.mic.trim() || !devices.system.trim()) throw new Error('Both a microphone and a system audio device are needed')
   return [
     '-hide_banner',
@@ -68,14 +102,16 @@ export function buildFfmpegArgs(platform: Platform, devices: DeviceConfig, outPa
 }
 
 /** Same capture, raw PCM s16le (16 kHz, 2 channels) on stdout, for live sessions. */
-export function buildLiveFfmpegArgs(platform: Platform, devices: DeviceConfig): string[] {
-  return buildFfmpegArgs(platform, devices, '-')
+export function buildLiveFfmpegArgs(platform: Platform, devices: DeviceConfig, mode: AudioMode = 'laptop'): string[] {
+  return buildFfmpegArgs(platform, devices, '-', mode)
 }
 
 export interface RecordingState {
   meetingId: string
   path: string
   startedAt: number
+  /** How it was captured: decides the layout Tulsa transcribes it with. */
+  mode: AudioMode
 }
 
 export type Spawner = (cmd: string, args: string[]) => ChildProcess
@@ -107,12 +143,13 @@ export class Recorder {
     devices: DeviceConfig
     meetingId: string
     path: string
+    mode?: AudioMode
   }): Promise<RecordingState> {
     if (this.#busy) throw new Error('A recording is already running')
     this.#busy = true
     let child: ChildProcess
     try {
-      child = this.#spawn(opts.ffmpeg, buildFfmpegArgs(opts.platform, opts.devices, opts.path))
+      child = this.#spawn(opts.ffmpeg, buildFfmpegArgs(opts.platform, opts.devices, opts.path, opts.mode ?? 'laptop'))
     } catch (err) {
       this.#busy = false
       throw err
@@ -136,7 +173,7 @@ export class Recorder {
       this.#busy = false
       throw new Error(`ffmpeg stopped right away${this.#stderr ? `: ${this.#stderr.trim().split('\n').pop()}` : ''}`)
     }
-    this.#state = { meetingId: opts.meetingId, path: opts.path, startedAt: Date.now() }
+    this.#state = { meetingId: opts.meetingId, path: opts.path, startedAt: Date.now(), mode: opts.mode ?? 'laptop' }
     return this.#state
   }
 

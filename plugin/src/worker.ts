@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { checkTulsaUrl, TulsaApiError, TulsaClient } from './client'
 import type { RecordingStatus, TulsaStatus } from './protocol'
-import { buildLiveFfmpegArgs, defaultDevices, Recorder, type Platform } from './recorder'
+import { buildLiveFfmpegArgs, defaultDevices, Recorder, type AudioMode, type Platform } from './recorder'
 import { LiveCapture, LiveConnection, type LiveServerMessage } from './live-client'
 import { buildScreenFfmpegArgs, parseRegion, ScreenCapture, type ScreenTarget } from './screen-capture'
 import { findMeetingWindow, MEETING_APPS, type MeetingApp } from './window-finder'
@@ -96,6 +96,19 @@ export async function startCapture(
     await start({ platform: 'linux', display: t.display, region: t.region })
     return 'region'
   }
+}
+
+/**
+ * Devices for a capture. Room: the "Room microphone" setting (falls back to the microphone
+ * setting); no system audio. Laptop: microphone plus system audio.
+ */
+async function devicesFor(
+  mode: AudioMode,
+  setting: (key: string, fallback: string) => Promise<string>,
+  defaults: { mic: string; system: string }
+): Promise<{ mic: string; system: string }> {
+  if (mode === 'room') return { mic: await setting('roomDevice', await setting('micDevice', defaults.mic)), system: '' }
+  return { mic: await setting('micDevice', defaults.mic), system: await setting('systemDevice', defaults.system) }
 }
 
 function recordingStatus(): RecordingStatus {
@@ -275,7 +288,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle(
     'recording.start',
-    guard(async ({ meetingId }) => {
+    guard(async ({ meetingId, mode }) => {
       if (live) throw codeError('busy', 'Stop the live session first')
       // Fail before recording if Tulsa or the meeting is not there.
       await (await client(orca)).getMeeting(meetingId)
@@ -290,9 +303,10 @@ export default function activate(orca: OrcaWorkerApi): void {
         await recorder.start({
           ffmpeg: await setting('ffmpegPath', 'ffmpeg'),
           platform: platform(),
-          devices: { mic: await setting('micDevice', defaults.mic), system: await setting('systemDevice', defaults.system) },
+          devices: await devicesFor(mode ?? 'laptop', setting, defaults),
           meetingId,
-          path: join(dir, 'meeting.wav')
+          path: join(dir, 'meeting.wav'),
+          mode: mode ?? 'laptop'
         })
       } catch (err) {
         await rm(dir, { recursive: true, force: true })
@@ -313,7 +327,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       // in the temp folder and the error names it, so nothing is lost.
       let result
       try {
-        result = await (await client(orca)).upload(done.meetingId, done.path, { layout: 'mic-system' })
+        result = await (await client(orca)).upload(done.meetingId, done.path, { layout: done.mode === 'room' ? 'room' : 'mic-system' })
       } catch (err) {
         throw codeError('upload_failed', `${toPanelError(err).message}. The recording is kept at ${done.path}`)
       }
@@ -351,7 +365,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle(
     'live.start',
-    guard(async ({ meetingId }) => {
+    guard(async ({ meetingId, mode }) => {
       if (live) throw codeError('busy', 'A live session is already running')
       if (recorder.state) throw codeError('busy', 'Stop the recording first')
       const { url, token } = await config(orca)
@@ -365,6 +379,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         url,
         token: (await orca.secrets.get(LIVE_TOKEN)) ?? token,
         meetingId,
+        layout: mode === 'room' ? 'room' : 'mic-system',
         handlers: {
           onMessage: (m) => void onLiveMessage(m),
           onClose: () => {
@@ -386,10 +401,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       try {
         await capture.start({
           ffmpeg: await setting('ffmpegPath', 'ffmpeg'),
-          args: buildLiveFfmpegArgs(platform(), {
-            mic: await setting('micDevice', defaults.mic),
-            system: await setting('systemDevice', defaults.system)
-          }),
+          args: buildLiveFfmpegArgs(platform(), await devicesFor(mode ?? 'laptop', setting, defaults), mode ?? 'laptop'),
           connection: conn,
           // ffmpeg died later (device unplugged, crash): say so, and end the session cleanly so
           // Tulsa writes the transcript instead of the panel showing "live" with no audio.

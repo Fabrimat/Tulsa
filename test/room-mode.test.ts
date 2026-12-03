@@ -1,0 +1,175 @@
+// Room mode: an in-person meeting recorded with ONE microphone, everyone on one channel and told
+// apart by diarization only. Synthetic audio and text only.
+import { randomBytes } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import WebSocket from 'ws'
+import { buildFfmpegArgs, buildLiveFfmpegArgs } from '../plugin/src/recorder.ts'
+import { toBytes } from '../src/biometrics/embedding.ts'
+import { FakeVoiceEmbedder } from '../src/biometrics/voice-embedder.ts'
+import { VoiceprintService } from '../src/biometrics/voiceprints.ts'
+import { parseWav } from '../src/biometrics/wav.ts'
+import { FakePillModel } from '../src/live/pill-model.ts'
+import { FRAME_AUDIO } from '../src/live/protocol.ts'
+import { LiveSessions } from '../src/live/session.ts'
+import { DeepgramStreaming, FakeStreamingStt, firstChannel, UtteranceBuilder, type LiveUtterance } from '../src/live/streaming-stt.ts'
+import { TemplateCipher } from '../src/privacy/template-cipher.ts'
+import { Store } from '../src/store/store.ts'
+import { parseDeepgramResponse } from '../src/stt/deepgram.ts'
+import { Secret } from '../src/util/secret.ts'
+import { readFileSync } from 'node:fs'
+
+const TOKEN = 'R'.repeat(32)
+const RATE = 16000
+
+describe('room capture on the laptop', () => {
+  it('records one device as mono; live keeps the 2-channel wire format with silence on channel 1', () => {
+    const rec = buildFfmpegArgs('linux', { mic: 'usb-speakerphone', system: '' }, '/tmp/room.wav', 'room')
+    expect(rec.filter((a) => a === '-i')).toHaveLength(1)
+    expect(rec).toEqual(expect.arrayContaining(['pulse', 'usb-speakerphone', '/tmp/room.wav']))
+    expect(rec[rec.indexOf('-filter_complex') + 1]).toBe('[0:a]aformat=channel_layouts=mono,aresample=16000[out]')
+    const live = buildLiveFfmpegArgs('win32', { mic: 'Jabra Speak', system: '' }, 'room')
+    expect(live).toEqual(expect.arrayContaining(['dshow', 'audio=Jabra Speak', 'pipe:1']))
+    expect(live[live.indexOf('-filter_complex') + 1]).toContain('pan=stereo|c0=c0|c1=0*c0')
+    expect(() => buildFfmpegArgs('linux', { mic: ' ', system: '' }, 'x.wav', 'room')).toThrow(/room microphone/)
+    // The laptop mode is unchanged: two inputs.
+    expect(buildFfmpegArgs('linux', { mic: 'default', system: 'sink.monitor' }, 'x.wav').filter((a) => a === '-i')).toHaveLength(2)
+  })
+})
+
+describe('room transcription', () => {
+  it('splits the one room channel by speaker, with no "M1 = organizer"', () => {
+    const out: LiveUtterance[] = []
+    const b = new UtteranceBuilder((u) => out.push(u), { room: true })
+    const w = (spk: number, word: string, t: number) => ({ word, punctuated_word: word, start: t, end: t + 0.5, speaker: spk })
+    b.results({ type: 'Results', channel_index: [0, 1], is_final: true, speech_final: true, channel: { alternatives: [{ transcript: 'good morning hi', words: [w(0, 'good', 0), w(0, 'morning', 1), w(1, 'hi', 2)] }] } })
+    expect(out.map((u) => [u.speaker, u.text])).toEqual([
+      ['S1', 'good morning'],
+      ['S2', 'hi']
+    ])
+  })
+
+  it('opens Deepgram live with one diarized channel in room mode', () => {
+    const dg = new DeepgramStreaming({ apiKey: new Secret('k'.repeat(20)) })
+    const room = new URL(dg.url('room')).searchParams
+    expect(room.get('channels')).toBe('1')
+    expect(room.has('multichannel')).toBe(false)
+    expect(new URL(dg.url()).searchParams.get('multichannel')).toBe('true')
+  })
+
+  it('uploaded room recordings are diarized without an organizer channel', () => {
+    const body = { results: { utterances: [{ channel: 0, speaker: 0, start: 0, end: 1, transcript: 'one' }, { channel: 0, speaker: 1, start: 1, end: 2, transcript: 'two' }] } }
+    expect(parseDeepgramResponse(body, 'room').segments.map((s) => s.speaker)).toEqual(['S1', 'S2'])
+  })
+
+  it('takes channel 0 out of interleaved stereo', () => {
+    const stereo = Buffer.alloc(8)
+    stereo.writeInt16LE(100, 0)
+    stereo.writeInt16LE(-5, 2)
+    stereo.writeInt16LE(200, 4)
+    stereo.writeInt16LE(-6, 6)
+    const mono = firstChannel(stereo)
+    expect([mono.readInt16LE(0), mono.readInt16LE(2)]).toEqual([100, 200])
+  })
+})
+
+describe('room live session', () => {
+  let dir: string
+  let store: Store
+  let server: Server
+  let live: LiveSessions
+  let url: string
+  let stt: FakeStreamingStt
+  const embedder = new FakeVoiceEmbedder()
+
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'tulsa-room-'))
+    store = new Store({ dataDir: dir, cipher: new TemplateCipher(randomBytes(32)) })
+    // Mono after the server takes channel 0: 32000 bytes per second.
+    stt = new FakeStreamingStt([{ afterBytes: 32000 * 5, speaker: 'S1', start: 0, end: 5, text: 'Someone in the room talking for a while.' }])
+    live = new LiveSessions({
+      store,
+      stt,
+      pillModel: new FakePillModel(),
+      voiceprints: new VoiceprintService({ store, embedder, threshold: 0.9 }),
+      identifyEveryMs: 100,
+      ownerName: 'Sam Organizer',
+      token: new Secret(TOKEN)
+    })
+    server = createServer()
+    server.on('upgrade', (req, socket, head) => {
+      if (!live.handleUpgrade(req, socket, head)) socket.destroy()
+    })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    url = `ws://127.0.0.1:${(server.address() as AddressInfo).port}/live`
+  })
+  afterEach(async () => {
+    await live.close()
+    await new Promise((r) => server.close(r))
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  async function connect(meetingId: string, layout?: 'room' | 'mic-system') {
+    const ws = new WebSocket(url)
+    const msgs: { type: string; names?: Record<string, string>; message?: string }[] = []
+    ws.on('message', (d) => msgs.push(JSON.parse(String(d))))
+    await new Promise((r) => ws.once('open', r))
+    ws.send(JSON.stringify({ type: 'hello', token: TOKEN, meetingId, ...(layout ? { layout } : {}) }))
+    const closed = new Promise((r) => ws.once('close', r))
+    return { ws, msgs, closed }
+  }
+  async function until(cond: () => boolean, ms = 3000) {
+    const t0 = Date.now()
+    while (!cond()) {
+      if (Date.now() - t0 > ms) throw new Error('timeout')
+      await new Promise((r) => setTimeout(r, 20))
+    }
+  }
+  /** A synthetic "voice" (800 Hz tone) on channel 0, silence on channel 1: what the laptop sends in room mode. */
+  function roomTone(seconds: number): Buffer {
+    const b = Buffer.alloc(seconds * RATE * 4)
+    for (let i = 0; i < seconds * RATE; i++) b.writeInt16LE(Math.round(0.3 * 32767 * Math.sin((2 * Math.PI * 800 * i) / RATE)), i * 4)
+    return b
+  }
+
+  it('keeps a mono WAV, diarized speakers, voice names for notified people, no organizer name', async () => {
+    const ada = store.createPerson('Ada Example')
+    const tone = new Float32Array(5 * RATE).map((_, i) => 0.3 * Math.sin((2 * Math.PI * 800 * i) / RATE))
+    store.saveTemplate({ personId: ada.id, kind: 'voiceprint', model: embedder.model, data: toBytes(await embedder.embed(tone, RATE)) })
+    const m = store.createMeeting({ title: 'In person', clientTag: 'internal', settings: { cloudProcessing: false, voiceprints: true } })
+    store.recordNotified(m.id, ada.id, 'in-person')
+    const { ws, msgs, closed } = await connect(m.id, 'room')
+    await until(() => msgs.some((x) => x.type === 'ready'))
+    const pcm = roomTone(5)
+    for (let i = 0; i < pcm.length; i += 32000) ws.send(Buffer.concat([Buffer.from([FRAME_AUDIO]), pcm.subarray(i, i + 32000)]))
+    await until(() => msgs.some((x) => x.type === 'names' && x.names?.S1 === 'Ada Example'))
+    ws.send(JSON.stringify({ type: 'stop' }))
+    await closed
+    expect(stt.lastLayout).toBe('room')
+    const t = store.getTranscript(m.id)!
+    expect(t.layout).toBe('room')
+    expect(t.speakerNames).toEqual({ S1: 'Ada Example' }) // no "M1 = Sam Organizer"
+    const wav = parseWav(readFileSync(join(store.mediaDir, m.id, 'live.wav')))
+    expect(wav.channels).toHaveLength(1)
+    expect(wav.channels[0]!.length).toBe(5 * RATE)
+  })
+
+  it('a reconnect must keep the same audio mode', async () => {
+    const m = store.createMeeting({ title: 'In person', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const first = await connect(m.id, 'room')
+    await until(() => first.msgs.some((x) => x.type === 'ready'))
+    const pcm = roomTone(5)
+    for (let i = 0; i < pcm.length; i += 32000) first.ws.send(Buffer.concat([Buffer.from([FRAME_AUDIO]), pcm.subarray(i, i + 32000)]))
+    first.ws.send(JSON.stringify({ type: 'stop' }))
+    await first.closed
+    expect(store.getTranscript(m.id)?.layout).toBe('room')
+    const second = await connect(m.id, 'mic-system')
+    await second.closed
+    expect(second.msgs.some((x) => x.type === 'error' && /same audio mode/.test(x.message ?? ''))).toBe(true)
+  })
+})

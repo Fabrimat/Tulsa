@@ -5,6 +5,8 @@ import type { Pill } from './types.ts'
  * Laptop <-> server live protocol over one WebSocket per session.
  * - The first message must be `hello` (JSON) within 5 s; the token is never in the URL.
  * - Binary frames: 1 type byte + payload. 0x01 = audio (PCM s16le, 16 kHz, 2 channels: mic, system).
+ *   With `layout: 'room'` in the hello, channel 0 is the one room microphone and channel 1 is
+ *   ignored (the laptop sends silence there, so the wire format never changes).
  * - Everything else is JSON text.
  */
 export const FRAME_AUDIO = 0x01
@@ -17,7 +19,13 @@ export const LIVE_CHANNELS = 2
 export const AUDIO_BYTES_PER_SEC = LIVE_SAMPLE_RATE * LIVE_CHANNELS * 2
 
 export const ClientMessage = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('hello'), token: z.string().min(16).max(512), meetingId: z.string().uuid() }),
+  z.object({
+    type: z.literal('hello'),
+    token: z.string().min(16).max(512),
+    meetingId: z.string().uuid(),
+    /** Default mic-system (laptop: mic plus system audio). */
+    layout: z.enum(['mic-system', 'room']).optional()
+  }),
   z.object({ type: z.literal('stop') }),
   z.object({ type: z.literal('dismiss'), pillId: z.string().uuid() }),
   z.object({ type: z.literal('feedback'), pillId: z.string().uuid(), useful: z.boolean() })
