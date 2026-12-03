@@ -78,6 +78,7 @@ data only.
 
 ## Run it
 
+- **Thin clients:** see [server mode](docs/SERVER.md) and the [client API](docs/API.md).
 - **On tulsa:** see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). It covers the env file,
   systemd user units for the API and MCP, the face-analyzer image and limits.
 - **Configuration:** environment variables only. They are listed with comments

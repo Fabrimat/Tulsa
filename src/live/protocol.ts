@@ -26,6 +26,11 @@ export const ClientMessage = z.discriminatedUnion('type', [
     /** Default mic-system (laptop: mic plus system audio). */
     layout: z.enum(['mic-system', 'room']).optional()
   }),
+  z.object({
+    type: z.literal('observe'),
+    token: z.string().min(16).max(512),
+    meetingId: z.string().uuid()
+  }),
   z.object({ type: z.literal('stop') }),
   z.object({ type: z.literal('dismiss'), pillId: z.string().uuid() }),
   z.object({ type: z.literal('feedback'), pillId: z.string().uuid(), useful: z.boolean() })
@@ -33,6 +38,7 @@ export const ClientMessage = z.discriminatedUnion('type', [
 export type ClientMessage = z.infer<typeof ClientMessage>
 
 export type ServerMessage =
+  | { type: 'room-state'; meetingId: string; startedAt: number; layout: 'mic-system' | 'room'; names: Record<string, string>; onCamera: string[] }
   | { type: 'ready'; meetingId: string; startedAt: number }
   | { type: 'pill'; pill: Pill }
   | { type: 'utterance'; at: number; speaker: string; name?: string; text: string }

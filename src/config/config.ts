@@ -143,7 +143,7 @@ export function parseBind(bind: string): { host: string; port: number } {
   if (i <= 0) throw new Error(`TULSA_BIND must be host:port, got "${bind}"`)
   const port = Number(bind.slice(i + 1))
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('TULSA_BIND port is invalid')
-  return { host: bind.slice(0, i), port }
+  return { host: bind.slice(0, i).replace(/^\[(.*)\]$/, '$1'), port }
 }
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost'])

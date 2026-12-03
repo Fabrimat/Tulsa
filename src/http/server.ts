@@ -41,6 +41,8 @@ export interface HttpDeps {
   throttle?: AuthThrottle
   /** True while a live session runs for the meeting (deleting it then is refused). */
   isLive?: (meetingId: string) => boolean
+  mcp?: (req: IncomingMessage, res: ServerResponse) => Promise<void>
+  healthRss?: boolean
 }
 
 const SettingsSchema = z.object({
@@ -152,7 +154,10 @@ export function createHttpServer(deps: HttpDeps): Server {
     const parts = url.pathname.split('/').filter(Boolean)
     const method = req.method ?? 'GET'
 
-    if (method === 'GET' && url.pathname === '/health') return send(res, 200, { ok: true })
+    if (url.pathname === '/mcp' && deps.mcp) return deps.mcp(req, res)
+    if (method === 'GET' && url.pathname === '/health') {
+      return send(res, 200, { ok: true, ...(deps.healthRss ? { rssBytes: process.memoryUsage.rss() } : {}) })
+    }
     const role = checkAuth(req, deps, throttle)
 
     if (parts[0] === 'people' && parts.length === 1) {

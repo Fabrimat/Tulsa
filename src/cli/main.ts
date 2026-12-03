@@ -1,7 +1,9 @@
 #!/usr/bin/env node
+import { execFile } from 'node:child_process'
 import { createReadStream } from 'node:fs'
+import type { IncomingMessage, RequestListener, ServerResponse } from 'node:http'
 import { basename } from 'node:path'
-import { parseArgs } from 'node:util'
+import { parseArgs, promisify } from 'node:util'
 import { createApp } from '../app.ts'
 import { createHttpServer } from '../http/server.ts'
 import { log } from '../util/log.ts'
@@ -10,6 +12,7 @@ const USAGE = `tulsa <command> [options]
 
 Commands:
   serve                                   Start the HTTP API (TULSA_BIND)
+  serve-server                            Start HTTP, live and MCP on one tailnet listener
   create --title <t> --client <tag> --cloud yes|no [--project <tag>] [--at <iso>]
                                           Create a meeting; prints its id
   ingest <meeting-id> <file> [--layout mixed|mic-system|room]
@@ -82,11 +85,14 @@ async function main(argv: string[]): Promise<number> {
   const app = createApp()
   try {
     switch (command) {
-      case 'serve': {
+      case 'serve':
+      case 'serve-server': {
+        const serverMode = command === 'serve-server'
         const { installProcessGuards } = await import('../util/process-guards.ts')
         installProcessGuards()
         const tokens = app.config.tokens
         if (!tokens) throw new Error('serve needs tokens: TULSA_API_TOKEN, TULSA_LIVE_TOKEN, TULSA_MCP_TOKEN, TULSA_ADMIN_TOKEN (each: openssl rand -hex 32)')
+        if (serverMode && tokens.legacy) throw new Error('serve-server requires four distinct role tokens')
         if (tokens.legacy) {
           // Migration path (F8): today's single token still works for every role, with a nudge.
           log('warn', 'auth.single_token', { hint: 'set TULSA_LIVE_TOKEN, TULSA_MCP_TOKEN and TULSA_ADMIN_TOKEN; see docs/DEPLOYMENT.md' })
@@ -96,6 +102,20 @@ async function main(argv: string[]): Promise<number> {
         const throttle = new AuthThrottle()
         // Filled once the live sessions exist; the HTTP server asks it before deleting a meeting.
         const liveRef: { current?: { isLive(id: string): boolean } } = {}
+        let mcpHandler: Promise<RequestListener> | undefined
+        const mcp = serverMode ? async (req: IncomingMessage, res: ServerResponse) => {
+          mcpHandler ??= import('../mcp/http.ts').then(({ createMcpHttpHandler }) => createMcpHttpHandler({
+            store: app.store,
+            report: app.report,
+            ask: app.ask,
+            onDecision: async (item) => { await app.report.writeMemoryNote(item.meetingId) },
+            token: tokens.mcp,
+            adminToken: tokens.admin,
+            throttle
+          }))
+          const handler = await mcpHandler
+          handler(req, res)
+        } : undefined
         const server = createHttpServer({
           store: app.store,
           ingest: app.ingest,
@@ -105,6 +125,8 @@ async function main(argv: string[]): Promise<number> {
           token: tokens.api,
           adminToken: tokens.admin,
           throttle,
+          mcp,
+          healthRss: serverMode,
           isLive: (id) => liveRef.current?.isLive(id) ?? false
         })
         const { LiveSessions } = await import('../live/session.ts')
@@ -128,15 +150,26 @@ async function main(argv: string[]): Promise<number> {
         server.on('upgrade', (req, socket, head) => {
           if (!live.handleUpgrade(req, socket, head)) socket.destroy()
         })
-        const { host, port } = app.config.bind
-        await new Promise<void>((resolve) => server.listen(port, host, resolve))
+        const { port } = app.config.bind
+        let { host } = app.config.bind
+        if (serverMode && process.env.TULSA_BIND === undefined) {
+          const { isTailscaleIp } = await import('../config/tokens.ts')
+          const { stdout } = await promisify(execFile)('tailscale', ['ip', '-4'], { timeout: 5000 })
+          host = stdout.trim()
+          if (!isTailscaleIp(host)) throw new Error('No Tailscale IPv4 address found')
+        }
+        await new Promise<void>((resolve, reject) => {
+          server.once('error', reject)
+          server.listen(port, host, resolve)
+        })
         log('info', 'http.listening', { host, port })
         await new Promise<void>((resolve) => {
           process.once('SIGINT', resolve)
           process.once('SIGTERM', resolve)
         })
+        const drained = new Promise<void>((resolve) => server.close(() => resolve()))
         await live.close()
-        server.close()
+        await drained
         return 0
       }
       case 'create': {

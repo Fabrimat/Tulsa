@@ -67,6 +67,8 @@ export interface LiveOptions {
 const MAX_FRAME = 64 * 1024
 /** Sockets one address may have open before sending the hello (F16). */
 const MAX_PENDING_PER_ADDRESS = 10
+const MAX_OBSERVERS = 8
+const MAX_OBSERVER_BUFFER = 256 * 1024
 /** Screenshots are bigger than audio frames. */
 const MAX_SCREEN_FRAME = 1024 * 1024
 /** At most one screen description per this interval. */
@@ -179,7 +181,7 @@ export class LiveSessions {
       } catch {
         return fail('invalid hello', 4001)
       }
-      if (msg.type !== 'hello') return fail('hello expected', 4001)
+      if (msg.type !== 'hello' && msg.type !== 'observe') return fail('hello expected', 4001)
       if (!timingSafeEqual(digest(msg.token), digest(this.#o.token.reveal()))) {
         this.#throttle.failure(from)
         return fail('unauthorized', 4003)
@@ -187,7 +189,13 @@ export class LiveSessions {
       this.#throttle.success(from)
       const meeting = this.#o.store.getMeeting(msg.meetingId)
       if (!meeting) return fail('meeting not found', 4004)
-      if (this.#active.has(meeting.id)) return fail('a live session is already running for this meeting', 4009)
+      const active = this.#active.get(meeting.id)
+      if (msg.type === 'observe') {
+        if (!active?.observingAvailable) return fail('no active room', 4004)
+        if (!active.observe(ws)) return fail('too many room observers', 4029)
+        return
+      }
+      if (active) return fail('a live session is already running for this meeting', 4009)
       const max = this.#o.maxSessions ?? 0
       if (max > 0 && this.#active.size >= max) return fail(`too many live sessions (limit ${max})`, 4029)
       if (this.#o.quota?.enabled && this.#o.quota.remaining(meeting.id) <= 0) return fail('disk quota for meeting media is used up', 4029)
@@ -203,6 +211,7 @@ export class LiveSessions {
         .finally(() => undefined)
       ws.on('close', () => {
         const p = session.end().finally(() => {
+          session.closeObservers()
           this.#active.delete(meeting.id)
           this.#ending.delete(p)
         })
@@ -221,6 +230,7 @@ export class LiveSessions {
 }
 
 class LiveSession {
+  readonly #observers = new Set<WebSocket>()
   #stt: StreamingSession | null = null
   #wav: WavWriter | null = null
   #engine: PillEngine | null = null
@@ -285,7 +295,7 @@ class LiveSession {
         this.#screenAuth = authorize({ meeting: m, step: 'screen-describe', location: this.o.screen.location })
       } catch (err) {
         // Screen understanding is optional: the session runs without it.
-        this.send({ type: 'status', message: (err as Error).message })
+        this.#broadcast({ type: 'status', message: (err as Error).message })
       }
     }
 
@@ -322,7 +332,7 @@ class LiveSession {
           // e.g. the meeting was deleted mid-session: the pill is still shown, not stored.
           log('warn', 'live.pill_not_saved', { meetingId: m.id, error: (err as Error).name })
         }
-        this.send({ type: 'pill', pill: p })
+        this.#broadcast({ type: 'pill', pill: p })
       }
     })
     this.#startedAt = Date.now()
@@ -331,7 +341,7 @@ class LiveSession {
       sttAuth,
       {
         onUtterance: (u) => this.#utterance(u),
-        onError: () => this.send({ type: 'status', message: 'speech-to-text reported an error' })
+        onError: () => this.#broadcast({ type: 'status', message: 'speech-to-text reported an error' })
       },
       { layout: this.layout }
     )
@@ -357,8 +367,42 @@ class LiveSession {
     this.ws.on('message', (data, isBinary) => this.#message(data, isBinary))
     if (this.#ended) throw new Error('closed during start')
     this.#started = true
-    this.send({ type: 'ready', meetingId: m.id, startedAt: this.#startedAt })
+    this.#broadcast({ type: 'ready', meetingId: m.id, startedAt: this.#startedAt })
     log('info', 'live.started', { meetingId: m.id, stt: stt.name, model: pillModel.name })
+  }
+
+  get observingAvailable(): boolean {
+    return this.#started && !this.#ended
+  }
+
+  observe(ws: WebSocket): boolean {
+    if (!this.observingAvailable || this.#observers.size >= MAX_OBSERVERS) return false
+    const state: ServerMessage = {
+      type: 'room-state',
+      meetingId: this.meeting.id,
+      startedAt: this.#startedAt,
+      layout: this.layout,
+      names: this.#voiceNames(),
+      onCamera: this.#onCameraNames()
+    }
+    this.#observers.add(ws)
+    ws.once('close', () => this.#observers.delete(ws))
+    ws.once('message', () => ws.close(4001, 'observer is read-only'))
+    ws.send(JSON.stringify(state))
+    return true
+  }
+
+  closeObservers(): void {
+    for (const ws of this.#observers) ws.close(1000, 'room ended')
+  }
+
+  #broadcast(message: ServerMessage): void {
+    this.send(message)
+    for (const ws of this.#observers) {
+      if (ws.readyState !== ws.OPEN) continue
+      if (ws.bufferedAmount > MAX_OBSERVER_BUFFER) ws.terminate()
+      else ws.send(JSON.stringify(message))
+    }
   }
 
   #message(data: RawData, isBinary: boolean): void {
@@ -405,7 +449,7 @@ class LiveSession {
       auth = authorize({ meeting: current, step: 'screen-describe', location: describer.location })
     } catch {
       this.#screenAuth = null
-      this.send({ type: 'status', message: 'screen capture was turned off for this meeting' })
+      this.#broadcast({ type: 'status', message: 'screen capture was turned off for this meeting' })
       return
     }
     const at = Date.now() - this.#startedAt
@@ -422,7 +466,7 @@ class LiveSession {
         this.o.store.saveScreenDescription(this.meeting.id, at + this.#offset * 1000, text)
         this.#pushEvent({ type: 'screen', at: Date.now() - this.#startedAt, description: text })
       })
-      .catch(() => this.send({ type: 'status', message: 'a screen description failed' }))
+      .catch(() => this.#broadcast({ type: 'status', message: 'a screen description failed' }))
       .finally(() => {
         clearTimeout(timer)
         this.#screenBusy = false
@@ -556,7 +600,7 @@ class LiveSession {
   }
 
   #announce(): void {
-    this.send({ type: 'names', names: this.#voiceNames(), onCamera: this.#onCameraNames() })
+    this.#broadcast({ type: 'names', names: this.#voiceNames(), onCamera: this.#onCameraNames() })
   }
 
   #recheck(): void {
@@ -567,7 +611,7 @@ class LiveSession {
       authorize({ meeting: current, step: 'stt', location: this.o.stt.location })
       authorize({ meeting: current, step: 'live-pills', location: this.o.pillModel.location })
     } catch {
-      this.send({ type: 'error', message: 'the meeting settings no longer allow the live session' })
+      this.#broadcast({ type: 'error', message: 'the meeting settings no longer allow the live session' })
       void this.end().finally(() => this.ws.close(4005, 'settings changed'))
     }
   }
@@ -581,7 +625,7 @@ class LiveSession {
     this.#engine.push(e).catch((err: unknown) => {
       if ((err as Error).name === 'BudgetExceededError') {
         this.#pillsPaused = true
-        this.send({ type: 'status', message: 'the pill model budget is spent: pills are paused, the transcript continues' })
+        this.#broadcast({ type: 'status', message: 'the pill model budget is spent: pills are paused, the transcript continues' })
       } else {
         log('warn', 'live.pill_failed', { meetingId: this.meeting.id, error: (err as Error).name })
       }
@@ -594,7 +638,7 @@ class LiveSession {
     const name = u.speaker === MIC_LABEL && this.layout === 'mic-system' ? (this.o.ownerName ?? names[MIC_LABEL]) : names[u.speaker]
     this.#segments.push({ speaker: u.speaker, start: u.start + this.#offset, end: u.end + this.#offset, text: u.text })
     const at = Date.now() - this.#startedAt
-    this.send({ type: 'utterance', at, speaker: u.speaker, name, text: u.text })
+    this.#broadcast({ type: 'utterance', at, speaker: u.speaker, name, text: u.text })
     this.#pushEvent({ type: 'utterance', at, speaker: u.speaker, name, text: u.text })
   }
 
@@ -680,7 +724,7 @@ class LiveSession {
       store.recordProcessing({ meetingId: m.id, step: 'screen-describe', location: this.o.screen.location, detail: `${this.#screenCount} screen(s) described (${this.o.screen.name}), images not kept` })
     }
     const seconds = Math.round(this.#audioBytes / AUDIO_BYTES_PER_SEC)
-    this.send({ type: 'ended', segments: this.#segments.length, pills: this.#pills.length, seconds })
+    this.#broadcast({ type: 'ended', segments: this.#segments.length, pills: this.#pills.length, seconds })
     log('info', 'live.ended', { meetingId: m.id, segments: this.#segments.length, pills: this.#pills.length, seconds })
   }
 }

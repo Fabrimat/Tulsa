@@ -1,3 +1,4 @@
+import { fork } from 'node:child_process'
 import { createRequire } from 'node:module'
 
 /**
@@ -49,6 +50,44 @@ export class SherpaVoiceEmbedder implements VoiceEmbedder {
     stream.inputFinished()
     // Copy out of the native buffer before it can be reused.
     return Float32Array.from(this.#extractor.compute(stream, false))
+  }
+}
+
+/**
+ * Releases the native runtime and embedding model after each embedding. The parent
+ * retains the existing fetch, authorization and matching flow in VoiceprintService.
+ */
+export class ProcessVoiceEmbedder implements VoiceEmbedder {
+  readonly model: string
+
+  readonly #modelPath: string
+
+  constructor(modelPath: string) {
+    this.#modelPath = modelPath
+    this.model = `sherpa-onnx:${modelPath.split('/').pop() ?? modelPath}`
+  }
+
+  embed(samples: Float32Array, sampleRate: number): Promise<Float32Array> {
+    const ext = import.meta.url.endsWith('.ts') ? '.ts' : '.js'
+    const child = fork(new URL(`./voice-worker${ext}`, import.meta.url), [], {
+      serialization: 'advanced',
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      env: { PATH: process.env.PATH }
+    })
+    return new Promise((resolve, reject) => {
+      const failed = () => {
+        child.kill()
+        reject(new Error('local voice embedding process failed'))
+      }
+      child.once('error', failed)
+      child.once('exit', failed)
+      child.once('message', (result: { embedding?: Float32Array }) => {
+        child.kill()
+        if (result.embedding) resolve(result.embedding)
+        else failed()
+      })
+      child.send({ modelPath: this.#modelPath, samples, sampleRate }, (error) => { if (error) failed() })
+    })
   }
 }
 
