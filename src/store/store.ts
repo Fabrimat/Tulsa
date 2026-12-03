@@ -83,6 +83,19 @@ export class Store {
     this.db.close()
   }
 
+  /** Run synchronous policy reads and their dependent writes under one SQLite writer lock. */
+  withWriteTransaction<T>(write: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = write()
+      this.db.exec('COMMIT')
+      return result
+    } catch (err) {
+      this.db.exec('ROLLBACK')
+      throw err
+    }
+  }
+
   #migrate(): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)')
     const row = this.db.prepare('SELECT MAX(version) AS v FROM schema_version').get() as Row | undefined
@@ -170,10 +183,7 @@ export class Store {
   }
 
   updateSettings(id: Id, settings: Partial<ProcessingSettings>): Meeting {
-    // A native client may update another switch through a separate SQLite connection.
-    // Hold the write lock from the read through the privacy cleanup and update.
-    this.db.exec('BEGIN IMMEDIATE')
-    try {
+    return this.withWriteTransaction(() => {
       const m = this.getMeeting(id)
       if (!m) throw new Error(`Meeting ${id} not found`)
       const next = { ...m.settings, ...settings }
@@ -189,12 +199,8 @@ export class Store {
       this.db
         .prepare('UPDATE meetings SET cloud_processing = ?, voiceprints = ?, face_tracking = ?, screen_capture = ? WHERE id = ?')
         .run(Number(next.cloudProcessing), Number(next.voiceprints), Number(next.faceTracking), Number(next.screenCapture), id)
-      this.db.exec('COMMIT')
       return { ...m, settings: next }
-    } catch (err) {
-      this.db.exec('ROLLBACK')
-      throw err
-    }
+    })
   }
 
   /** Deletes a meeting and everything derived from it (transcript, report, items, ledger). */
@@ -257,27 +263,29 @@ export class Store {
   }
 
   recordConsent(meetingId: Id, personId: Id, consent: ConsentState, note?: string): ParticipantNotice {
-    const now = nowIso()
-    this.db
-      .prepare(
-        `INSERT INTO notices (meeting_id, person_id, biometric_consent, consent_recorded_at, note)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (meeting_id, person_id) DO UPDATE SET biometric_consent = excluded.biometric_consent,
-           consent_recorded_at = excluded.consent_recorded_at, note = COALESCE(excluded.note, notices.note)`
-      )
-      .run(meetingId, personId, consent, now, note ?? null)
-    if (consent === 'refused' || consent === 'withdrawn') {
+    return this.withWriteTransaction(() => {
+      const now = nowIso()
       this.db
-        .prepare('UPDATE people SET biometric_opt_out_at = COALESCE(biometric_opt_out_at, ?) WHERE id = ?')
-        .run(now, personId)
-      // Derived biometric results go with the opt-out, in every meeting.
-      this.db.prepare('DELETE FROM face_appearances WHERE person_id = ?').run(personId)
-      this.#forgetBiometricIdentity({ personId })
-    } else if (consent === 'given') {
-      // Explicit re-consent is the only thing that lifts an opt-out.
-      this.db.prepare('UPDATE people SET biometric_opt_out_at = NULL WHERE id = ?').run(personId)
-    }
-    return this.getNotice(meetingId, personId) as ParticipantNotice
+        .prepare(
+          `INSERT INTO notices (meeting_id, person_id, biometric_consent, consent_recorded_at, note)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (meeting_id, person_id) DO UPDATE SET biometric_consent = excluded.biometric_consent,
+             consent_recorded_at = excluded.consent_recorded_at, note = COALESCE(excluded.note, notices.note)`
+        )
+        .run(meetingId, personId, consent, now, note ?? null)
+      if (consent === 'refused' || consent === 'withdrawn') {
+        this.db
+          .prepare('UPDATE people SET biometric_opt_out_at = COALESCE(biometric_opt_out_at, ?) WHERE id = ?')
+          .run(now, personId)
+        // Derived biometric results go with the opt-out, in every meeting.
+        this.db.prepare('DELETE FROM face_appearances WHERE person_id = ?').run(personId)
+        this.#forgetBiometricIdentity({ personId })
+      } else if (consent === 'given') {
+        // Explicit re-consent is the only thing that lifts an opt-out.
+        this.db.prepare('UPDATE people SET biometric_opt_out_at = NULL WHERE id = ?').run(personId)
+      }
+      return this.getNotice(meetingId, personId) as ParticipantNotice
+    })
   }
 
   getNotice(meetingId: Id, personId: Id): ParticipantNotice | undefined {

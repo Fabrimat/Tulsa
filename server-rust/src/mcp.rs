@@ -45,19 +45,24 @@ pub(crate) async fn handle(
         return (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")]).into_response();
     }
     let headers = request.headers();
-    let accept = headers
-        .get(header::ACCEPT)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("");
-    if !accept.contains("application/json") || !accept.contains("text/event-stream") {
+    let accepts = headers.get_all(header::ACCEPT);
+    let accepts_type = |media: &str| {
+        accepts
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .any(|line| line.contains(media))
+    };
+    if !accepts_type("application/json") || !accepts_type("text/event-stream") {
         return error(
             StatusCode::NOT_ACCEPTABLE,
             -32000,
             "Not Acceptable: Client must accept both application/json and text/event-stream",
         );
     }
-    let content_type = headers
-        .get(header::CONTENT_TYPE)
+    let content_types = headers.get_all(header::CONTENT_TYPE);
+    let mut content_types = content_types.iter();
+    let content_type = content_types
+        .next()
         .and_then(|value| value.to_str().ok())
         .unwrap_or("");
     let json_type = content_type.parse::<mime::Mime>().map_or_else(
@@ -72,7 +77,7 @@ pub(crate) async fn handle(
                 .eq_ignore_ascii_case("application/json")
         },
     );
-    if !json_type {
+    if !json_type || content_types.next().is_some() {
         return error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             -32000,
@@ -98,7 +103,9 @@ pub(crate) async fn handle(
         }
         Err(_) => return error(StatusCode::BAD_REQUEST, -32700, "Parse error: Invalid JSON"),
     };
-    let Ok(message) = serde_json::from_slice::<Value>(&bytes) else {
+    let Ok(message) =
+        serde_json::from_slice::<Value>(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes))
+    else {
         return error(StatusCode::BAD_REQUEST, -32700, "Parse error: Invalid JSON");
     };
 
@@ -166,17 +173,19 @@ pub(crate) async fn handle(
             _ => None,
         };
         if let Some(response) = response {
-            if let Some(version) = parts
+            let versions = parts
                 .headers
-                .get("mcp-protocol-version")
-                .and_then(|value| value.to_str().ok())
-                && !VERSIONS.contains(&version)
-            {
+                .get_all("mcp-protocol-version")
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .collect::<Vec<_>>();
+            if !versions.is_empty() && (versions.len() != 1 || !VERSIONS.contains(&versions[0])) {
                 return error(
                     StatusCode::BAD_REQUEST,
                     -32000,
                     format!(
-                        "Bad Request: Unsupported protocol version: {version} (supported versions: {})",
+                        "Bad Request: Unsupported protocol version: {} (supported versions: {})",
+                        versions.join(", "),
                         VERSIONS.join(", ")
                     ),
                 );

@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { request as httpRequest } from 'node:http'
 import { createConnection, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -294,6 +295,23 @@ async function runContract(server) {
     assert.equal(rejected.status, status)
     assert.equal((await rejected.json()).error.code, code)
   }
+  const pingBody = JSON.stringify({ jsonrpc: '2.0', id: 702, method: 'ping' })
+  const rawMcp = (headers, body = pingBody) => new Promise((resolve, reject) => {
+    const request = httpRequest(server.base + '/mcp', {
+      method: 'POST', signal: deadline(),
+      headers: ['Host', new globalThis.URL(server.base).host, 'Authorization', `Bearer ${tokens.mcp}`, 'Content-Length', String(Buffer.byteLength(body)), ...headers]
+    }, (response) => {
+      response.resume()
+      response.once('end', () => resolve(response.statusCode))
+      response.once('error', reject)
+    })
+    request.once('error', reject)
+    request.end(body)
+  })
+  const acceptFields = ['Accept', 'application/json', 'Accept', 'text/event-stream']
+  assert.equal(await rawMcp([...acceptFields, 'Content-Type', 'application/json']), 200)
+  assert.equal(await rawMcp([...acceptFields, 'Content-Type', 'application/json', 'Content-Type', 'text/plain']), 415)
+  assert.equal(await rawMcp([...acceptFields, 'Content-Type', 'application/json'], '\ufeff' + pingBody), 200)
   const readTools = (await rpc('mcp', 'tools/list')).result.tools.map(({ name }) => name)
   const adminTools = (await rpc('admin', 'tools/list')).result.tools.map(({ name }) => name)
   for (const name of ['list_meetings', 'get_meeting', 'action_items', 'people']) {

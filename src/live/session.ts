@@ -4,7 +4,7 @@ import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { join } from 'node:path'
 import { WebSocketServer, type WebSocket, type RawData } from 'ws'
-import type { Id, Meeting, MeetingStatus, Transcript, TranscriptSegment } from '../domain/types.ts'
+import type { Id, Meeting, MeetingStatus, TranscriptSegment } from '../domain/types.ts'
 import { authorize, ProcessingNotAllowedError, type Authorization } from '../privacy/policy.ts'
 import type { Store } from '../store/store.ts'
 import { MIC_LABEL } from '../stt/provider.ts'
@@ -270,7 +270,6 @@ class LiveSession {
   #lastFaceFrameAt = -Infinity
   /** Seconds of audio from earlier sessions of this meeting (reconnects). */
   #offset = 0
-  #previous: Transcript | null = null
   #durationTimer: NodeJS.Timeout | null = null
   #policyTimer: NodeJS.Timeout | null = null
 
@@ -346,7 +345,6 @@ class LiveSession {
     if (previous && (previous.layout ?? 'mic-system') !== this.layout) {
       throw new ProcessingNotAllowedError(m.id, 'stt', `this meeting was recorded live as ${previous.layout ?? 'mic-system'}; reconnect with the same audio mode`)
     }
-    this.#previous = previous ?? null
     // Room: only the room microphone is kept (mono). Laptop: mic and system audio (stereo).
     this.#wav = new WavWriter(join(dir, LIVE_WAV), LIVE_SAMPLE_RATE, this.layout === 'room' ? 1 : LIVE_CHANNELS)
     await this.#wav.open()
@@ -450,17 +448,24 @@ class LiveSession {
     } else if (msg.type === 'feedback') this.o.store.updateLivePill(this.meeting.id, msg.pillId, { useful: msg.useful })
   }
 
+  #authorizeScreen(describer: ScreenDescriber): Authorization | null {
+    const current = this.o.store.getMeeting(this.meeting.id)
+    if (!current) return null
+    try {
+      return authorize({ meeting: current, step: 'screen-describe', location: describer.location })
+    } catch (err) {
+      if (!(err instanceof ProcessingNotAllowedError)) throw err
+      return null
+    }
+  }
+
   /** A changed-screen JPEG: described (cloud) at most every 5 s, one at a time; never stored. */
   #screen(jpeg: Buffer): void {
     const describer = this.o.screen
     if (!describer || !this.#screenAuth || !isJpeg(jpeg)) return
     // Re-check the switches for every frame: turning screen capture off takes effect at once.
-    let auth: Authorization
-    try {
-      const current = this.o.store.getMeeting(this.meeting.id)
-      if (!current) return
-      auth = authorize({ meeting: current, step: 'screen-describe', location: describer.location })
-    } catch {
+    const auth = this.#authorizeScreen(describer)
+    if (!auth) {
       this.#screenAuth = null
       this.send({ type: 'status', message: 'screen capture was turned off for this meeting' })
       return
@@ -475,8 +480,13 @@ class LiveSession {
       .describe(auth, Buffer.from(jpeg), ctrl.signal)
       .then((text) => {
         if (!text || this.#ended) return
+        const saved = this.o.store.withWriteTransaction(() => {
+          if (!this.#authorizeScreen(describer)) return false
+          this.o.store.saveScreenDescription(this.meeting.id, at + this.#offset * 1000, text)
+          return true
+        })
+        if (!saved) return
         this.#screenCount++
-        this.o.store.saveScreenDescription(this.meeting.id, at + this.#offset * 1000, text)
         this.#pushEvent({ type: 'screen', at: Date.now() - this.#startedAt, description: text })
       })
       .catch(() => this.send({ type: 'status', message: 'a screen description failed' }))
@@ -557,11 +567,15 @@ class LiveSession {
               // Not allowed right now: nothing ran, and the batch is deleted below anyway.
             }
             // The analysis took time: only write people still eligible right now.
-            const eligible = new Set(this.#eligible('face-track'))
-            // Track labels restart at F1 in every batch: tag each with its start time to keep them apart.
-            const seen = found.filter((s) => eligible.has(s.personId)).map((s) => ({ ...s, track: `${s.track}@${Math.round(s.start)}s` }))
+            if (!found.length) return
+            const seen = this.o.store.withWriteTransaction(() => {
+              const eligible = new Set(this.#eligible('face-track'))
+              // Track labels restart at F1 in every batch: tag each with its start time to keep them apart.
+              const rows = found.filter((s) => eligible.has(s.personId)).map((s) => ({ ...s, track: `${s.track}@${Math.round(s.start)}s` }))
+              if (rows.length) this.o.store.addFaceAppearances(m.id, rows)
+              return rows
+            })
             if (seen.length) {
-              this.o.store.addFaceAppearances(m.id, seen)
               for (const s of seen) this.#onCamera.set(s.personId, s.name)
               this.#announce()
             }
@@ -715,29 +729,34 @@ class LiveSession {
     if (!store.getMeeting(m.id)) return // deleted during the session: nothing to attach to
     if (this.#wav && this.#wav.bytes === 0) await rm(this.#wav.path, { force: true }).catch(() => undefined)
     if (this.#segments.length > 0) {
-      // A reconnect continues the meeting: earlier segments are kept, new ones follow them.
-      // Re-read what is stored now (not the copy from the start): an opt-out or switch-off during
-      // the session has already removed names, and they must not come back.
-      const stored = store.getTranscript(m.id) ?? this.#previous
-      const segments = [...(stored?.segments ?? []), ...this.#segments].sort((a, b) => a.start - b.start)
-      const eligible = new Set(this.#eligible('voiceprint-match'))
-      const earlierVoice = Object.entries(stored?.voiceMatches ?? {}).filter(([, pid]) => eligible.has(pid))
-      const earlierVoiceLabels = new Set(Object.keys(stored?.voiceMatches ?? {}))
-      const earlierNames = Object.fromEntries(
-        Object.entries(stored?.speakerNames ?? {}).filter(([label]) => !earlierVoiceLabels.has(label) || earlierVoice.some(([l]) => l === label))
-      )
-      store.saveTranscript({
-        meetingId: m.id,
-        segments,
-        speakerNames: { ...earlierNames, ...(this.o.ownerName && this.layout === 'mic-system' ? { [MIC_LABEL]: this.o.ownerName } : {}), ...this.#voiceNames() },
-        // Provenance, so an opt-out or switch-off can remove these names later.
-        voiceMatches: { ...Object.fromEntries(earlierVoice), ...Object.fromEntries([...this.#voiceMatches()].map(([l, v]) => [l, v.personId])) },
-        producedBy: `stt:${this.o.stt.name}`,
-        layout: this.layout,
-        audioFile: LIVE_WAV,
-        createdAt: nowIso()
+      store.withWriteTransaction(() => {
+        // Merge with the current transcript so a reconnect preserves concurrent identity cleanup.
+        const stored = store.getTranscript(m.id)
+        const segments = [...(stored?.segments ?? []), ...this.#segments].sort((a, b) => a.start - b.start)
+        const eligible = new Set(this.#eligible('voiceprint-match'))
+        const currentVoice = [...this.#voice].filter(([, match]) => eligible.has(match.personId))
+        const previousVoice = new Map(Object.entries(stored?.voiceMatches ?? {}))
+        const earlierVoice = new Map([...previousVoice].filter(([, personId]) => eligible.has(personId)))
+        const earlierNames = Object.fromEntries(
+          Object.entries(stored?.speakerNames ?? {}).filter(([label]) => !previousVoice.has(label) || earlierVoice.has(label))
+        )
+        store.saveTranscript({
+          meetingId: m.id,
+          segments,
+          speakerNames: {
+            ...earlierNames,
+            ...(this.o.ownerName && this.layout === 'mic-system' ? { [MIC_LABEL]: this.o.ownerName } : {}),
+            ...Object.fromEntries(currentVoice.map(([label, match]) => [label, match.name]))
+          },
+          // Provenance, so an opt-out or switch-off can remove these names later.
+          voiceMatches: { ...Object.fromEntries(earlierVoice), ...Object.fromEntries(currentVoice.map(([l, v]) => [l, v.personId])) },
+          producedBy: `stt:${this.o.stt.name}`,
+          layout: this.layout,
+          audioFile: LIVE_WAV,
+          createdAt: nowIso()
+        })
+        store.setMeetingStatus(m.id, 'transcribed')
       })
-      store.setMeetingStatus(m.id, 'transcribed')
     } else this.#restoreStatus()
     if (this.#engine) {
       store.recordProcessing({
