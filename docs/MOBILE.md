@@ -46,7 +46,8 @@ Pro uses a 13 × 13 Glyph Matrix instead. Both SDKs are distributed in one AAR.
 
 Declare `com.nothing.ketchum.permission.ENABLE` and application metadata named
 `NothingKey`. Nothing documents an API key exemption when targeting Android 16
-or later. Tulsa targets API 36, so no Nothing account or private key is planned.
+or later. Tulsa targets API 36 and sets a non-secret manifest value for SDK
+compatibility. No Nothing account or private key is needed for this target.
 For the SDK's debug route, use `NothingKey=test` and enable debugging with
 `adb shell settings put global nt_glyph_interface_debug_enable 1`. The device
 disables this setting after 48 hours.

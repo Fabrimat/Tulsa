@@ -14,6 +14,12 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+        manifestPlaceholders["nothingKey"] = "unkeyed"
+    }
+    buildTypes {
+        debug {
+            manifestPlaceholders["nothingKey"] = "test"
+        }
     }
     buildFeatures { compose = true }
     compileOptions {
