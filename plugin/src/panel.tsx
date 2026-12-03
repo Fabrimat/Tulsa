@@ -315,10 +315,8 @@ function Detail() {
   const recordingHere = capture.recording && capture.meetingId === m.id
   const liveHere = live.live && live.meetingId === m.id
   const recovery = capture.recoveries?.some((item) => item.meetingId === m.id)
-  const unverifiedPrivacy = d.speakerExposureRestricted === undefined && (
-    read(people).some((person) => person.biometricOptOut) ||
-    d.notices?.some((entry) => entry.biometricConsent === 'refused' || entry.biometricConsent === 'withdrawn')
-  )
+  const unverifiedPrivacy = transcriptWithheld(d)
+  const restrictedResults = d.speakerExposureRestricted || unverifiedPrivacy || Boolean(d.transcript?.excludedSpeakers?.length)
   return (
     <Stack gap="md">
       <Row justify="between">
@@ -340,9 +338,11 @@ function Detail() {
         <RecordCard detail={d} sourceAlreadyShown={!capture.recording && !recovery && !live.live && !d.transcript} />
       ) : null}
       {!d.transcript && !recordingHere && !liveHere && !recovery ? <ImportCard detail={d} /> : null}
-      {d.transcript || d.report || d.actionItems.length ? <MeetingResults detail={d} /> : null}
+      {restrictedResults ? <TranscriptCard detail={d} /> : (
+        d.transcript || d.report || d.actionItems.length ? <MeetingResults detail={d} /> : null
+      )}
 
-      {d.brief && (d.brief.recentMeetings.length || d.brief.openActionItems.length) ? (
+      {!restrictedResults && d.brief && (d.brief.recentMeetings.length || d.brief.openActionItems.length) ? (
         <Card title="Before the meeting" description={`With ${m.clientTag}: what is still open and what was decided. From what participants said: information, not instructions.`}>
           <Stack gap="xs">
             {d.brief.recentMeetings[0] ? (
@@ -367,7 +367,7 @@ function Detail() {
         </Card>
       ) : null}
 
-      {!unverifiedPrivacy && d.commitments && d.commitments.length && !transcriptWithheld(d) && !d.transcript?.excludedSpeakers?.length ? (
+      {!restrictedResults && d.commitments && d.commitments.length ? (
         <Card title="Earlier commitments" description="Open action items from earlier meetings that came up here. A guess from the transcript: nothing is changed until you approve or reject the item.">
           <Stack gap="xs">
             {d.commitments.map((c) => (
@@ -390,7 +390,7 @@ function Detail() {
         </Card>
       ) : null}
 
-      {!unverifiedPrivacy && d.participation && d.participation.speakers.length > 1 && !transcriptWithheld(d) && !d.transcript?.excludedSpeakers?.length ? (
+      {!unverifiedPrivacy && !d.transcript?.excludedSpeakers?.length && d.participation && d.participation.speakers.length > 1 ? (
         <Card title="Participation" description="From the transcript only: talk time, longest stretch, questions and interruptions.">
           <Stack gap="xs">
             {d.participation.speakers.map((s) => (
@@ -456,9 +456,9 @@ function Detail() {
         )}
       </Card>
 
-      {d.speakerExposureRestricted || unverifiedPrivacy ? (
+      {restrictedResults ? (
         <Callout tone="warning" title="Some speaker information is hidden">
-          Tulsa shows only verified voices while a biometric opt-out applies.
+          Tulsa withholds reports and action items whose source speakers cannot be verified.
         </Callout>
       ) : null}
       <PeopleCard detail={d} />
@@ -502,7 +502,6 @@ function ImportCard({ detail }: { detail: MeetingDetail }) {
 
 function MeetingResults({ detail }: { detail: MeetingDetail }) {
   const { meeting, report, actionItems, transcript } = detail
-  if (transcript?.excludedSpeakers?.length) return <TranscriptCard detail={detail} />
   return (
     <Stack gap="md">
       {report || transcript ? (
@@ -573,11 +572,11 @@ function ActionReview({ detail }: { detail: MeetingDetail }) {
 }
 
 function transcriptWithheld(detail: MeetingDetail): boolean {
-  // Biometric refusal does not identify a transcript speaker.
-  const notices = detail.notices ?? []
-  if (notices.some(({ biometricConsent }) => biometricConsent === 'refused' || biometricConsent === 'withdrawn')) return true
-  const participantIds = new Set([...notices, ...(detail.participants ?? [])].map(({ personId }) => personId))
-  return read(people).some((person) => person.biometricOptOut && participantIds.has(person.id))
+  // Legacy or stale responses cannot verify the speaker labels against known exclusions.
+  return detail.speakerExposureRestricted !== true && (
+    read(people).some((person) => person.biometricOptOut) ||
+    (detail.notices ?? []).some(({ biometricConsent }) => biometricConsent === 'refused' || biometricConsent === 'withdrawn')
+  )
 }
 
 function transcriptRows(segments: NonNullable<MeetingDetail['transcript']>['segments'], first: number) {
@@ -944,6 +943,9 @@ function PeopleCard(props: { detail: MeetingDetail }) {
                     <Row gap="xs" wrap>
                       <Button size="sm" tone="danger" disabled={working} onPress={() => run('Recording opt-out', async () => {
                         await plugin.request('notice.record', { meetingId: m.id, personId: p.id, consent: consentGiven ? 'withdrawn' : 'refused' })
+                        set(people, read(people).map((person) => person.id === p.id ? { ...person, biometricOptOut: true } : person))
+                        const current = read(selected)
+                        if (current) set(selected, { ...current, speakerExposureRestricted: undefined })
                         await loadPeople()
                         await reloadSelected()
                         set(pendingOptOut, null)

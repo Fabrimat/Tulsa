@@ -28,7 +28,14 @@ const requests = {
   'meetings.list': { meetings: rows },
   'meeting.get': () => ({
     meeting: rows[0], notices, actionItems: [], processing: [], report: null,
-    transcript: { producedBy: 'local', segments: [{ speaker: 'S1' }, { speaker: 'S2' }], speakerNames: { S1: 'Mina Chen', S2: 'Avery Ford' } }
+    transcript: {
+      producedBy: 'local',
+      segments: [
+        { speaker: 'S1', start: 0, end: 4, text: 'The synthetic meeting starts here.' },
+        { speaker: 'S2', start: 5, end: 9, text: 'The synthetic meeting continues.' }
+      ],
+      speakerNames: { S1: 'Mina Chen', S2: 'Avery Ford' }
+    }
   }),
   'people.list': { people }
 }
@@ -144,10 +151,23 @@ assert.doesNotMatch(emptyRetry.html('light'), /No meetings yet|Retry connection/
 await emptyRetry.press('Retry meetings')
 assert.match(emptyRetry.html('light'), /No meetings yet/)
 
+const legacyReport = { summary: 'Synthetic hidden summary', decisions: [] }
+const legacyActions = [{ text: 'Synthetic hidden task', status: 'proposed' }]
 const legacyDetail = await createPreview(root, {
   ...requests,
   'meeting.get': () => ({
     ...requests['meeting.get'](),
+    report: legacyReport,
+    actionItems: legacyActions,
+    brief: {
+      recentMeetings: [],
+      openActionItems: [{ text: 'Synthetic hidden history', status: 'proposed' }],
+      recentDecisions: []
+    },
+    transcript: {
+      producedBy: 'local',
+      segments: [{ speaker: 'S2', start: 5, end: 9, text: 'Synthetic hidden utterance' }]
+    },
     participation: {
       durationSeconds: 100,
       speakers: [
@@ -159,4 +179,42 @@ const legacyDetail = await createPreview(root, {
 })
 await legacyDetail.press('Studio planning')
 assert.match(legacyDetail.html('light'), /Some speaker information is hidden/)
-assert.doesNotMatch(legacyDetail.html('light'), /40%|longest 22 s/)
+assert.doesNotMatch(legacyDetail.html('light'), /40%|longest 22 s|Synthetic hidden|Show transcript|Rewrite report/)
+
+const restrictedDetail = await createPreview(root, {
+  ...requests,
+  'meeting.get': () => ({
+    ...requests['meeting.get'](),
+    speakerExposureRestricted: true,
+    report: legacyReport,
+    actionItems: legacyActions,
+    transcript: {
+      producedBy: 'local',
+      segments: [{ speaker: 'S1', start: 0, end: 5, text: 'Synthetic verified utterance' }]
+    }
+  })
+})
+await restrictedDetail.press('Studio planning')
+await restrictedDetail.press('Show transcript')
+assert.match(restrictedDetail.html('light'), /Synthetic verified utterance/)
+assert.doesNotMatch(restrictedDetail.html('light'), /Synthetic hidden|Rewrite report/)
+
+let exclusionRecorded = false
+const failedExclusionRefresh = await createPreview(root, {
+  ...requests,
+  'meeting.get': () => ({ ...requests['meeting.get'](), speakerExposureRestricted: false, report: legacyReport, actionItems: legacyActions }),
+  'people.list': () => {
+    if (exclusionRecorded) throw new Error('Synthetic roster refresh failure')
+    return { people: people.filter((person) => !person.biometricOptOut) }
+  },
+  'notice.record': () => {
+    exclusionRecorded = true
+    return { ok: true }
+  }
+})
+await failedExclusionRefresh.press('Studio planning')
+assert.match(failedExclusionRefresh.html('light'), /Synthetic hidden summary/)
+await failedExclusionRefresh.press('Record withdrawal')
+await failedExclusionRefresh.press('Confirm exclusion')
+assert.match(failedExclusionRefresh.html('light'), /Synthetic roster refresh failure/)
+assert.doesNotMatch(failedExclusionRefresh.html('light'), /Synthetic hidden|Show transcript|Rewrite report/)

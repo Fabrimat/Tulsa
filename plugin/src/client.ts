@@ -68,6 +68,7 @@ export interface MeetingDetail {
     signal: 'maybe-done' | 'slipping' | 'mentioned'
     evidence: { at: number; speaker: string; text: string }
   }[]
+  /** Tulsa filtered speaker attribution and withheld derived results due to an opt-out. */
   speakerExposureRestricted?: boolean
   /** Talk time per speaker, from the transcript (computed by Tulsa on each request). */
   participation?: {
