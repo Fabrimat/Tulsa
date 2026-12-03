@@ -17,6 +17,7 @@ import { OpenAIPillModel } from './live/openai-pill-model.ts'
 import { OpenAIClient } from './llm/openai.ts'
 import { DeepgramStreaming, FakeStreamingStt, type StreamingStt } from './live/streaming-stt.ts'
 import { OpenAIStreaming } from './live/openai-streaming.ts'
+import { ElevenLabsStreaming } from './live/elevenlabs-streaming.ts'
 import { type ScreenDescriber } from './live/screen-describer.ts'
 import { Store } from './store/store.ts'
 import { createSttProvider } from './stt/index.ts'
@@ -92,6 +93,10 @@ export function createApp(
 
 /** Live speech-to-text on OpenAI when chosen; undefined leaves the Deepgram/fake choice. */
 function createLiveStt(config: TulsaConfig): StreamingStt | undefined {
+  const el = config.stt.elevenlabs
+  if (config.stt.liveProvider === 'elevenlabs' && el.apiKey) {
+    return new ElevenLabsStreaming({ apiKey: el.apiKey, baseUrl: el.baseUrl, zeroRetention: el.zeroRetention, model: el.liveModel, language: config.liveLanguage })
+  }
   if (config.stt.liveProvider !== 'openai' || !config.openai.apiKey) return undefined
   return new OpenAIStreaming({ apiKey: config.openai.apiKey, model: config.stt.openaiLiveModel, language: config.liveLanguage })
 }

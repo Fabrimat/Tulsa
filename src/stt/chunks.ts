@@ -57,3 +57,25 @@ export function clip(samples: Float32Array, fromSec: number, toSec: number): Buf
   const b = Math.min(samples.length, Math.floor(toSec * CHUNK_RATE))
   return encodeWav({ sampleRate: CHUNK_RATE, channels: [samples.slice(a, b)] })
 }
+
+/** Float samples (-1..1) as 16-bit PCM. */
+export function toPcm16(samples: Float32Array): Buffer {
+  const b = Buffer.alloc(samples.length * 2)
+  for (let i = 0; i < samples.length; i++) b.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round((samples[i] ?? 0) * 32767))), i * 2)
+  return b
+}
+
+/**
+ * Writes one channel (or the mix) of a stored WAV as a whole mono 16 kHz WAV file, reading 10
+ * minutes at a time. For providers that take long files but transcribe one channel per request.
+ */
+export async function writeMonoWav(srcPath: string, pick: ChannelPick, outPath: string): Promise<void> {
+  const { WavWriter } = await import('../live/wav-writer.ts')
+  const w = new WavWriter(outPath, CHUNK_RATE, 1)
+  await w.open()
+  try {
+    for await (const c of wavChunks(srcPath, pick, 600)) w.write(toPcm16(c.samples))
+  } finally {
+    await w.close()
+  }
+}

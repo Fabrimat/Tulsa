@@ -1,6 +1,7 @@
 import type { TulsaConfig } from '../config/config.ts'
 import { DeepgramProvider } from './deepgram.ts'
 import { FakeSttProvider } from './fake.ts'
+import { ElevenLabsSttProvider } from './elevenlabs.ts'
 import { OpenAISttProvider } from './openai.ts'
 import { SttError, type SttProvider } from './provider.ts'
 
@@ -13,6 +14,11 @@ export function createSttProvider(config: TulsaConfig): SttProvider {
   if (config.stt.provider === 'openai') {
     if (!config.openai.apiKey) return missing('openai', 'cloud:openai', 'OPENAI_API_KEY is not set')
     return new OpenAISttProvider({ apiKey: config.openai.apiKey, model: config.stt.openaiModel })
+  }
+  if (config.stt.provider === 'elevenlabs') {
+    const el = config.stt.elevenlabs
+    if (!el.apiKey) return missing('elevenlabs', 'cloud:elevenlabs', 'ELEVENLABS_API_KEY is not set')
+    return new ElevenLabsSttProvider({ apiKey: el.apiKey, baseUrl: el.baseUrl, zeroRetention: el.zeroRetention, model: el.model, language: config.liveLanguage })
   }
   if (!config.stt.deepgramKey) {
     return {

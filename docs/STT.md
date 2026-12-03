@@ -55,3 +55,25 @@ How Tulsa uses it:
 Bottom line: OpenAI makes Tulsa usable with only an OpenAI key, but live
 speaker separation and the diarization model's future (deprecated) are real
 limits.
+
+## ElevenLabs Scribe
+
+| | Files | Live |
+| --- | --- | --- |
+| Model (default) | `scribe_v3` (`TULSA_ELEVENLABS_STT_MODEL`) | `scribe_v3_live` (`TULSA_ELEVENLABS_LIVE_MODEL`) |
+| Speaker labels | Yes, up to 32 speakers | Yes (`diarize=true`, only on `scribe_v3_live`) |
+| Timestamps | Per word (or per character) | Per word (`include_timestamps`) |
+| Limits | 5 GB, 15 h per file: a meeting goes whole, with consistent labels | Server VAD commits; mono PCM 16 kHz |
+| Latency | | "~150 ms" median to a committed transcript (Scribe v2 Realtime, without network); no figure for v3 Live |
+| Languages | 90+, with Italian, English and Dutch in the "Excellent (≤ 5% WER)" band (Scribe v2 table) | 90+ |
+| Price (ElevenLabs API pricing, 2026-12-03) | $0.20/h | $0.22/h |
+| EU, retention | EU residency (`api.eu.residency.elevenlabs.io`) and zero retention (`enable_logging=false`) are **Enterprise only**. Otherwise default retention applies; the page I read doesn't state for how long | Same |
+
+How Tulsa uses it:
+- **Laptop layout:** the two channels go as two mono files (or two live
+  sessions). The mic is not diarized (M1), the system audio is (S1, S2...).
+  Scribe's own multichannel mode would treat each channel as one speaker and
+  bill each channel in full.
+- **Room and uploads:** one diarized request (or session).
+- Settings: `ELEVENLABS_API_KEY`, `ELEVENLABS_BASE_URL` (EU residency) and
+  `ELEVENLABS_ZERO_RETENTION=1`, the last two only with an Enterprise account.

@@ -12,7 +12,7 @@ import { checkBindHost, resolveTokens, type TokenSet } from './tokens.ts'
 /** The functions that call a language model, besides live pills (which have their own keys). */
 export type LlmFunction = 'report' | 'ask' | 'screen'
 
-export type SttProviderName = 'deepgram' | 'openai' | 'fake'
+export type SttProviderName = 'deepgram' | 'openai' | 'elevenlabs' | 'fake'
 
 const EnvSchema = z.object({
   TULSA_DATA_DIR: z.string().optional(),
@@ -24,9 +24,15 @@ const EnvSchema = z.object({
   TULSA_MCP_TOKEN: z.string().optional(),
   TULSA_ADMIN_TOKEN: z.string().optional(),
   TULSA_TEMPLATE_KEY: z.string().optional(),
-  TULSA_STT_PROVIDER: z.enum(['deepgram', 'openai', 'fake']).default('deepgram'),
+  TULSA_STT_PROVIDER: z.enum(['deepgram', 'openai', 'elevenlabs', 'fake']).default('deepgram'),
   // Live speech-to-text. Unset: the same provider as files.
-  TULSA_LIVE_STT_PROVIDER: z.enum(['deepgram', 'openai', 'fake']).optional(),
+  TULSA_LIVE_STT_PROVIDER: z.enum(['deepgram', 'openai', 'elevenlabs', 'fake']).optional(),
+  ELEVENLABS_API_KEY: z.string().optional(),
+  // https://api.eu.residency.elevenlabs.io keeps storage in the EU (an ElevenLabs Enterprise feature).
+  ELEVENLABS_BASE_URL: z.string().url().default('https://api.elevenlabs.io'),
+  ELEVENLABS_ZERO_RETENTION: z.enum(['0', '1']).default('0'),
+  TULSA_ELEVENLABS_STT_MODEL: z.string().optional(),
+  TULSA_ELEVENLABS_LIVE_MODEL: z.string().optional(),
   TULSA_OPENAI_STT_MODEL: z.string().optional(),
   TULSA_OPENAI_LIVE_STT_MODEL: z.string().optional(),
   TULSA_LLM_PROVIDER: z.enum(['anthropic', 'openai', 'fake']).default('anthropic'),
@@ -83,6 +89,7 @@ export interface TulsaConfig {
     deepgramBaseUrl: string
     openaiModel?: string
     openaiLiveModel?: string
+    elevenlabs: { apiKey?: Secret; baseUrl: string; zeroRetention: boolean; model?: string; liveModel?: string }
   }
   llm: { provider: 'anthropic' | 'openai' | 'fake'; anthropicKey?: Secret; model?: string }
   /** OpenAI: the user's choice for live pills (GPT-6 Luna) and an optional report provider. */
@@ -150,6 +157,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TulsaConfig {
       liveProvider: e.TULSA_LIVE_STT_PROVIDER ?? e.TULSA_STT_PROVIDER,
       openaiModel: e.TULSA_OPENAI_STT_MODEL,
       openaiLiveModel: e.TULSA_OPENAI_LIVE_STT_MODEL,
+      elevenlabs: {
+        apiKey: secret(e.ELEVENLABS_API_KEY),
+        baseUrl: e.ELEVENLABS_BASE_URL,
+        zeroRetention: e.ELEVENLABS_ZERO_RETENTION === '1',
+        model: e.TULSA_ELEVENLABS_STT_MODEL,
+        liveModel: e.TULSA_ELEVENLABS_LIVE_MODEL
+      },
       deepgramKey: secret(e.DEEPGRAM_API_KEY),
       deepgramBaseUrl: e.DEEPGRAM_BASE_URL
     },
