@@ -43,4 +43,21 @@ describe('live room roster projection', () => {
       { label: 'Voice 1', state: 'excluded' }, { label: 'Voice 2', state: 'excluded' }, { label: 'Voice 3', state: 'unverified' }
     ])
   })
+
+  it.each([['Voice 1', 'Voice 2'], ['Voice 2', 'Voice 1']])('withholds overlapping excerpts after merging %s into %s', (source, target) => {
+    const roster = new RoomRoster()
+    roster.receive({ speaker: 'a', start: 0, end: 4, text: 'First overlapping fixture', speakerAttributed: true })
+    roster.receive({ speaker: 'b', start: 3, end: 6, text: 'Second overlapping fixture', speakerAttributed: true })
+    const matches = new Map([['a', ada], ['b', ada]])
+    expect(roster.snapshot(matches, matches, new Set(), true).every((voice) => !('excerpt' in voice))).toBe(true)
+
+    expect(roster.merge(source, target, matches)).toBe(true)
+    const merged = roster.snapshot(matches, matches, new Set(), true)
+    expect(merged).toHaveLength(1)
+    expect(merged[0]).toMatchObject({ label: target, latest: true })
+    expect(merged[0]).not.toHaveProperty('excerpt')
+
+    roster.receive({ speaker: 'b', start: 7, end: 8, text: 'Uncontested fixture', speakerAttributed: true })
+    expect(roster.snapshot(matches, matches, new Set(), true)[0]).toMatchObject({ label: target, excerpt: 'Uncontested fixture' })
+  })
 })

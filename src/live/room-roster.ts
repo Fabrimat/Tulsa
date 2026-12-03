@@ -82,15 +82,16 @@ export class RoomRoster {
       if (!person || person !== matches.get(target)?.personId) this.#merged.delete(speaker)
     }
     const group = (speaker: string) => this.#merged.get(speaker) ?? speaker
-    const shownTurns = this.#turns
-      .filter((turn) => matches.has(turn.speaker))
+    const matchedTurns = this.#turns.filter((turn) => matches.has(turn.speaker))
+    const shownTurns = matchedTurns
       .map((turn) => ({ ...turn, speaker: group(turn.speaker) }))
     const stats = new Map(participation({ segments: shownTurns, speakerNames: {} }).speakers.map((voice) => [voice.speaker, voice]))
     const excerptsAllowed = allowExcerpts && !this.#unattributed &&
       [...this.#speakers.keys()].every((speaker) => matches.has(speaker))
     const latestBySpeaker = new Map<string, LiveUtterance>()
-    for (const turn of shownTurns) {
-      if ((latestBySpeaker.get(turn.speaker)?.end ?? -Infinity) <= turn.end) latestBySpeaker.set(turn.speaker, turn)
+    for (const turn of matchedTurns) {
+      const speaker = group(turn.speaker)
+      if ((latestBySpeaker.get(speaker)?.end ?? -Infinity) <= turn.end) latestBySpeaker.set(speaker, turn)
     }
     const latest = [...latestBySpeaker.values()].reduce<LiveUtterance | undefined>(
       (last, turn) => !last || turn.end >= last.end ? turn : last, undefined
@@ -109,12 +110,14 @@ export class RoomRoster {
         .filter(([other]) => other !== speaker && !this.#merged.has(other) && matches.get(other)?.personId === match.personId)
         .map(([, value]) => value)
       const recent = latestBySpeaker.get(speaker)
-      const overlap = recent && shownTurns.some((turn) => turn.speaker !== speaker && turn.start < recent.end && turn.end > recent.start)
-      const excerpt = excerptsAllowed && !overlap ? recent?.text.trim().slice(0, 360) : undefined
+      // Display grouping must not erase the provider's evidence of overlapping voices.
+      const excerpt = excerptsAllowed && recent &&
+        !this.#turns.some((turn) => turn.speaker !== recent.speaker && turn.start < recent.end && turn.end > recent.start)
+        ? recent.text.trim().slice(0, 360) : undefined
       const alias = this.#names.get(speaker)
       voices.push({
         label, state: 'matched', name: match.name, matchScore: match.score,
-        latest: latest?.speaker === speaker, turns: totals.turns, share: totals.share,
+        latest: latest !== undefined && group(latest.speaker) === speaker, turns: totals.turns, share: totals.share,
         overlappingStarts: totals.interruptions,
         ...(alias ? { alias } : {}),
         ...(targets.length ? { mergeTargets: targets } : {}),
