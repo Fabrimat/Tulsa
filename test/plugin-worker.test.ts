@@ -99,7 +99,7 @@ afterAll(async () => {
 /** An executable "ffmpeg" that runs one of the fixtures with this Node. */
 function fakeFfmpeg(fixture: string): string {
   const path = join(dir, `ffmpeg-${fixture}`)
-  writeFileSync(path, `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dirname, 'fixtures', fixture)}"\n`)
+  writeFileSync(path, `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dirname, 'fixtures', fixture)}" "$@"\n`)
   chmodSync(path, 0o755)
   return path
 }
@@ -149,6 +149,25 @@ describe('plugin worker', () => {
     await o.call('tulsa.configure', { token: 'x'.repeat(32) })
     await expect(o.call('meetings.list')).rejects.toMatchObject({ code: 'unauthorized' })
     await o.call('tulsa.configure', { token: TOKEN })
+  })
+
+  it.skipIf(process.platform === 'win32')('retries a saved room recording with its original layout', async () => {
+    const meeting = app.store.createMeeting({ title: 'Synthetic room recovery', clientTag: 'internal', settings: { cloudProcessing: false } })
+    o.settings.set('ffmpegPath', fakeFfmpeg('fake-ffmpeg.mjs'))
+    await o.call('recording.start', { meetingId: meeting.id, mode: 'room' })
+    o.secrets.set('apiToken', 'x'.repeat(32))
+    try {
+      await expect(o.call('recording.stop')).rejects.toMatchObject({ code: 'upload_failed' })
+    } finally {
+      o.secrets.set('apiToken', TOKEN)
+    }
+    expect(await o.call('recording.status')).toMatchObject({
+      recording: false,
+      recoveries: [{ meetingId: meeting.id, path: expect.stringMatching(/meeting\.wav$/) }]
+    })
+    await o.call('recording.retry', { meetingId: meeting.id })
+    expect(app.store.getTranscript(meeting.id)?.layout).toBe('room')
+    expect(await o.call('recording.status')).toEqual({ recording: false })
   })
 
   it.skipIf(process.platform === 'win32')('ends the live session and says why when audio capture dies', async () => {

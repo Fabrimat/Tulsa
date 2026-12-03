@@ -28,8 +28,7 @@ import {
 } from 'orca'
 import { leftHost, ledgerLines, type MeetingDetail, type MeetingRow, type PersonRow } from './client'
 import { ScoreSection } from './score-section'
-import type { LiveStatus, RecordingStatus, TulsaStatus } from './protocol'
-import { ScoreSection } from './score-section'
+import type { LiveStatus, RecordingStatus, RecordingUpload, TulsaStatus } from './protocol'
 
 type View = 'list' | 'detail' | 'new' | 'setup'
 
@@ -64,7 +63,9 @@ const screenDraft = atom('screenDraft', false)
 const importState = atom<{ meetingId: string; path: string; error?: string } | null>(null)
 const recordingFailure = atom<{ meetingId: string; message: string } | null>(null)
 const transcriptWindow = atom<{ meetingId: string; page: number } | null>(null)
-const transcriptPageSize = 25
+const transcriptPageSize = 8
+const transcriptChunkSize = 4096
+const recordingUploads = atom<string[]>([])
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
@@ -241,6 +242,7 @@ function Detail() {
   const live = read(liveState)
   const recordingHere = capture.recording && capture.meetingId === m.id
   const liveHere = live.live && live.meetingId === m.id
+  const recovery = capture.recoveries?.some((item) => item.meetingId === m.id)
   return (
     <Stack gap="md">
       <Row justify="between">
@@ -257,9 +259,11 @@ function Detail() {
         <Badge>{(d.notices ?? []).filter((n) => n.notifiedAt).length} notified</Badge>
       </Row>
 
-      {!capture.recording ? <LiveCard detail={d} /> : null}
-      {recordingHere || (!d.transcript && !live.live) ? <RecordCard detail={d} /> : null}
-      {!d.transcript && !recordingHere && !liveHere ? <ImportCard detail={d} /> : null}
+      {!capture.recording && (!recovery || liveHere) ? <LiveCard detail={d} /> : null}
+      {recordingHere || recovery || (!d.transcript && !live.live) ? (
+        <RecordCard detail={d} sourceAlreadyShown={!capture.recording && !recovery && !live.live && !d.transcript} />
+      ) : null}
+      {!d.transcript && !recordingHere && !liveHere && !recovery ? <ImportCard detail={d} /> : null}
       {d.transcript || d.report || d.actionItems.length ? <MeetingResults detail={d} /> : null}
 
       {d.brief && (d.brief.recentMeetings.length || d.brief.openActionItems.length) ? (
@@ -287,7 +291,7 @@ function Detail() {
         </Card>
       ) : null}
 
-      {d.commitments && d.commitments.length ? (
+      {d.commitments && d.commitments.length && !transcriptWithheld(d) && !d.transcript?.excludedSpeakers?.length ? (
         <Card title="Earlier commitments" description="Open action items from earlier meetings that came up here. A guess from the transcript: nothing is changed until you approve or reject the item.">
           <Stack gap="xs">
             {d.commitments.map((c) => (
@@ -310,7 +314,7 @@ function Detail() {
         </Card>
       ) : null}
 
-      {d.participation && d.participation.speakers.length > 1 ? (
+      {d.participation && d.participation.speakers.length > 1 && !transcriptWithheld(d) && !d.transcript?.excludedSpeakers?.length ? (
         <Card title="Participation" description="From the transcript only: talk time, longest stretch, questions and interruptions.">
           <Stack gap="xs">
             {d.participation.speakers.map((s) => (
@@ -392,7 +396,7 @@ function ImportCard({ detail }: { detail: MeetingDetail }) {
         <Input label="File path" placeholder="/path/to/meeting.vtt" value={path} disabled={Boolean(read(busy))} onChange={(value) => set(importState, { meetingId: id, path: value })} />
         {failure ? <Callout tone="danger" title="Import failed">{failure}</Callout> : null}
         <Button
-          tone="accent"
+          variant="outline"
           icon="upload"
           disabled={!path.trim() || Boolean(read(busy))}
           onPress={() => run('Importing', async () => {
@@ -417,6 +421,7 @@ function ImportCard({ detail }: { detail: MeetingDetail }) {
 
 function MeetingResults({ detail }: { detail: MeetingDetail }) {
   const { meeting, report, actionItems, transcript } = detail
+  if (transcript?.excludedSpeakers?.length) return <TranscriptCard detail={detail} />
   return (
     <Stack gap="md">
       {report || transcript ? (
@@ -486,31 +491,70 @@ function ActionReview({ detail }: { detail: MeetingDetail }) {
   )
 }
 
+function transcriptWithheld(detail: MeetingDetail): boolean {
+  // Biometric refusal does not identify a transcript speaker.
+  const notices = detail.notices ?? []
+  if (notices.some(({ biometricConsent }) => biometricConsent === 'refused' || biometricConsent === 'withdrawn')) return true
+  const participantIds = new Set([...notices, ...(detail.participants ?? [])].map(({ personId }) => personId))
+  return read(people).some((person) => person.biometricOptOut && participantIds.has(person.id))
+}
+
+function transcriptRows(segments: NonNullable<MeetingDetail['transcript']>['segments'], first: number) {
+  const rows = []
+  const end = first + transcriptPageSize
+  let total = 0
+  for (const segment of segments) {
+    const count = Math.max(1, Math.ceil(segment.text.length / transcriptChunkSize))
+    for (let offset = Math.max(0, first - total); offset < Math.min(count, end - total); offset++) {
+      const boundary = (position: number) => {
+        const code = segment.text.charCodeAt(position)
+        return code >= 0xDC00 && code <= 0xDFFF ? position + 1 : position
+      }
+      rows.push({
+        segment,
+        continuation: offset > 0,
+        text: segment.text.slice(boundary(offset * transcriptChunkSize), boundary((offset + 1) * transcriptChunkSize))
+      })
+    }
+    total += count
+  }
+  return { rows, lastPage: Math.max(0, Math.ceil(total / transcriptPageSize) - 1) }
+}
+
 function TranscriptCard({ detail }: { detail: MeetingDetail }) {
   const transcript = detail.transcript
   if (!transcript) return null
+  if (transcriptWithheld(detail)) {
+    return <Card title="Transcript" description="Source speech is hidden because Tulsa cannot verify which speaker lines may be displayed." />
+  }
   const { id } = detail.meeting
   const state = read(transcriptWindow)
-  const last = Math.max(0, Math.ceil(transcript.segments.length / transcriptPageSize) - 1)
-  const page = state?.meetingId === id ? Math.min(state.page, last) : null
+  const excluded = new Set(transcript.excludedSpeakers ?? [])
+  const segments = transcript.segments.filter(({ speaker }) => !excluded.has(speaker))
+  const requested = state?.meetingId === id ? state.page : null
+  const slice = transcriptRows(segments, requested === null ? Infinity : requested * transcriptPageSize)
+  const last = slice.lastPage
+  const page = requested === null ? null : Math.min(requested, last)
+  const rows = page !== null && page !== requested ? transcriptRows(segments, page * transcriptPageSize).rows : slice.rows
   const setPage = (next: number) => set(transcriptWindow, { meetingId: id, page: next })
   return (
-    <Card title="Transcript" description={`${transcript.segments.length} source segments · ${transcript.producedBy}`}>
+    <Card title="Transcript" description={`${segments.length} visible segments · ${transcript.producedBy.slice(0, 256)}`}>
       <Stack gap="sm">
-        {transcript.segments.length === 0 ? <Text muted size="sm">No speech segments.</Text> : (
+        {segments.length === 0 ? <Text muted size="sm">No speech segments to display.</Text> : (
           <Button size="sm" variant="outline" onPress={() => page === null ? setPage(0) : set(transcriptWindow, null)}>
             {page === null ? 'Show transcript' : 'Hide transcript'}
           </Button>
         )}
         {page === null ? null : (
           <Stack gap="sm">
-            {transcript.segments.slice(page * transcriptPageSize, (page + 1) * transcriptPageSize).map((segment) => (
+            {rows.map(({ segment, continuation, text }) => (
               <Stack gap="xs">
                 <Row gap="xs" wrap>
                   <Text muted size="sm">{Math.floor(segment.start / 60)}:{String(Math.floor(segment.start % 60)).padStart(2, '0')}</Text>
-                  <Text size="sm" weight="medium">{transcript.speakerNames?.[segment.speaker] ?? segment.speaker}</Text>
+                  <Text size="sm" weight="medium">{(transcript.speakerNames?.[segment.speaker] ?? segment.speaker).slice(0, 256)}</Text>
+                  {continuation ? <Text muted size="sm">Continued</Text> : null}
                 </Row>
-                <Text>{segment.text}</Text>
+                <Text>{text}</Text>
               </Stack>
             ))}
             {last > 0 ? <Row gap="xs" wrap>
@@ -623,13 +667,37 @@ function LiveSuggestion({ pill }: { pill: LiveStatus['pills'][number] }) {
   )
 }
 
-function RecordCard({ detail }: { detail: MeetingDetail }) {
+function RecordCard({ detail, sourceAlreadyShown }: { detail: MeetingDetail; sourceAlreadyShown: boolean }) {
   const { id } = detail.meeting
   const capture = read(recording)
   const here = capture.recording && capture.meetingId === id
   const elsewhere = capture.recording && !here
   const failure = read(recordingFailure)
   const captureError = failure?.meetingId === id ? failure.message : undefined
+  const recovery = capture.recoveries?.find((item) => item.meetingId === id)
+  const uploading = read(recordingUploads).includes(id)
+  async function upload(request: () => Promise<RecordingUpload>) {
+    if (read(recordingUploads).includes(id)) return
+    set(recordingUploads, [...read(recordingUploads), id])
+    set(recordingFailure, null)
+    try {
+      const result = await request()
+      set(notice, `Recording uploaded. ${result.segments} transcript segments.`)
+      await reloadSelected()
+    } catch (err) {
+      set(recordingFailure, { meetingId: id, message: message(err) })
+    } finally {
+      try {
+        set(recording, await plugin.request('recording.status'))
+      } catch (err) {
+        if (read(recordingFailure)?.meetingId !== id) {
+          set(recordingFailure, { meetingId: id, message: message(err) })
+        }
+      } finally {
+        set(recordingUploads, read(recordingUploads).filter((meetingId) => meetingId !== id))
+      }
+    }
+  }
   return (
     <Card title="Record on this computer" description="Tulsa receives the recording for transcription when you stop.">
       <Stack gap="sm">
@@ -641,6 +709,8 @@ function RecordCard({ detail }: { detail: MeetingDetail }) {
           </Row>
         ) : elsewhere ? (
           <Callout tone="warning" title="Another meeting is recording">Stop that recording before starting one here.</Callout>
+        ) : recovery ? null : sourceAlreadyShown ? (
+          <Text muted size="sm">Audio source: {audioSources[read(audioMode)].label}</Text>
         ) : <AudioModePicker />}
         {!(detail.notices ?? []).some((n) => n.notifiedAt) ? (
           <Callout tone="warning" title="No participant notices recorded">
@@ -652,28 +722,25 @@ function RecordCard({ detail }: { detail: MeetingDetail }) {
           <Button
             tone="danger"
             icon="stop"
-            disabled={Boolean(read(busy))}
-            onPress={() => run('Stopping and uploading', async () => {
-              set(recordingFailure, null)
-              try {
-                const result = await plugin.request('recording.stop', undefined, { timeoutMs: 120000 })
-                set(notice, `Recording uploaded. ${result.segments} transcript segments.`)
-              } catch (err) {
-                set(recordingFailure, { meetingId: id, message: message(err) })
-                return
-              } finally {
-                set(recording, await plugin.request('recording.status'))
-              }
-              await reloadSelected()
-            })}
+            disabled={uploading}
+            onPress={() => upload(() => plugin.request('recording.stop', undefined, { timeoutMs: 120000 }))}
           >
-            Stop and upload
+            {uploading ? 'Stopping and uploading' : 'Stop and upload'}
           </Button>
+        ) : recovery ? (
+          <Stack gap="xs">
+            {!captureError ? <Text size="sm">Saved recording: {recovery.path}</Text> : null}
+            <Button tone="accent" icon="upload" disabled={uploading} onPress={() =>
+              upload(() => plugin.request('recording.retry', { meetingId: id }, { timeoutMs: 120000 }))
+            }>
+              {uploading ? 'Uploading recording' : 'Retry recording upload'}
+            </Button>
+          </Stack>
         ) : (
           <Button
-            tone="accent"
+            variant="outline"
             icon="play"
-            disabled={elsewhere || Boolean(read(busy))}
+            disabled={elsewhere || uploading || Boolean(read(busy))}
             onPress={() => run('Starting recording', async () => {
               set(recordingFailure, null)
               try {
@@ -721,7 +788,8 @@ function PeopleCard(props: { detail: MeetingDetail }) {
   const all = read(people)
   const notifiedIds = new Set((d.notices ?? []).filter((n) => n.notifiedAt).map((n) => n.personId))
   const eligible = all.filter((p) => notifiedIds.has(p.id) && !p.biometricOptOut)
-  const labels = [...new Set((d.transcript?.segments ?? []).map((x) => x.speaker))]
+  const excluded = new Set(d.transcript?.excludedSpeakers ?? [])
+  const labels = transcriptWithheld(d) ? [] : [...new Set((d.transcript?.segments ?? []).map((x) => x.speaker))].filter((label) => !excluded.has(label))
   const names = d.transcript?.speakerNames ?? {}
   const biometrics = m.settings.voiceprints || m.settings.faceTracking
   const kind = read(enrollKind)
