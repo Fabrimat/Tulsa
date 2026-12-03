@@ -1,6 +1,7 @@
 import type { TulsaConfig } from '../config/config.ts'
 import { DeepgramProvider } from './deepgram.ts'
 import { FakeSttProvider } from './fake.ts'
+import { OpenAISttProvider } from './openai.ts'
 import { SttError, type SttProvider } from './provider.ts'
 
 /**
@@ -9,6 +10,10 @@ import { SttError, type SttProvider } from './provider.ts'
  */
 export function createSttProvider(config: TulsaConfig): SttProvider {
   if (config.stt.provider === 'fake') return new FakeSttProvider()
+  if (config.stt.provider === 'openai') {
+    if (!config.openai.apiKey) return missing('openai', 'cloud:openai', 'OPENAI_API_KEY is not set')
+    return new OpenAISttProvider({ apiKey: config.openai.apiKey, model: config.stt.openaiModel })
+  }
   if (!config.stt.deepgramKey) {
     return {
       name: 'deepgram',
@@ -17,6 +22,10 @@ export function createSttProvider(config: TulsaConfig): SttProvider {
     }
   }
   return new DeepgramProvider({ apiKey: config.stt.deepgramKey, baseUrl: config.stt.deepgramBaseUrl })
+}
+
+function missing(name: string, location: SttProvider['location'], message: string): SttProvider {
+  return { name, location, transcribe: () => Promise.reject(new SttError(message)) }
 }
 
 export type { SttProvider, SttInput, SttResult } from './provider.ts'

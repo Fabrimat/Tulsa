@@ -139,14 +139,18 @@ export async function readWavRange(path: string, channel: number, startSec: numb
   }
 }
 
-/** Channel count and sample rate of a 16-bit PCM WAV, from its header only. */
-export async function wavInfo(path: string): Promise<{ channels: number; sampleRate: number }> {
+/**
+ * Channel count, sample rate and duration of a 16-bit PCM WAV, from its header and the file size
+ * (the size, not the data chunk's length field: a live WAV grows before its header is final).
+ */
+export async function wavInfo(path: string): Promise<{ channels: number; sampleRate: number; durationSec: number }> {
   const fh = await open(path, 'r')
   try {
     const head = Buffer.alloc(4096)
     const { bytesRead } = await fh.read(head, 0, head.length, 0)
     if (bytesRead < 12 || head.toString('ascii', 0, 4) !== 'RIFF' || head.toString('ascii', 8, 12) !== 'WAVE') throw new WavError('Not a WAV file')
     let offset = 12
+    let fmt: { channels: number; sampleRate: number } | undefined
     while (offset + 8 <= bytesRead) {
       const id = head.toString('ascii', offset, offset + 4)
       const size = head.readUInt32LE(offset + 4)
@@ -154,7 +158,11 @@ export async function wavInfo(path: string): Promise<{ channels: number; sampleR
         if (size < 16 || offset + 24 > bytesRead) throw new WavError('Truncated WAV format chunk')
         const f = { audioFormat: head.readUInt16LE(offset + 8), channels: head.readUInt16LE(offset + 10), sampleRate: head.readUInt32LE(offset + 12), bits: head.readUInt16LE(offset + 22) }
         checkFormat(f)
-        return { channels: f.channels, sampleRate: f.sampleRate }
+        fmt = { channels: f.channels, sampleRate: f.sampleRate }
+      }
+      if (id === 'data' && fmt) {
+        const dataBytes = Math.max(0, (await fh.stat()).size - (offset + 8))
+        return { ...fmt, durationSec: dataBytes / (fmt.channels * 2) / fmt.sampleRate }
       }
       offset += 8 + size + (size % 2)
     }

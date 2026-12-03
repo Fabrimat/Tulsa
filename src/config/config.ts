@@ -12,6 +12,8 @@ import { checkBindHost, resolveTokens, type TokenSet } from './tokens.ts'
 /** The functions that call a language model, besides live pills (which have their own keys). */
 export type LlmFunction = 'report' | 'ask' | 'screen'
 
+export type SttProviderName = 'deepgram' | 'openai' | 'fake'
+
 const EnvSchema = z.object({
   TULSA_DATA_DIR: z.string().optional(),
   TULSA_MEMORY_ROOT: z.string().optional(),
@@ -22,7 +24,11 @@ const EnvSchema = z.object({
   TULSA_MCP_TOKEN: z.string().optional(),
   TULSA_ADMIN_TOKEN: z.string().optional(),
   TULSA_TEMPLATE_KEY: z.string().optional(),
-  TULSA_STT_PROVIDER: z.enum(['deepgram', 'fake']).default('deepgram'),
+  TULSA_STT_PROVIDER: z.enum(['deepgram', 'openai', 'fake']).default('deepgram'),
+  // Live speech-to-text. Unset: the same provider as files.
+  TULSA_LIVE_STT_PROVIDER: z.enum(['deepgram', 'openai', 'fake']).optional(),
+  TULSA_OPENAI_STT_MODEL: z.string().optional(),
+  TULSA_OPENAI_LIVE_STT_MODEL: z.string().optional(),
   TULSA_LLM_PROVIDER: z.enum(['anthropic', 'openai', 'fake']).default('anthropic'),
   TULSA_PILL_PROVIDER: z.enum(['auto', 'openai', 'anthropic', 'fake']).default('auto'),
   // Provider and model per function. Unset: TULSA_LLM_PROVIDER, and that provider's default model.
@@ -68,7 +74,16 @@ export interface TulsaConfig {
   /** One token per role; undefined when no token is configured. */
   tokens?: TokenSet
   templateKey?: Secret
-  stt: { provider: 'deepgram' | 'fake'; deepgramKey?: Secret; deepgramBaseUrl: string }
+  stt: {
+    /** Files (uploads, laptop recordings). */
+    provider: SttProviderName
+    /** Live sessions (Mode B). */
+    liveProvider: SttProviderName
+    deepgramKey?: Secret
+    deepgramBaseUrl: string
+    openaiModel?: string
+    openaiLiveModel?: string
+  }
   llm: { provider: 'anthropic' | 'openai' | 'fake'; anthropicKey?: Secret; model?: string }
   /** OpenAI: the user's choice for live pills (GPT-6 Luna) and an optional report provider. */
   openai: { apiKey?: Secret; model: string }
@@ -132,6 +147,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TulsaConfig {
     templateKey: secret(e.TULSA_TEMPLATE_KEY),
     stt: {
       provider: e.TULSA_STT_PROVIDER,
+      liveProvider: e.TULSA_LIVE_STT_PROVIDER ?? e.TULSA_STT_PROVIDER,
+      openaiModel: e.TULSA_OPENAI_STT_MODEL,
+      openaiLiveModel: e.TULSA_OPENAI_LIVE_STT_MODEL,
       deepgramKey: secret(e.DEEPGRAM_API_KEY),
       deepgramBaseUrl: e.DEEPGRAM_BASE_URL
     },

@@ -16,6 +16,7 @@ import { FakePillModel, type PillModel } from './live/pill-model.ts'
 import { OpenAIPillModel } from './live/openai-pill-model.ts'
 import { OpenAIClient } from './llm/openai.ts'
 import { DeepgramStreaming, FakeStreamingStt, type StreamingStt } from './live/streaming-stt.ts'
+import { OpenAIStreaming } from './live/openai-streaming.ts'
 import { type ScreenDescriber } from './live/screen-describer.ts'
 import { Store } from './store/store.ts'
 import { createSttProvider } from './stt/index.ts'
@@ -75,19 +76,24 @@ export function createApp(
   const faces =
     cipher && analyzer ? new FaceService({ store, analyzer: limitFaceAnalyzer(analyzer, new Semaphore(config.limits.faceJobs)), threshold: config.face.threshold }) : undefined
   const live = {
-    stt:
-      config.stt.provider === 'deepgram' && config.stt.deepgramKey
+    stt: createLiveStt(config) ?? (config.stt.liveProvider === 'deepgram' && config.stt.deepgramKey
         ? new DeepgramStreaming({
             apiKey: config.stt.deepgramKey,
             language: config.liveLanguage,
             // Same region as file transcription: https://api.eu.deepgram.com -> wss://api.eu.deepgram.com
             baseUrl: config.stt.deepgramBaseUrl.replace(/^http/, 'ws')
           })
-        : new FakeStreamingStt(),
+        : new FakeStreamingStt()),
     pillModel: createPillModel(config),
     screen: createScreenDescriber(config)
   }
   return { config, store, stt, llm, ingest, report, ask, voiceprints, faces, live, quota, close: () => store.close() }
+}
+
+/** Live speech-to-text on OpenAI when chosen; undefined leaves the Deepgram/fake choice. */
+function createLiveStt(config: TulsaConfig): StreamingStt | undefined {
+  if (config.stt.liveProvider !== 'openai' || !config.openai.apiKey) return undefined
+  return new OpenAIStreaming({ apiKey: config.openai.apiKey, model: config.stt.openaiLiveModel, language: config.liveLanguage })
 }
 
 /** Loads the native model only on first use, so startup never fails on it. */
