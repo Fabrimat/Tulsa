@@ -14,6 +14,7 @@ import okhttp3.WebSocketListener
 import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 internal const val SAMPLE_RATE = 16_000
@@ -71,6 +72,7 @@ internal data class RoomState(
 internal fun TulsaServer.live(id: String, capture: Boolean, stop: Flow<Unit>): Flow<RoomEvent> = channelFlow {
     val messages = Channel<String>(64)
     val closed = CompletableDeferred<Unit>()
+    val peerClosing = AtomicBoolean()
     val handshake = JSONObject().put("type", if (capture) "hello" else "observe")
         .put("meetingId", id).put("token", connection.liveToken)
     if (capture) handshake.put("layout", "room")
@@ -90,6 +92,7 @@ internal fun TulsaServer.live(id: String, capture: Boolean, stop: Flow<Unit>): F
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            peerClosing.set(true)
             webSocket.close(1000, null)
             messages.close()
         }
@@ -113,7 +116,7 @@ internal fun TulsaServer.live(id: String, capture: Boolean, stop: Flow<Unit>): F
         send(RoomEvent.Ready)
         first.optJSONObject("names")?.let { send(RoomEvent.Names(it.stringValues())) }
         if (capture) {
-            val recording = launch(Dispatchers.IO) { sendMicrophone(socket) }
+            val recording = launch(Dispatchers.IO) { sendMicrophone(socket, peerClosing) }
             mic = recording
             stopJob = launch {
                 stop.first()
@@ -144,6 +147,8 @@ internal fun TulsaServer.live(id: String, capture: Boolean, stop: Flow<Unit>): F
                 "error" -> error("Tulsa declined the live session")
             }
         }
+        mic?.cancel()
+        stopJob?.cancel()
         withTimeoutOrNull(1_000) { closed.await() }
         error("Room connection closed")
     } finally {
@@ -158,7 +163,8 @@ private fun JSONObject.stringValues(): Map<String, String> =
     keys().asSequence().associateWith { getString(it) }
 
 @SuppressLint("MissingPermission") // The activity requests RECORD_AUDIO before starting a capture.
-private suspend fun sendMicrophone(socket: WebSocket) {
+private suspend fun sendMicrophone(socket: WebSocket, peerClosing: AtomicBoolean) {
+    if (peerClosing.get()) return
     val minimum = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
     check(minimum > 0) { "Room microphone unavailable" }
     val audio = AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
@@ -170,11 +176,13 @@ private suspend fun sendMicrophone(socket: WebSocket) {
         audio.startRecording()
         check(audio.recordingState == AudioRecord.RECORDSTATE_RECORDING)
         val frame = ShortArray(FRAME_SAMPLES)
-        while (currentCoroutineContext().isActive) {
+        while (currentCoroutineContext().isActive && !peerClosing.get()) {
             val count = audio.read(frame, 0, frame.size, AudioRecord.READ_BLOCKING)
             check(count > 0) { "Microphone stopped" }
             currentCoroutineContext().ensureActive()
-            check(socket.queueSize() < 64_000 && socket.send(roomAudioFrame(frame, count).toByteString())) {
+            if (peerClosing.get()) break
+            val sent = socket.queueSize() < 64_000 && socket.send(roomAudioFrame(frame, count).toByteString())
+            check(sent || peerClosing.get()) {
                 "Room connection cannot keep up"
             }
         }

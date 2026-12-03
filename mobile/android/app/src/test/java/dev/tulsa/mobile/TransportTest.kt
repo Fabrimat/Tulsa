@@ -11,6 +11,7 @@ import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 class TransportTest {
@@ -52,10 +53,14 @@ class TransportTest {
 
     @Test fun observerSendsTokenInFirstMessageAndReadsRoomEvents() = runBlocking {
         MockWebServer().use { server ->
+            val serverClosed = CompletableFuture<Int>()
             server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) = Unit
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                     webSocket.close(1000, null)
+                }
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    serverClosed.complete(code)
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -79,6 +84,7 @@ class TransportTest {
             assertEquals(150_000L, state.talk["S1"])
             assertEquals("Synthetic turn", state.latest)
             assertTrue(state.ended)
+            assertEquals(1000, serverClosed.get(3, TimeUnit.SECONDS))
         }
     }
 
