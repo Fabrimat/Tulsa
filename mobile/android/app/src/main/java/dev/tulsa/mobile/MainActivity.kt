@@ -14,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -30,6 +31,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
@@ -70,7 +72,8 @@ class MainActivity : ComponentActivity() {
                 if (!loaded) CircularProgressIndicator()
                 else key(source) {
                     TulsaApp(source, foreground = active, connection = connection, storageError = storageError,
-                        registerLiveJob = { liveJob = it },
+                        registerLiveJob = ::claimForegroundJob,
+                        releaseLiveJob = { job -> if (liveJob == job) liveJob = null },
                         saveConnection = {
                             withContext(Dispatchers.IO) { store.save(it) }
                             connection = it
@@ -83,9 +86,16 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onResume() { super.onResume(); foreground.value = true }
+
+    private fun claimForegroundJob(job: Job): Boolean {
+        if (!foreground.value || liveJob?.isCompleted == false) return false
+        liveJob = job
+        return true
+    }
+
     override fun onPause() {
-        liveJob?.cancel()
         foreground.value = false
+        liveJob?.cancel()
         super.onPause()
     }
 }
@@ -104,7 +114,8 @@ private fun TulsaApp(
     connection: Connection? = null,
     storageError: Boolean = false,
     saveConnection: suspend (Connection?) -> Unit = {},
-    registerLiveJob: (Job?) -> Unit = {},
+    registerLiveJob: (Job) -> Boolean = { true },
+    releaseLiveJob: (Job) -> Unit = {},
 ) {
     var meetings by remember(source) { mutableStateOf(if (source is DemoSource) demoMeetings else emptyList()) }
     var screen by rememberSaveable { mutableStateOf(initialScreen) }
@@ -112,6 +123,7 @@ private fun TulsaApp(
     var error by remember { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf<Meeting?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var savingConnection by remember { mutableStateOf(false) }
     var capturePrompt by remember { mutableStateOf(false) }
     var draftTitle by rememberSaveable { mutableStateOf("") }
     var cloudProcessing by rememberSaveable { mutableStateOf(false) }
@@ -157,7 +169,11 @@ private fun TulsaApp(
         }
         room = RoomState()
         finishing = false
-        registerLiveJob(currentCoroutineContext().job)
+        val job = currentCoroutineContext().job
+        if (!registerLiveJob(job)) {
+            session = null
+            return@LaunchedEffect
+        }
         try {
             val target = request.meeting ?: source.create(request.title, request.cloudProcessing)
             recordingMeetingId = target.id
@@ -175,7 +191,7 @@ private fun TulsaApp(
             error = "The live room is unavailable. Check your live token and meeting."
             recordingMeetingId?.let { screen = it }
         } finally {
-            registerLiveJob(null)
+            releaseLiveJob(job)
             recordingMeetingId = null
             session = null
         }
@@ -205,7 +221,8 @@ private fun TulsaApp(
             }
             when {
                 session != null -> LiveScreen(session!!, room, finishing, ::leaveRoom)
-                screen == "settings" -> ConnectionScreen(connection, storageError) { value ->
+                screen == "settings" -> ConnectionScreen(connection, storageError, savingConnection) { value ->
+                    savingConnection = true
                     scope.launch {
                         try {
                             saveConnection(value)
@@ -214,6 +231,8 @@ private fun TulsaApp(
                             throw cancelled
                         } catch (_: Exception) {
                             error = "Could not save your Tulsa connection."
+                        } finally {
+                            savingConnection = false
                         }
                     }
                 }
@@ -255,9 +274,12 @@ private fun TulsaApp(
                     Text(if (source is DemoSource) "Use synthetic audio events." else
                         "Continue after telling everyone that Tulsa will record this room.")
                     if (source is TulsaServer) {
-                        if (meeting == null) Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (meeting == null) Row(
+                            Modifier.toggleable(cloudProcessing, role = Role.Checkbox, onValueChange = { cloudProcessing = it }),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text("Allow Tulsa's cloud providers to process the meeting", Modifier.weight(1f))
-                            Checkbox(checked = cloudProcessing, onCheckedChange = { cloudProcessing = it })
+                            Checkbox(checked = cloudProcessing, onCheckedChange = null, modifier = Modifier.padding(12.dp))
                         } else Text(if (meeting.cloudProcessing) "Cloud processing is allowed for this meeting."
                             else "This meeting uses local processing only.")
                     }
@@ -383,7 +405,7 @@ private fun LiveLabel(label: String) {
 }
 
 @Composable
-private fun ConnectionScreen(connection: Connection?, storageError: Boolean, save: (Connection?) -> Unit) {
+private fun ConnectionScreen(connection: Connection?, storageError: Boolean, saving: Boolean, save: (Connection?) -> Unit) {
     var url by remember { mutableStateOf(connection?.url?.toString().orEmpty()) }
     var apiToken by remember { mutableStateOf(connection?.apiToken.orEmpty()) }
     var liveToken by remember { mutableStateOf(connection?.liveToken.orEmpty()) }
@@ -418,12 +440,12 @@ private fun ConnectionScreen(connection: Connection?, storageError: Boolean, sav
         if (invalid) Text("Enter an HTTPS origin and both access tokens.",
             color = MaterialTheme.colorScheme.error)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = {
+            Button(enabled = !saving, onClick = {
                 val value = Connection.create(url, apiToken.trim(), liveToken.trim(), adminToken.trim())
                 invalid = value == null
                 if (value != null) save(value)
             }) { Text("Connect") }
-            TextButton(onClick = { save(null) }) { Text("Use demo data") }
+            TextButton(enabled = !saving, onClick = { save(null) }) { Text("Use demo data") }
         }
     }
 }

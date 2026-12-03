@@ -70,6 +70,7 @@ internal data class RoomState(
 
 internal fun TulsaServer.live(id: String, capture: Boolean, stop: Flow<Unit>): Flow<RoomEvent> = channelFlow {
     val messages = Channel<String>(64)
+    val closed = CompletableDeferred<Unit>()
     val handshake = JSONObject().put("type", if (capture) "hello" else "observe")
         .put("meetingId", id).put("token", connection.liveToken)
     if (capture) handshake.put("layout", "room")
@@ -85,6 +86,7 @@ internal fun TulsaServer.live(id: String, capture: Boolean, stop: Flow<Unit>): F
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             messages.close(IOException("Room connection lost"))
+            closed.complete(Unit)
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -94,6 +96,7 @@ internal fun TulsaServer.live(id: String, capture: Boolean, stop: Flow<Unit>): F
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             messages.close()
+            closed.complete(Unit)
         }
     })
     var mic: Job? = null
@@ -128,6 +131,7 @@ internal fun TulsaServer.live(id: String, capture: Boolean, stop: Flow<Unit>): F
                 "ended" -> {
                     socket.close(1000, null)
                     send(RoomEvent.Ended)
+                    withTimeoutOrNull(1_000) { closed.await() }
                     return@channelFlow
                 }
                 "error" -> error("Tulsa declined the live session")
