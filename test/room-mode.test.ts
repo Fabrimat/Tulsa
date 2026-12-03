@@ -118,12 +118,12 @@ describe('room live session', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  async function connect(meetingId: string, layout?: 'room' | 'mic-system', roomRoster?: true) {
+  async function connect(meetingId: string, layout?: 'room' | 'mic-system', roomRoster?: true, type: 'hello' | 'observe' = 'hello') {
     const ws = new WebSocket(url)
     const msgs: { type: string; names?: Record<string, string>; message?: string; voices?: unknown[] }[] = []
     ws.on('message', (d) => msgs.push(JSON.parse(String(d))))
     await new Promise((r) => ws.once('open', r))
-    ws.send(JSON.stringify({ type: 'hello', token: TOKEN, meetingId, layout, roomRoster }))
+    ws.send(JSON.stringify({ type, token: TOKEN, meetingId, layout, roomRoster }))
     const closed = new Promise((r) => ws.once('close', r))
     return { ws, msgs, closed }
   }
@@ -202,14 +202,51 @@ describe('room live session', () => {
     ws.send(JSON.stringify({ type: 'room-merge', from: 'Voice 1', into: 'Voice 2' }))
     await until(() => msgs.some((message) => message.message === 'Room speaker correction is unavailable for those voices.'))
 
+    const observer = await connect(meeting.id, undefined, undefined, 'observe')
+    await until(() => observer.msgs.some((message) => message.type === 'room-roster'))
+    expect(observer.msgs[0]).toMatchObject({ type: 'room-state', names: {}, onCamera: [] })
+    expect(observer.msgs[1]?.voices).toEqual(projected())
+
     store.recordConsent(meeting.id, person.id, 'withdrawn')
     await until(() => JSON.stringify(projected()).includes('excluded'))
     expect(projected()).toEqual([{ label: 'Voice 1', state: 'excluded' }])
+    await until(() => JSON.stringify(observer.msgs.at(-1)?.voices).includes('excluded'))
+    expect(observer.msgs.at(-1)?.voices).toEqual(projected())
     ws.send(JSON.stringify({ type: 'stop' }))
     await closed
     expect(msgs.map((message) => message.type)).not.toContain('utterance')
     expect(msgs.map((message) => message.type)).not.toContain('pill')
     expect(msgs.at(-1)).toEqual({ type: 'room-ended' })
+    await observer.closed
+    expect(observer.msgs.map((message) => message.type)).toEqual(['room-state', 'room-roster', 'room-roster', 'room-ended'])
     expect(store.getTranscript(meeting.id)?.segments).toHaveLength(1)
   })
+
+  it('drops a room identity when a later turn reuses its label without attribution', async () => {
+    stt.script.push({ afterBytes: 32000 * 6, speaker: 'S1', start: 5, end: 6, text: 'Synthetic unattributed turn.' })
+    const person = store.createPerson('Ada Example')
+    const tone = new Float32Array(5 * RATE).map((_, i) => 0.3 * Math.sin((2 * Math.PI * 800 * i) / RATE))
+    store.saveTemplate({ personId: person.id, kind: 'voiceprint', model: embedder.model, data: toBytes(await embedder.embed(tone, RATE)) })
+    const meeting = store.createMeeting({ title: 'Synthetic room', clientTag: 'internal', settings: { cloudProcessing: false, voiceprints: true } })
+    store.recordNotified(meeting.id, person.id, 'in-person')
+    const { ws, msgs, closed } = await connect(meeting.id, 'room', true)
+    const roster = () => msgs.filter((message) => message.type === 'room-roster').at(-1)?.voices
+    await until(() => msgs.some((message) => message.type === 'ready'))
+    const pcm = roomTone(6)
+    for (let i = 0; i < 5 * RATE * 4; i += 32000) {
+      ws.send(Buffer.concat([Buffer.from([FRAME_AUDIO]), pcm.subarray(i, i + 32000)]))
+    }
+    await until(() => JSON.stringify(roster()).includes('Ada Example'))
+    for (let i = 5 * RATE * 4; i < pcm.length; i += 32000) {
+      ws.send(Buffer.concat([Buffer.from([FRAME_AUDIO]), pcm.subarray(i, i + 32000)]))
+    }
+    await until(() => JSON.stringify(roster()) === '[{"label":"Voice 1","state":"unverified"}]')
+    ws.send(JSON.stringify({ type: 'stop' }))
+    await closed
+    const transcript = store.getTranscript(meeting.id)
+    expect(transcript?.segments).toHaveLength(2)
+    expect(transcript?.speakerNames).toEqual({})
+    expect(transcript?.voiceMatches ?? {}).toEqual({})
+  })
+
 })

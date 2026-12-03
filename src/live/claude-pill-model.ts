@@ -1,5 +1,4 @@
-import Anthropic from '@anthropic-ai/sdk'
-import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod'
+import type Anthropic from '@anthropic-ai/sdk'
 import { z } from 'zod'
 import type { Secret } from '../util/secret.ts'
 import { untrusted } from '../util/prompt.ts'
@@ -46,21 +45,27 @@ export function meetingBlocks(header: string, lines: readonly string[]): { type:
 export class ClaudePillModel implements PillModel {
   readonly name: string
   readonly location = 'cloud:anthropic' as const
-  readonly #client: Anthropic
+  #client?: Anthropic
+  readonly #apiKey?: Secret
   readonly #model: string
   readonly #effort: 'low' | 'medium' | 'high'
 
   constructor(opts: { apiKey?: Secret; model: string; effort?: 'low' | 'medium' | 'high'; client?: Anthropic }) {
-    this.#client = opts.client ?? new Anthropic({ apiKey: opts.apiKey?.reveal(), maxRetries: 0 })
+    this.#client = opts.client
+    this.#apiKey = opts.apiKey
     this.#model = opts.model
     this.#effort = opts.effort ?? 'low'
     this.name = `claude:${opts.model}`
   }
 
-  async decide(req: PillRequest, signal: AbortSignal): Promise<PillModelResult> {
+  async decide(req: PillRequest, signal: AbortSignal, canDispatch?: () => boolean): Promise<PillModelResult> {
+    const { default: SDK } = await import('@anthropic-ai/sdk')
+    const { betaZodOutputFormat } = await import('@anthropic-ai/sdk/helpers/beta/zod')
+    if (canDispatch && !canDispatch()) return { decision: { show: false }, latencyMs: 0 }
+    const client = this.#client ??= new SDK({ apiKey: this.#apiKey?.reveal(), maxRetries: 0 })
     const started = Date.now()
     const memory = req.memory.map((m) => `- (${untrusted(m.path)}) ${untrusted(m.snippet)}`).join('\n') || '(none)'
-    const response = await this.#client.beta.messages.parse(
+    const response = await client.beta.messages.parse(
       {
         model: this.#model,
         max_tokens: 1024,

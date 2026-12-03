@@ -1,7 +1,6 @@
-// Worker thread for local speech-to-text: sherpa-onnx's diarization runs synchronously and can
+// Child process for local speech-to-text: sherpa-onnx's diarization runs synchronously and can
 // take minutes, so it never runs on the service's main thread.
 import { createRequire } from 'node:module'
-import { parentPort, workerData } from 'node:worker_threads'
 
 export interface LocalModelPaths {
   whisperEncoder: string
@@ -48,25 +47,28 @@ function start(paths: LocalModelPaths): void {
         })
       : null
 
-  parentPort?.on('message', (msg: { id: number; op: 'diarize' | 'recognize'; samples: Float32Array }) => {
+  process.on('message', (msg: { id: number; op: 'diarize' | 'recognize'; samples: Float32Array }) => {
     void (async () => {
       try {
         if (msg.op === 'diarize') {
-          parentPort?.postMessage({ id: msg.id, turns: diarizer ? diarizer.process(msg.samples) : null })
+          process.send?.({ id: msg.id, turns: diarizer ? diarizer.process(msg.samples) : null })
         } else {
           const stream = recognizer.createStream()
           // Fast talkers exceed Whisper's default budget of 6 tokens per second and get cut off.
           stream.setOption('max_tokens_per_second', '15')
           stream.acceptWaveform({ sampleRate: 16000, samples: msg.samples })
           await recognizer.decodeAsync(stream)
-          parentPort?.postMessage({ id: msg.id, text: recognizer.getResult(stream).text ?? '' })
+          process.send?.({ id: msg.id, text: recognizer.getResult(stream).text ?? '' })
         }
       } catch (err) {
-        parentPort?.postMessage({ id: msg.id, error: (err as Error).name })
+        process.send?.({ id: msg.id, error: (err as Error).name })
       }
     })()
   })
 }
 
-// Only as a worker thread with model paths; importing this file elsewhere does nothing.
-if (parentPort && workerData) start(workerData as LocalModelPaths)
+// The native addon lives in a separate process and exits if its parent disappears.
+if (process.send) {
+  process.once('disconnect', () => process.exit())
+  process.once('message', (paths: LocalModelPaths) => start(paths))
+}

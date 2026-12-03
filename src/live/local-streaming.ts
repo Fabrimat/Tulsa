@@ -43,8 +43,8 @@ export class LocalStreaming implements StreamingStt {
           c.feed(mono)
         })
       },
-      async close() {
-        await Promise.all(channels.map((c) => c.close()))
+      async close(flush = true) {
+        await Promise.all(channels.map((c) => c.close(flush)))
       }
     }
   }
@@ -58,6 +58,7 @@ class Channel {
   #bufLen = 0
   #bufStart = 0
   /** Turns are transcribed one after another, in order. */
+  #queuedTurns = 0
   #queue: Promise<void> = Promise.resolve()
   readonly label: string
   readonly engine: LocalEngine
@@ -70,6 +71,8 @@ class Channel {
   }
 
   feed(mono: Float32Array): void {
+    if (!mono.length) return
+    if (this.#buf.length >= 4096) throw new Error('too many buffered audio fragments')
     this.#buf.push(mono)
     this.#bufLen += mono.length
     const ended = this.#turn.feed(mono)
@@ -99,23 +102,28 @@ class Channel {
   }
 
   #transcribe([start, end]: [number, number]): void {
+    if (this.#queuedTurns >= 4) throw new Error('local transcription queue full')
     const all = this.#all()
     const a = Math.max(0, Math.floor((start - 0.2 - this.#bufStart) * RATE))
     const b = Math.min(all.length, Math.ceil((end + 0.2 - this.#bufStart) * RATE))
     const samples = all.slice(a, b)
     this.#trim(end)
+    this.#queuedTurns++
     this.#queue = this.#queue.then(async () => {
       try {
         const text = (await this.engine.recognize(samples)).trim()
         if (text) this.handlers.onUtterance({ speaker: this.label, start, end, text })
       } catch {
         this.handlers.onError(new Error('local live transcription failed'))
+      } finally {
+        this.#queuedTurns--
       }
     })
   }
 
-  async close(): Promise<void> {
-    if (this.#turn.speaking && this.#turn.lastSpeech - this.#turn.start >= MIN_TURN_SEC) this.#transcribe([this.#turn.start, this.#turn.lastSpeech])
+  async close(flush: boolean): Promise<void> {
+    await this.#queue
+    if (flush && this.#turn.speaking && this.#turn.lastSpeech - this.#turn.start >= MIN_TURN_SEC) this.#transcribe([this.#turn.start, this.#turn.lastSpeech])
     await this.#queue
   }
 }

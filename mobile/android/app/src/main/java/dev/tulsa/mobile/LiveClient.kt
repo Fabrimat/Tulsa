@@ -33,9 +33,11 @@ internal fun roomAudioFrame(samples: ShortArray, count: Int): ByteArray {
 internal sealed interface RoomEvent {
     data object Ready : RoomEvent
     data object Ended : RoomEvent
+    data object PillsPaused : RoomEvent
     data class Names(val names: Map<String, String>) : RoomEvent
     data class Turn(val speaker: String, val name: String?, val text: String, val durationMs: Long?) : RoomEvent
     data class Pill(val id: String, val text: String, val action: Boolean) : RoomEvent
+    data class Roster(val voices: List<Voice>, val excerpt: String) : RoomEvent
 }
 
 internal data class RoomState(
@@ -46,21 +48,33 @@ internal data class RoomState(
     val speaker: String? = null,
     val latest: String = "",
     val pill: RoomEvent.Pill? = null,
+    private val roster: List<Voice>? = null,
 ) {
-    fun apply(event: RoomEvent): RoomState = when (event) {
-        RoomEvent.Ready -> copy(ready = true)
-        RoomEvent.Ended -> copy(ended = true)
-        is RoomEvent.Names -> copy(names = event.names)
-        is RoomEvent.Pill -> copy(pill = event)
-        is RoomEvent.Turn -> copy(
+    fun apply(event: RoomEvent): RoomState = when {
+        ended -> this
+        event == RoomEvent.Ended -> RoomState(ended = true)
+        event == RoomEvent.PillsPaused -> RoomState(ready = ready)
+        event == RoomEvent.Ready -> copy(ready = true)
+        event is RoomEvent.Roster -> RoomState(
+            ready = ready,
+            roster = event.voices,
+            speaker = event.voices.firstOrNull { it.speaking }?.id,
+            latest = event.excerpt,
+        )
+        roster != null -> this
+        event is RoomEvent.Names -> copy(names = event.names)
+        event is RoomEvent.Pill -> copy(pill = event)
+        event is RoomEvent.Turn -> copy(
             speaker = event.speaker,
             latest = event.text,
             names = if (event.name == null) names else names + (event.speaker to event.name),
             talk = talk + (event.speaker to ((talk[event.speaker] ?: 0) + (event.durationMs ?: 0))),
         )
+        else -> this
     }
 
     fun voices(): List<Voice> {
+        roster?.let { return it }
         val total = talk.values.sum()
         return (talk.keys + names.keys).map { id ->
             Voice(id, names[id] ?: id, if (total > 0) ((talk[id] ?: 0) * 100.0 / total).roundToInt() else null,
@@ -69,13 +83,18 @@ internal data class RoomState(
     }
 }
 
-internal fun TulsaServer.live(id: String, capture: Boolean, stop: Flow<Unit>): Flow<RoomEvent> = channelFlow {
+internal fun TulsaServer.live(
+    id: String,
+    capture: Boolean,
+    stop: Flow<Unit>,
+    record: suspend (WebSocket, AtomicBoolean) -> Unit = ::sendMicrophone,
+): Flow<RoomEvent> = channelFlow {
     val messages = Channel<String>(64)
     val closed = CompletableDeferred<Unit>()
     val peerClosing = AtomicBoolean()
     val handshake = JSONObject().put("type", if (capture) "hello" else "observe")
         .put("meetingId", id).put("token", connection.liveToken)
-    if (capture) handshake.put("layout", "room")
+    if (capture) handshake.put("layout", "room").put("roomRoster", true)
     val request = Request.Builder().url(connection.url.newBuilder().addPathSegment("live").build()).build()
     val socket = http.newWebSocket(request, object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -113,15 +132,17 @@ internal fun TulsaServer.live(id: String, capture: Boolean, stop: Flow<Unit>): F
         val first = JSONObject(firstMessage)
         val expected = if (capture) "ready" else "room-state"
         check(first.optString("type") == expected && first.optString("meetingId") == id) { "Room unavailable" }
+        var rawEventsAllowed = !capture && first.optString("layout") != "room"
         send(RoomEvent.Ready)
-        first.optJSONObject("names")?.let { send(RoomEvent.Names(it.stringValues())) }
+        if (rawEventsAllowed) first.optJSONObject("names")?.let { send(RoomEvent.Names(it.stringValues())) }
         if (capture) {
-            val recording = launch(Dispatchers.IO) { sendMicrophone(socket, peerClosing) }
+            val recording = launch(Dispatchers.IO) { record(socket, peerClosing) }
             mic = recording
             stopJob = launch {
-                stop.first()
+                stop.firstOrNull() ?: return@launch
                 recording.cancelAndJoin()
-                check(socket.send("""{"type":"stop"}""")) { "Could not stop room" }
+                if (peerClosing.get()) return@launch
+                check(socket.send("""{"type":"stop"}""") || peerClosing.get()) { "Could not stop room" }
                 delay(10_000)
                 error("Tulsa did not confirm the end of the room")
             }
@@ -129,14 +150,23 @@ internal fun TulsaServer.live(id: String, capture: Boolean, stop: Flow<Unit>): F
         for (message in messages) {
             val json = JSONObject(message)
             when (json.getString("type")) {
-                "names" -> send(RoomEvent.Names(json.getJSONObject("names").stringValues()))
-                "utterance" -> send(RoomEvent.Turn(json.getString("speaker"),
+                "room-roster" -> {
+                    rawEventsAllowed = false
+                    send(json.roomRoster())
+                }
+                "pills-paused" -> if (rawEventsAllowed) {
+                    rawEventsAllowed = false
+                    send(RoomEvent.PillsPaused)
+                }
+                "names" -> if (rawEventsAllowed) send(RoomEvent.Names(json.getJSONObject("names").stringValues()))
+                "utterance" -> if (rawEventsAllowed) send(RoomEvent.Turn(json.getString("speaker"),
                     json.optString("name").takeIf { it.isNotBlank() }, json.getString("text"),
                     json.optLong("durationMs", -1).takeIf { it >= 0 }))
-                "pill" -> json.getJSONObject("pill").let {
+                "pill" -> if (rawEventsAllowed) json.getJSONObject("pill").let {
                     send(RoomEvent.Pill(it.getString("id"), it.getString("text"), it.optString("kind") == "action"))
                 }
-                "ended" -> {
+                "room-ended", "ended" -> {
+                    peerClosing.set(true)
                     stopJob?.cancel()
                     mic?.cancel()
                     socket.close(1000, null)
@@ -161,6 +191,29 @@ internal fun TulsaServer.live(id: String, capture: Boolean, stop: Flow<Unit>): F
 
 private fun JSONObject.stringValues(): Map<String, String> =
     keys().asSequence().associateWith { getString(it) }
+
+private fun JSONObject.roomRoster(): RoomEvent.Roster {
+    val snapshot = getJSONArray("voices")
+    var excerpt = ""
+    val voices = List(snapshot.length()) { index ->
+        val voice = snapshot.getJSONObject(index)
+        val label = voice.getString("label")
+        val matched = voice.optString("state") == "matched"
+        if (matched) {
+            val latest = voice.optBoolean("latest")
+            if (latest) excerpt = voice.optionalText("excerpt").orEmpty()
+            val share = voice.optDouble("share").takeIf { it in 0.0..1.0 }
+            Voice(label, voice.optionalText("alias") ?: voice.getString("name"),
+                share?.let { (it * 100).roundToInt() }, speaking = latest)
+        } else {
+            Voice(label, label, share = null)
+        }
+    }
+    return RoomEvent.Roster(voices, excerpt)
+}
+
+private fun JSONObject.optionalText(key: String): String? =
+    if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
 
 @SuppressLint("MissingPermission") // The activity requests RECORD_AUDIO before starting a capture.
 private suspend fun sendMicrophone(socket: WebSocket, peerClosing: AtomicBoolean) {

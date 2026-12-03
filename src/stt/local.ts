@@ -1,4 +1,5 @@
 import { extname } from 'node:path'
+import { wavInfo } from '../biometrics/wav.ts'
 import type { TranscriptSegment } from '../domain/types.ts'
 import { requireStep, type Authorization } from '../privacy/policy.ts'
 import { CHUNK_RATE, wavChunks, type ChannelPick } from './chunks.ts'
@@ -6,7 +7,7 @@ import { MIC_LABEL, SttError, type SttInput, type SttProvider, type SttResult } 
 
 /**
  * Local speech-to-text: nothing leaves the host, so it also works for meetings with cloud
- * processing off (location `local`). The engine (sherpa-onnx in a worker thread, see
+ * processing off (location `local`). The engine (sherpa-onnx in a child process, see
  * local-engine.ts) does two things:
  * 1. speaker diarization (pyannote segmentation 3.0 + a speaker-embedding model), which gives
  *    speaker turns;
@@ -30,7 +31,10 @@ export class LocalSttProvider implements SttProvider {
   readonly location = 'local' as const
   readonly #engine: LocalEngine
 
-  constructor(engine: LocalEngine) {
+  readonly #windowSec: number
+
+  constructor(engine: LocalEngine, windowSec = 0) {
+    this.#windowSec = windowSec
     this.#engine = engine
     this.name = `local:${engine.model}`
   }
@@ -50,6 +54,16 @@ export class LocalSttProvider implements SttProvider {
   }
 
   async #track(path: string, pick: ChannelPick, diarize: boolean): Promise<TranscriptSegment[]> {
+    if (this.#windowSec > 0) {
+      if ((await wavInfo(path)).durationSec > MAX_TRACK_SEC) throw new SttError('Recording too long for local speech-to-text (over 4 hours per channel)')
+      const out: TranscriptSegment[] = []
+      let nextLabel = 1
+      for await (const chunk of wavChunks(path, pick, this.#windowSec)) {
+        const batch = await this.#recognize(chunk.samples, diarize, chunk.start, () => `S${nextLabel++}`)
+        out.push(...batch)
+      }
+      return out
+    }
     const parts: Float32Array[] = []
     let total = 0
     for await (const c of wavChunks(path, pick, 600)) {
@@ -63,19 +77,25 @@ export class LocalSttProvider implements SttProvider {
       samples.set(p, at)
       at += p.length
     }
-    const turns = (diarize ? await this.#engine.diarize(samples) : null) ?? speechTurns(samples)
+    let nextLabel = 1
+    return this.#recognize(samples, diarize, 0, () => `S${nextLabel++}`)
+  }
+
+  async #recognize(samples: Float32Array, diarize: boolean, offset: number, newLabel: () => string): Promise<TranscriptSegment[]> {
+    const diarized = diarize ? await this.#engine.diarize(samples) : null
+    const turns = diarized ?? speechTurns(samples)
     const labels = new Map<number, string>()
     const out: TranscriptSegment[] = []
     for (const t of mergeTurns(turns)) {
       let label = labels.get(t.speaker)
       if (!label) {
-        label = `S${labels.size + 1}`
+        label = diarized ? newLabel() : 'S1'
         labels.set(t.speaker, label)
       }
       for (let s = t.start; s < t.end; s += MAX_PIECE_SEC) {
         const e = Math.min(t.end, s + MAX_PIECE_SEC)
         const text = (await this.#engine.recognize(samples.subarray(Math.floor(s * CHUNK_RATE), Math.floor(e * CHUNK_RATE)))).trim()
-        if (text) out.push({ speaker: label, start: round(s), end: round(e), text })
+        if (text) out.push({ speaker: label, start: round(s + offset), end: round(e + offset), text })
       }
     }
     return out

@@ -123,7 +123,17 @@ class DemoModel : ViewModel() {
     val source = DemoSource()
 }
 
-private data class Session(val meeting: Meeting?, val title: String, val captures: Boolean, val cloudProcessing: Boolean = false)
+private data class Session(val meetingId: String?, val title: String, val captures: Boolean, val cloudProcessing: Boolean = false)
+
+internal class MeetingDetailState {
+    var meeting by mutableStateOf<Meeting?>(null)
+        private set
+
+    suspend fun load(source: MeetingSource, id: String) {
+        meeting = null
+        meeting = source.detail(id)
+    }
+}
 
 @Composable
 private fun TulsaApp(
@@ -143,7 +153,7 @@ private fun TulsaApp(
     var screen by rememberSaveable { mutableStateOf(initialScreen) }
     var approval by remember { mutableStateOf<Action?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    var selected by remember { mutableStateOf<Meeting?>(null) }
+    var detailRevision by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var savingConnection by remember { mutableStateOf(false) }
     var capturePrompt by remember { mutableStateOf(false) }
@@ -169,15 +179,13 @@ private fun TulsaApp(
             permission.launch(Manifest.permission.RECORD_AUDIO)
         } else session = request
     }
-    val meeting = selected?.takeIf { it.id == screen } ?: meetings.firstOrNull { it.id == screen }
-    suspend fun refresh(id: String? = null) {
-        meetings = source.meetings()
-        if (id != null) selected = source.detail(id)
-    }
-    LaunchedEffect(source, screen) {
+    val detail = remember(source, screen, session, detailRevision) { MeetingDetailState() }
+    val meeting = detail.meeting
+    LaunchedEffect(detail) {
         try {
-            if (screen.isBlank()) refresh()
-            else if (screen != "settings") selected = source.detail(screen)
+            if (session != null) return@LaunchedEffect
+            if (screen.isBlank()) meetings = source.meetings()
+            else if (screen != "settings") detail.load(source, screen)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -197,21 +205,24 @@ private fun TulsaApp(
             return@LaunchedEffect
         }
         try {
-            val target = request.meeting ?: source.create(request.title, request.cloudProcessing)
-            recordingMeetingId = target.id
-            val events = if (source is TulsaServer) source.live(target.id, request.captures, stop.receiveAsFlow())
+            val id = request.meetingId ?: source.create(request.title, request.cloudProcessing).id
+            recordingMeetingId = id
+            val events = if (source is TulsaServer) source.live(id, request.captures, stop.receiveAsFlow())
                 else demoLive(stop.receiveAsFlow())
             events.collect { event ->
                 when (event) {
                     is RoomEvent.Pill -> lightGlyph(if (event.action) GlyphSignal.Action else GlyphSignal.Pill, 0)
                     is RoomEvent.Turn -> if (event.speaker != room.speaker) lightGlyph(GlyphSignal.Speaker, 0)
+                    is RoomEvent.Roster -> {
+                        val speaker = event.voices.firstOrNull { it.speaking }?.id
+                        if (speaker != null && speaker != room.speaker) lightGlyph(GlyphSignal.Speaker, 0)
+                    }
                     else -> Unit
                 }
                 room = room.apply(event)
             }
-            if (request.captures && source is DemoSource) source.finishRehearsal(target.id)
-            screen = target.id
-            refresh(target.id)
+            if (request.captures && source is DemoSource) source.finishRehearsal(id)
+            screen = id
         } catch (timeout: TimeoutCancellationException) {
             error = "Tulsa did not respond to the live connection."
         } catch (cancelled: CancellationException) {
@@ -221,6 +232,7 @@ private fun TulsaApp(
             recordingMeetingId?.let { screen = it }
         } finally {
             releaseLiveJob(job)
+            room = RoomState()
             recordingMeetingId = null
             session = null
         }
@@ -275,7 +287,7 @@ private fun TulsaApp(
                     }
                 }
                 meeting != null -> MeetingScreen(meeting, source.canApprove, busy, { approval = it },
-                    observe = { start(Session(meeting, meeting.title, false)) },
+                    observe = { start(Session(meeting.id, meeting.title, false)) },
                     record = { capturePrompt = true },
                     generate = {
                         busy = true
@@ -293,7 +305,7 @@ private fun TulsaApp(
                                     status.cancel()
                                 }
                                 lightGlyph(GlyphSignal.Report, 100)
-                                refresh(meeting.id)
+                                if (screen == meeting.id) detailRevision++
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (_: Exception) {
@@ -303,7 +315,10 @@ private fun TulsaApp(
                             }
                         }
                     })
-                else -> MeetingsScreen(meetings, { screen = it }) {
+                else -> MeetingsScreen(meetings, {
+                    screen = it
+                    detailRevision++
+                }) {
                     draftTitle = ""
                     cloudProcessing = false
                     capturePrompt = true
@@ -336,7 +351,7 @@ private fun TulsaApp(
             },
             confirmButton = { TextButton(enabled = meeting != null || newTitle.isNotEmpty(), onClick = {
                 capturePrompt = false
-                start(Session(meeting, meeting?.title ?: newTitle, true, cloudProcessing))
+                start(Session(meeting?.id, meeting?.title ?: newTitle, true, cloudProcessing))
             }) { Text("Start") } },
             dismissButton = { TextButton(onClick = { capturePrompt = false }) { Text("Cancel") } })
     }
@@ -351,7 +366,7 @@ private fun TulsaApp(
             scope.launch {
                 try {
                     source.approve(meeting.id, action.id)
-                    refresh(meeting.id)
+                    if (screen == meeting.id) detailRevision++
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -514,12 +529,13 @@ private fun LiveScreen(session: Session, room: RoomState, finishing: Boolean, le
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(session.title, style = MaterialTheme.typography.displaySmall)
                 LiveLabel(when {
+                    room.ended -> "Room ended"
                     finishing -> "Finishing recording"
                     !room.ready -> "Connecting"
                     session.captures -> "Recording"
                     else -> "Live room"
                 })
-                OutlinedButton(onClick = leave, enabled = !finishing) {
+                OutlinedButton(onClick = leave, enabled = !finishing && !room.ended) {
                     Text(if (session.captures && room.ready) "Stop recording" else "Leave room")
                 }
             }

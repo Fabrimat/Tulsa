@@ -27,9 +27,12 @@ leaves the foreground. Session audio is streamed directly as 16 kHz PCM and is
 never saved on the handset. **View live room** starts a read-only subscription.
 For a new room, choose whether the server may use cloud providers. Local-only
 recording needs compatible local server providers for both speech and live notes.
-The highlighted voice is the latest completed turn. The talk-share rings use
-the measured duration of the turns received since joining. Demo rehearsals use
-synthetic turn events and do not access the microphone.
+Android room capture requests filtered roster snapshots. Recording and viewing
+a room show the latest completed turn and talk share from the server's current
+roster. Anonymous voices show their room labels. When the server withdraws a
+name, share, or excerpt, the next snapshot replaces the previous display.
+When the server ends the room, Android stops recording or viewing and refreshes
+the meeting details. Demo rehearsals use synthetic turns without microphone access.
 
 ## Nothing Phone (4a) Glyph Bar
 

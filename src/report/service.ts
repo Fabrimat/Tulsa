@@ -50,10 +50,13 @@ export class ReportService {
     return m
   }
 
-  #requireOutputAllowed(meetingId: Id): void {
+  #requireOutputAllowed(
+    meetingId: Id,
+    message = 'Report output unavailable while Tulsa cannot verify participant exclusions'
+  ): void {
     const { store } = this.#d
     if (excludedPeople(store.listNotices(meetingId), store.biometricOptOuts()).size) {
-      throw new ReportError('Report output unavailable while Tulsa cannot verify participant exclusions', 409)
+      throw new ReportError(message, 409)
     }
   }
 
@@ -162,13 +165,24 @@ export class ReportService {
   }
 
   /** Records the user's answer. Approval does not deliver anything by itself. */
-  async decide(itemId: Id, decision: 'approved' | 'rejected'): Promise<ActionItem> {
-    const item = this.#d.store.listActionItems().find((i) => i.id === itemId)
-    if (!item) throw new ReportError(`Action item ${itemId} not found`, 404)
-    if (item.status !== 'proposed') throw new ReportError(`Action item is already ${item.status}`, 409)
-    if (this.#d.memoryRoot) this.#requireOutputAllowed(item.meetingId)
-    const updated = this.#d.store.setActionItemStatus(itemId, decision)
-    await this.writeMemoryNote(item.meetingId)
+  async decide(itemId: Id, decision: 'approved' | 'rejected', meetingId?: Id): Promise<ActionItem> {
+    const { store } = this.#d
+    const updated = store.withWriteTransaction(() => {
+      const item = store.listActionItems({ meetingId }).find((i) => i.id === itemId)
+      if (!item) throw new ReportError(`Action item ${itemId} not found`, 404)
+      this.#requireOutputAllowed(item.meetingId)
+      if (item.status !== 'proposed') throw new ReportError(`Action item is already ${item.status}`, 409)
+      const updated = store.decideActionItemAsHuman(itemId, decision)
+      if (!updated) throw new ReportError('Action item is no longer proposed', 409)
+      return updated
+    })
+    await this.writeMemoryNote(updated.meetingId).catch((err: unknown) =>
+      log('warn', 'report.decision_note_failed', { itemId, error: (err as Error).name })
+    )
+    this.#requireOutputAllowed(
+      updated.meetingId,
+      'Decision recorded. Action item output unavailable while Tulsa cannot verify participant exclusions.'
+    )
     return updated
   }
 }

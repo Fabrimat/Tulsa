@@ -21,6 +21,21 @@ jobs:
       - run: pnpm check:load
       - run: pnpm build
 
+  server-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - run: cargo +stable fmt --manifest-path server-rust/Cargo.toml --check
+      - run: cargo +stable clippy --manifest-path server-rust/Cargo.toml --locked --all-targets -- -D warnings
+      - run: cargo +stable test --manifest-path server-rust/Cargo.toml --locked
+      - run: cargo +stable build --manifest-path server-rust/Cargo.toml --release --locked
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: node scripts/server-contract.mjs node dist/cli/main.js serve-server
+      - run: node scripts/server-contract.mjs server-rust/target/release/tulsa-server
+
   face-analyzer:
     runs-on: ubuntu-latest
     steps:

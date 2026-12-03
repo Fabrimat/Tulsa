@@ -1,5 +1,4 @@
-import Anthropic from '@anthropic-ai/sdk'
-import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod'
+import type Anthropic from '@anthropic-ai/sdk'
 import { z } from 'zod'
 import type { ProcessingLocation } from '../domain/types.ts'
 import { requireStep, type Authorization } from '../privacy/policy.ts'
@@ -24,18 +23,23 @@ const Description = z.object({
 export class ClaudeScreenDescriber implements ScreenDescriber {
   readonly name: string
   readonly location = 'cloud:anthropic' as const
-  readonly #client: Anthropic
+  #client?: Anthropic
+  readonly #apiKey?: Secret
   readonly #model: string
 
   constructor(opts: { apiKey?: Secret; model: string; client?: Anthropic }) {
-    this.#client = opts.client ?? new Anthropic({ apiKey: opts.apiKey?.reveal(), maxRetries: 0 })
+    this.#client = opts.client
+    this.#apiKey = opts.apiKey
     this.#model = opts.model
     this.name = `claude-vision:${opts.model}`
   }
 
   async describe(auth: Authorization, jpeg: Buffer, signal: AbortSignal): Promise<string | null> {
     requireStep(auth, 'screen-describe')
-    const r = await this.#client.beta.messages.parse(
+    const { default: SDK } = await import('@anthropic-ai/sdk')
+    const { betaZodOutputFormat } = await import('@anthropic-ai/sdk/helpers/beta/zod')
+    const client = this.#client ??= new SDK({ apiKey: this.#apiKey?.reveal(), maxRetries: 0 })
+    const r = await client.beta.messages.parse(
       {
         model: this.#model,
         max_tokens: 1024,

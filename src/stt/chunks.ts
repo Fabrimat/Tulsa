@@ -38,14 +38,7 @@ export async function* wavChunks(path: string, pick: ChannelPick, maxSec: number
   const info = await wavInfo(path)
   for (let start = 0; start < info.durationSec; start += maxSec) {
     const end = Math.min(info.durationSec, start + maxSec)
-    let mono: Float32Array
-    if (pick === 'mix' && info.channels > 1) {
-      const chans = await Promise.all(Array.from({ length: info.channels }, (_, c) => readWavRange(path, c, start, end)))
-      mono = new Float32Array(chans[0]?.samples.length ?? 0)
-      for (const c of chans) for (let i = 0; i < mono.length; i++) mono[i] = (mono[i] ?? 0) + (c.samples[i] ?? 0) / chans.length
-    } else {
-      mono = (await readWavRange(path, pick === 'mix' ? 0 : pick, start, end)).samples
-    }
+    const { samples: mono } = await readWavRange(path, pick, start, end)
     const samples = resample(mono, info.sampleRate, CHUNK_RATE)
     yield { start, end, samples, wav: encodeWav({ sampleRate: CHUNK_RATE, channels: [samples] }) }
   }

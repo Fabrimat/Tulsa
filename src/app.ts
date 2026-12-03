@@ -1,6 +1,6 @@
 import { loadConfig, type TulsaConfig } from './config/config.ts'
 import { IngestService } from './ingest/service.ts'
-import { FakeVoiceEmbedder, SherpaVoiceEmbedder, type VoiceEmbedder } from './biometrics/voice-embedder.ts'
+import { FakeVoiceEmbedder, ProcessVoiceEmbedder, type VoiceEmbedder } from './biometrics/voice-embedder.ts'
 import { VoiceprintService } from './biometrics/voiceprints.ts'
 import { FaceService } from './biometrics/faces.ts'
 import { FakeFaceAnalyzer, type FaceAnalyzer } from './biometrics/face-analyzer.ts'
@@ -65,7 +65,7 @@ export function createApp(
   const ask = new AskService({ store, llm: askLlm })
   const embedder =
     overrides.voiceEmbedder ??
-    (config.voice.model === 'fake' ? new FakeVoiceEmbedder() : config.voice.model ? lazySherpa(config.voice.model) : undefined)
+    (config.voice.model === 'fake' ? new FakeVoiceEmbedder() : config.voice.model ? new ProcessVoiceEmbedder(config.voice.model) : undefined)
   const voiceprints =
     cipher && embedder ? new VoiceprintService({ store, embedder, threshold: config.voice.threshold }) : undefined
   const analyzer =
@@ -104,20 +104,6 @@ function createLiveStt(config: TulsaConfig): StreamingStt | undefined {
   }
   if (config.stt.liveProvider !== 'openai' || !config.openai.apiKey) return undefined
   return new OpenAIStreaming({ apiKey: config.openai.apiKey, model: config.stt.openaiLiveModel, language: config.liveLanguage })
-}
-
-/** Loads the native model only on first use, so startup never fails on it. */
-function lazySherpa(modelPath: string): VoiceEmbedder {
-  let real: SherpaVoiceEmbedder | undefined
-  return {
-    get model() {
-      return `sherpa-onnx:${modelPath.split('/').pop() ?? modelPath}`
-    },
-    embed(samples, rate) {
-      real ??= new SherpaVoiceEmbedder(modelPath)
-      return real.embed(samples, rate)
-    }
-  }
 }
 
 /**

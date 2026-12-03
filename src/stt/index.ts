@@ -20,7 +20,7 @@ export function createSttProvider(config: TulsaConfig): SttProvider {
   if (config.stt.provider === 'local') {
     const engine = createLocalEngine(config)
     if (!engine) return missing('local', 'local', 'TULSA_LOCAL_WHISPER_DIR is not set (a sherpa-onnx Whisper folder)')
-    return new LocalSttProvider(engine)
+    return new LocalSttProvider(engine, config.stt.local.windowSec)
   }
   if (config.stt.provider === 'elevenlabs') {
     const el = config.stt.elevenlabs
@@ -42,7 +42,7 @@ const localEngines = new Map<string, SherpaLocalEngine>()
 export function createLocalEngine(config: TulsaConfig): SherpaLocalEngine | undefined {
   const l = config.stt.local
   if (!l.whisperDir) return undefined
-  const key = JSON.stringify([l, config.liveLanguage])
+  const key = JSON.stringify([l.whisperDir, l.segmentation, l.embedding, l.threads, l.clusterThreshold, config.liveLanguage])
   let engine = localEngines.get(key)
   if (!engine) {
     engine = SherpaLocalEngine.fromDir(l.whisperDir, { segmentation: l.segmentation, embedding: l.embedding, language: config.liveLanguage, threads: l.threads, clusterThreshold: l.clusterThreshold })

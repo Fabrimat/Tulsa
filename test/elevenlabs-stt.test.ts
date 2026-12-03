@@ -86,7 +86,7 @@ describe('ElevenLabsSttProvider (files)', () => {
 })
 
 describe('ElevenLabsStreaming (live) against a fake Scribe Realtime server', () => {
-  async function fakeScribe() {
+  async function fakeScribe(delayedFinal = false) {
     const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' })
     const sessions: { url: string; key?: string; bytes: number; commits: number }[] = []
     wss.on('connection', (ws, req) => {
@@ -99,7 +99,9 @@ describe('ElevenLabsStreaming (live) against a fake Scribe Realtime server', () 
         if (m.commit) {
           s.commits++
           const words = diarize ? [...w('Uno', 1, 1.5, 'speaker_0'), ...w('Due', 1.6, 2, 'speaker_1')] : w('Mine', 0.5, 1)
-          ws.send(JSON.stringify({ message_type: 'committed_transcript_with_timestamps', text: 'x', words }))
+          if (delayedFinal) ws.send(JSON.stringify({ message_type: 'committed_transcript_with_timestamps', words: w('Earlier', 0, 0.2) }))
+          const final = JSON.stringify({ message_type: 'committed_transcript_with_timestamps', text: 'x', words })
+          setTimeout(() => ws.send(final), delayedFinal ? 1800 : 0)
         }
       })
     })
@@ -125,8 +127,8 @@ describe('ElevenLabsStreaming (live) against a fake Scribe Realtime server', () 
     expect(out.map((u) => u.speaker).sort()).toEqual(['M1', 'S1', 'S2'])
   })
 
-  it('room layout: one diarized session', async () => {
-    const { wss, sessions, base } = await fakeScribe()
+  it('drains a delayed room final even when an earlier VAD result arrives first', async () => {
+    const { wss, sessions, base } = await fakeScribe(true)
     const out: LiveUtterance[] = []
     const s = await new ElevenLabsStreaming({ apiKey: new Secret('k'), baseUrl: base }).open(auth(), { onUtterance: (u) => out.push(u), onError: () => undefined }, { layout: 'room' })
     s.send(Buffer.alloc(RATE * 2))
@@ -136,6 +138,7 @@ describe('ElevenLabsStreaming (live) against a fake Scribe Realtime server', () 
     expect(sessions[0]!.url).toContain('diarize=true')
     expect(sessions[0]!.url).not.toContain('language_code')
     expect(out.map((u) => [u.speaker, u.text])).toEqual([
+      ['S1', 'Earlier'],
       ['S1', 'Uno'],
       ['S2', 'Due']
     ])
