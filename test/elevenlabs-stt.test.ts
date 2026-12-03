@@ -36,12 +36,13 @@ describe('Scribe words to segments', () => {
 })
 
 describe('ElevenLabsSttProvider (files)', () => {
-  function fake(calls: { url: string; key?: string; form: FormData; audio?: Buffer }[], words: (n: number) => ScribeWord[]) {
+  /** `words` gets the request's diarize flag: the two laptop requests run in parallel, in any order. */
+  function fake(calls: { url: string; key?: string; form: FormData; audio?: Buffer }[], words: (diarize: boolean) => ScribeWord[]) {
     return (async (url: URL, init: RequestInit) => {
       const form = init.body as FormData
       const file = form.get('file') as Blob
       calls.push({ url: String(url), key: (init.headers as Record<string, string>)['xi-api-key'], form, audio: Buffer.from(await file.arrayBuffer()) })
-      return new Response(JSON.stringify({ language_code: 'ita', words: words(calls.length) }), { status: 200 })
+      return new Response(JSON.stringify({ language_code: 'ita', words: words(form.get('diarize') === 'true') }), { status: 200 })
     }) as unknown as typeof fetch
   }
 
@@ -66,7 +67,7 @@ describe('ElevenLabsSttProvider (files)', () => {
     const sys = new Float32Array(RATE).fill(-0.25)
     writeFileSync(path, encodeWav({ sampleRate: RATE, channels: [mic, sys] }))
     const calls: { url: string; form: FormData; audio?: Buffer }[] = []
-    const p = new ElevenLabsSttProvider({ apiKey: new Secret('k'), fetchImpl: fake(calls, (n) => (n === 1 ? w('Me', 0.1, 0.4) : [...w('Them', 0.5, 0.8, 'speaker_0'), ...w('Too', 0.9, 1, 'speaker_1')])) })
+    const p = new ElevenLabsSttProvider({ apiKey: new Secret('k'), fetchImpl: fake(calls, (diarize) => (diarize ? [...w('Them', 0.5, 0.8, 'speaker_0'), ...w('Too', 0.9, 1, 'speaker_1')] : w('Me', 0.1, 0.4))) })
     const r = await p.transcribe(auth(), { path, mimeType: 'audio/wav', layout: 'mic-system' })
     const byDiarize = Object.fromEntries(calls.map((c) => [String(c.form.get('diarize')), parseWav(c.audio!)]))
     expect(byDiarize.false!.channels).toHaveLength(1)
