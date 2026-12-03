@@ -208,6 +208,14 @@ recorded as notified.
    Plain `http://` is accepted only for loopback, Tailscale addresses and
    MagicDNS names (`server`, `*.ts.net`); any other host needs `https://`.
 
+## Room microphone and room demo
+
+Choose **In the room** in a meeting to capture a single microphone. The
+**Tulsa room demo** panel runs independently with 2–32 synthetic voices. Use
+**Play stream** to see how turns appear and **Rename** or **Merge** to correct
+the demo roster. Corrections last until you change the voice count or reopen
+the panel. The demo uses no microphone, credentials or meeting records.
+
 ## Develop
 
 No build step: Orca transpiles `src/*.ts(x)` when it loads them.

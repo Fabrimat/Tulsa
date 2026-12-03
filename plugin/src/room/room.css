@@ -1,0 +1,123 @@
+* { box-sizing: border-box; }
+
+:root {
+  color-scheme: light;
+  background: var(--paper);
+  color: var(--ink);
+  font: 16px/1.5 var(--body);
+}
+
+:root[data-room-theme="dark"] { color-scheme: dark; }
+
+body { margin: 0; }
+main { max-inline-size: 80rem; margin-inline: auto; padding: var(--s6); }
+h1, h2, p { margin: 0; }
+h1, h2 { font: 400 1.5rem/1.2 var(--heading); }
+h1 { font-size: clamp(1.75rem, 4vw, 2.5rem); }
+
+.masthead, .section-heading, .controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3);
+}
+
+.masthead {
+  align-items: end;
+  justify-content: space-between;
+  border-block-start: 4px solid var(--ink);
+  padding-block: var(--s5);
+}
+
+.masthead p, .section-heading span, label, .voice-note, time { color: var(--quiet); }
+.masthead h1 { margin-block: var(--s1) var(--s2); }
+.eyebrow, .section-heading span, time {
+  font: 0.875rem/1.5 var(--metric);
+}
+.eyebrow { text-transform: uppercase; letter-spacing: 0.045em; }
+
+button, select, input {
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  min-block-size: 2.5rem;
+  max-inline-size: 100%;
+  padding: var(--s1) var(--s2);
+}
+button { cursor: pointer; }
+button:hover { border-color: var(--ink); text-decoration: underline; }
+#play, #save { color: var(--surface); background: var(--ink); border-color: var(--ink); }
+:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+
+.now {
+  display: grid;
+  grid-template-columns: minmax(9rem, 1fr) minmax(0, 3fr);
+  gap: var(--s4);
+  border-block: 1px solid var(--rule);
+  border-inline-start: 4px solid var(--signal);
+  background: var(--surface);
+  padding: var(--s4);
+}
+.now.overlap { border-inline-start-color: var(--overlap); }
+#current p + p { margin-block-start: var(--s1); }
+.signal { color: var(--signal); }
+.overlap .signal { color: var(--overlap); }
+
+.score {
+  display: grid;
+  grid-template-columns: minmax(16rem, 2fr) minmax(0, 3fr);
+  gap: var(--s5);
+  margin-block-start: var(--s5);
+}
+.section-heading {
+  justify-content: space-between;
+  border-block-end: 1px solid var(--rule);
+  padding-block-end: var(--s2);
+}
+ul, ol { list-style: none; margin: 0; padding: 0; }
+#voices, #turns { max-block-size: min(33rem, 52dvh); overflow: auto; scrollbar-color: var(--rule) var(--paper); }
+.voice, .turn {
+  border-block-end: 1px solid var(--rule);
+  background: var(--surface);
+}
+.voice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s2);
+  border-inline-start: 3px solid transparent;
+  padding: var(--s1) var(--s3);
+  transition: border-color var(--motion) ease;
+}
+.voice[data-active="true"] { border-inline-start-color: var(--signal); }
+.voice[data-overlap="true"] { border-inline-start-color: var(--overlap); }
+.voice[data-excluded="true"] { background: var(--paper); color: var(--quiet); }
+.voice-name, .turn p, #current { overflow-wrap: anywhere; }
+.voice-note { font-size: 0.875rem; }
+.voice[data-active="true"] .voice-note { color: var(--signal); }
+.voice[data-overlap="true"] .voice-note { color: var(--overlap); }
+.voice-actions { display: flex; flex-wrap: wrap; gap: var(--s1); }
+.voice-actions button { min-block-size: 2rem; font-size: 0.875rem; }
+.turn { padding: var(--s3) var(--s4); }
+.turn header { display: flex; gap: var(--s3); flex-wrap: wrap; margin-block-end: var(--s1); }
+
+dialog {
+  inline-size: min(calc(100% - 2rem), 28rem);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  padding: var(--s5);
+}
+dialog::backdrop { background: var(--ink); opacity: 0.35; }
+dialog form, #edit-fields { display: grid; gap: var(--s3); }
+.sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
+
+@media (max-width: 720px) {
+  main { padding: var(--s3); }
+  .score, .now { grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
+  .score { gap: var(--s5); }
+  #voices { max-block-size: min(20rem, 45dvh); }
+}

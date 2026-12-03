@@ -19,6 +19,13 @@
         "icon": "calendar",
         "entry": "src/panel.tsx",
         "ui": "components"
+      },
+      {
+        "id": "room-demo",
+        "title": "Tulsa room demo",
+        "icon": "activity",
+        "entry": "src/room/room.html",
+        "ui": "html"
       }
     ],
     "commands": [
