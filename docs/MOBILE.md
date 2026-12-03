@@ -13,11 +13,11 @@ The Android workflow uploads both PNGs.
 ## Connect to Tulsa
 
 Open Settings and enter the server origin, API token and live token from the
-[Tulsa client API](SERVER.md). An HTTPS origin
-uses normal certificate validation. For an HTTP origin such as
-`http://100.64.0.10:8787`, connect the phone to your tailnet first. The client
-only accepts HTTP for numeric addresses in the Tailscale IPv4 range and
-disables HTTP redirects and proxies. Connection details are encrypted on-device
+[Tulsa client API](SERVER.md). Connect the
+phone to your tailnet and use the Tulsa operator's HTTPS origin with a trusted
+certificate, for example a private Tailscale Serve address. The client uses
+HTTPS and WSS and disables redirects and proxies. Editing the URL clears the
+token fields so each server receives only credentials entered for it. Connection details are encrypted on-device
 using an Android Keystore key. Use **Use demo data** to remove them.
 
 The optional approval token is the server's admin token. It enables the
@@ -25,6 +25,8 @@ confirmed approval of a single proposal in Tulsa. Recording starts after a
 notice confirmation and Android microphone permission, and ends when Tulsa
 leaves the foreground. Session audio is streamed directly as 16 kHz PCM and is
 never saved on the handset. **View live room** starts a read-only subscription.
+For a new room, choose whether the server may use cloud providers. Local-only
+recording needs compatible local server providers for both speech and live notes.
 The highlighted voice is the latest completed turn. The talk-share rings use
 the measured duration of the turns received since joining. Demo rehearsals use
 synthetic turn events and do not access the microphone.

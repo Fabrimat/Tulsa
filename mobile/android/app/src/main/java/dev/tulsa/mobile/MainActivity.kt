@@ -32,7 +32,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -43,6 +42,7 @@ import kotlinx.coroutines.flow.*
 
 class MainActivity : ComponentActivity() {
     private val foreground = MutableStateFlow(false)
+    private var liveJob: Job? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -70,6 +70,7 @@ class MainActivity : ComponentActivity() {
                 if (!loaded) CircularProgressIndicator()
                 else key(source) {
                     TulsaApp(source, foreground = active, connection = connection, storageError = storageError,
+                        registerLiveJob = { liveJob = it },
                         saveConnection = {
                             withContext(Dispatchers.IO) { store.save(it) }
                             connection = it
@@ -82,14 +83,18 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onResume() { super.onResume(); foreground.value = true }
-    override fun onPause() { foreground.value = false; super.onPause() }
+    override fun onPause() {
+        liveJob?.cancel()
+        foreground.value = false
+        super.onPause()
+    }
 }
 
 class DemoModel : ViewModel() {
     val source = DemoSource()
 }
 
-private data class Session(val meeting: Meeting?, val title: String, val captures: Boolean)
+private data class Session(val meeting: Meeting?, val title: String, val captures: Boolean, val cloudProcessing: Boolean = false)
 
 @Composable
 private fun TulsaApp(
@@ -99,6 +104,7 @@ private fun TulsaApp(
     connection: Connection? = null,
     storageError: Boolean = false,
     saveConnection: suspend (Connection?) -> Unit = {},
+    registerLiveJob: (Job?) -> Unit = {},
 ) {
     var meetings by remember(source) { mutableStateOf(if (source is DemoSource) demoMeetings else emptyList()) }
     var screen by rememberSaveable { mutableStateOf(initialScreen) }
@@ -108,6 +114,7 @@ private fun TulsaApp(
     var busy by remember { mutableStateOf(false) }
     var capturePrompt by remember { mutableStateOf(false) }
     var draftTitle by rememberSaveable { mutableStateOf("") }
+    var cloudProcessing by rememberSaveable { mutableStateOf(false) }
     var pendingPermission by remember { mutableStateOf<Session?>(null) }
     var session by remember { mutableStateOf<Session?>(null) }
     var room by remember { mutableStateOf(RoomState()) }
@@ -150,8 +157,9 @@ private fun TulsaApp(
         }
         room = RoomState()
         finishing = false
+        registerLiveJob(currentCoroutineContext().job)
         try {
-            val target = request.meeting ?: source.create(request.title)
+            val target = request.meeting ?: source.create(request.title, request.cloudProcessing)
             recordingMeetingId = target.id
             val events = if (source is TulsaServer) source.live(target.id, request.captures, stop.receiveAsFlow())
                 else demoLive(stop.receiveAsFlow())
@@ -167,6 +175,7 @@ private fun TulsaApp(
             error = "The live room is unavailable. Check your live token and meeting."
             recordingMeetingId?.let { screen = it }
         } finally {
+            registerLiveJob(null)
             recordingMeetingId = null
             session = null
         }
@@ -228,6 +237,7 @@ private fun TulsaApp(
                     })
                 else -> MeetingsScreen(meetings, { screen = it }) {
                     draftTitle = ""
+                    cloudProcessing = false
                     capturePrompt = true
                 }
             }
@@ -244,11 +254,18 @@ private fun TulsaApp(
                         label = { Text("Meeting name") }, singleLine = true)
                     Text(if (source is DemoSource) "Use synthetic audio events." else
                         "Continue after telling everyone that Tulsa will record this room.")
+                    if (source is TulsaServer) {
+                        if (meeting == null) Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Allow Tulsa's cloud providers to process the meeting", Modifier.weight(1f))
+                            Checkbox(checked = cloudProcessing, onCheckedChange = { cloudProcessing = it })
+                        } else Text(if (meeting.cloudProcessing) "Cloud processing is allowed for this meeting."
+                            else "This meeting uses local processing only.")
+                    }
                 }
             },
             confirmButton = { TextButton(enabled = meeting != null || newTitle.isNotEmpty(), onClick = {
                 capturePrompt = false
-                start(Session(meeting, meeting?.title ?: newTitle, true))
+                start(Session(meeting, meeting?.title ?: newTitle, true, cloudProcessing))
             }) { Text("Start") } },
             dismissButton = { TextButton(onClick = { capturePrompt = false }) { Text("Cancel") } })
     }
@@ -376,7 +393,14 @@ private fun ConnectionScreen(connection: Connection?, storageError: Boolean, sav
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Connection", style = MaterialTheme.typography.headlineMedium)
         if (storageError) Text("Saved credentials could not be opened.", color = MaterialTheme.colorScheme.error)
-        OutlinedTextField(url, { url = it }, label = { Text("Tailscale server URL") },
+        OutlinedTextField(url, {
+            if (url != it) {
+                apiToken = ""
+                liveToken = ""
+                adminToken = ""
+            }
+            url = it
+        }, label = { Text("Tailscale HTTPS server URL") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), singleLine = true,
             modifier = Modifier.fillMaxWidth())
         OutlinedTextField(apiToken, { apiToken = it }, label = { Text("API token") },
@@ -391,7 +415,7 @@ private fun ConnectionScreen(connection: Connection?, storageError: Boolean, sav
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             visualTransformation = PasswordVisualTransformation(), singleLine = true,
             modifier = Modifier.fillMaxWidth())
-        if (invalid) Text("Enter an HTTPS origin or Tailscale IPv4 HTTP origin, and both tokens.",
+        if (invalid) Text("Enter an HTTPS origin and both access tokens.",
             color = MaterialTheme.colorScheme.error)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
@@ -425,7 +449,7 @@ private fun LiveScreen(session: Session, room: RoomState, finishing: Boolean, le
             VoiceTile(voice, activeLabel = "Last spoke")
         }
         if (room.latest.isNotBlank()) item {
-            Text(room.latest, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Text(room.latest)
         }
         room.pill?.let { pill ->
             item {

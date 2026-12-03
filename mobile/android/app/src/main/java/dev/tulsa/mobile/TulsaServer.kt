@@ -51,9 +51,9 @@ internal class TulsaServer(internal val connection: Connection, internal val htt
         check(result.getJSONObject("actionItem").getString("status") == "approved")
     }
 
-    override suspend fun create(title: String): Meeting {
+    override suspend fun create(title: String, cloudProcessing: Boolean): Meeting {
         val payload = JSONObject().put("title", title).put("clientTag", "internal").put("settings",
-            JSONObject().put("cloudProcessing", false).put("voiceprints", false)
+            JSONObject().put("cloudProcessing", cloudProcessing).put("voiceprints", false)
                 .put("faceTracking", false).put("screenCapture", false))
         return request("meetings", payload = payload).getJSONObject("meeting").meeting()
     }
@@ -92,7 +92,8 @@ internal class TulsaServer(internal val connection: Connection, internal val htt
         val date = runCatching { OffsetDateTime.parse(rawDate).format(DateTimeFormatter.ofPattern("MMM d · HH:mm")) }
             .getOrDefault(rawDate)
         return Meeting(getString("id"), getString("title"), date, "", emptyList(), emptyList(), emptyList(),
-            reportAvailable = getString("status") == "transcribed")
+            reportAvailable = getString("status") == "transcribed",
+            cloudProcessing = getJSONObject("settings").getBoolean("cloudProcessing"))
     }
 }
 

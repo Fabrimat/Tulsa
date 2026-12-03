@@ -16,8 +16,8 @@ import java.util.concurrent.TimeUnit
 class TransportTest {
     private val token = "synthetic-token-only"
 
-    @Test fun cleartextIsRestrictedToTheTailnetRange() {
-        assertNotNull(Connection.create("http://100.64.0.1:8787", token, token))
+    @Test fun configuredConnectionsRequireHttpsEvenOnSharedIpv4Space() {
+        assertNull(Connection.create("http://100.64.0.1:8787", token, token))
         assertNotNull(Connection.create("https://tulsa.example", token, token))
         assertNull(Connection.create("http://100.63.0.1", token, token))
         assertNull(Connection.create("http://100.128.0.1", token, token))
@@ -34,7 +34,7 @@ class TransportTest {
     @Test fun meetingReadsUseBearerAndDecodeReport() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("""{"meeting":{"id":"m","title":"Synthetic review",
-                "status":"reported","occurredAt":"2026-01-01T10:00:00Z"},
+                "status":"reported","occurredAt":"2026-01-01T10:00:00Z","settings":{"cloudProcessing":false}},
                 "report":{"summary":"Sample summary","decisions":[{"text":"Use a fixture"}]},
                 "actionItems":[{"id":"a","text":"Review","status":"proposed"}],
                 "participation":{"speakers":[{"speaker":"S1","share":0.55}]}}"""))
@@ -58,7 +58,7 @@ class TransportTest {
                     val hello = JSONObject(text)
                     if (hello.optString("type") == "observe" && hello.optString("token") == token) {
                         webSocket.send("""{"type":"room-state","meetingId":"m","names":{"S1":"Ada"}}""")
-                        webSocket.send("""{"type":"utterance","speaker":"S1","text":"Synthetic turn","at":3000,"durationMs":1000}""")
+                        webSocket.send("""{"type":"utterance","speaker":"S1","text":"Synthetic turn","at":3000,"durationMs":150000}""")
                         webSocket.send("""{"type":"ended"}""")
                     } else webSocket.close(1008, "Unexpected handshake")
                 }
@@ -72,8 +72,22 @@ class TransportTest {
             val state = events.fold(RoomState(), RoomState::apply)
             assertEquals("Ada", state.voices().single().name)
             assertEquals(100, state.voices().single().share)
+            assertEquals(150_000L, state.talk["S1"])
             assertEquals("Synthetic turn", state.latest)
             assertTrue(state.ended)
+        }
+    }
+
+    @Test fun creationUsesTheChosenCloudSetting() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"meeting":{"id":"m","title":"Synthetic recording",
+                "status":"created","occurredAt":"2026-01-01T10:00:00Z","settings":{"cloudProcessing":true}}}"""))
+            val source = TulsaServer(Connection(server.url("/"), token, token))
+            assertTrue(source.create("Synthetic recording", cloudProcessing = true).cloudProcessing)
+            val request = server.takeRequest(3, TimeUnit.SECONDS)!!
+            val settings = JSONObject(request.body.readUtf8()).getJSONObject("settings")
+            assertTrue(settings.getBoolean("cloudProcessing"))
+            assertFalse(settings.getBoolean("voiceprints"))
         }
     }
 

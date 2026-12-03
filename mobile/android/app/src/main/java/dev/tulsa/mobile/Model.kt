@@ -12,6 +12,7 @@ data class Meeting(
     val voices: List<Voice>,
     val live: Boolean = false,
     val reportAvailable: Boolean = false,
+    val cloudProcessing: Boolean = false,
 )
 
 interface MeetingSource {
@@ -19,14 +20,14 @@ interface MeetingSource {
     suspend fun meetings(): List<Meeting>
     suspend fun detail(id: String) = meetings().first { it.id == id }
     suspend fun approve(meetingId: String, actionId: String)
-    suspend fun create(title: String): Meeting
+    suspend fun create(title: String, cloudProcessing: Boolean): Meeting
     suspend fun generateReport(id: String)
 }
 
 class DemoSource : MeetingSource {
     private var current = demoMeetings
     override suspend fun meetings() = current
-    override suspend fun create(title: String): Meeting {
+    override suspend fun create(title: String, cloudProcessing: Boolean): Meeting {
         val meeting = Meeting(java.util.UUID.randomUUID().toString(), title, "Today", "", emptyList(), emptyList(), emptyList())
         current = listOf(meeting) + current
         return meeting

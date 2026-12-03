@@ -87,6 +87,11 @@ internal fun TulsaServer.live(id: String, capture: Boolean, stop: Flow<Unit>): F
             messages.close(IOException("Room connection lost"))
         }
 
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(1000, null)
+            messages.close()
+        }
+
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             messages.close()
         }
@@ -116,7 +121,7 @@ internal fun TulsaServer.live(id: String, capture: Boolean, stop: Flow<Unit>): F
                 "names" -> send(RoomEvent.Names(json.getJSONObject("names").stringValues()))
                 "utterance" -> send(RoomEvent.Turn(json.getString("speaker"),
                     json.optString("name").takeIf { it.isNotBlank() }, json.getString("text"),
-                    json.optLong("durationMs", -1).takeIf { it in 0..120_000 }))
+                    json.optLong("durationMs", -1).takeIf { it >= 0 }))
                 "pill" -> json.getJSONObject("pill").let {
                     send(RoomEvent.Pill(it.getString("id"), it.getString("text"), it.optString("kind") == "action"))
                 }

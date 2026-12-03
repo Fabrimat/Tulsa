@@ -21,18 +21,13 @@ internal data class Connection(val url: HttpUrl, val apiToken: String, val liveT
             val parsed = url.trim().toHttpUrlOrNull() ?: return null
             if (parsed.encodedPath != "/" || parsed.query != null || parsed.fragment != null ||
                 parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
-            if (!parsed.isHttps && !tailnetIpv4(parsed.host)) return null
+            if (!parsed.isHttps) return null
             if (!validToken(apiToken) || !validToken(liveToken) || (adminToken.isNotEmpty() && !validToken(adminToken))) return null
             return Connection(parsed, apiToken, liveToken, adminToken)
         }
 
         private fun validToken(token: String) = token.length in 16..512 && token.all { it in '!'..'~' }
 
-        private fun tailnetIpv4(host: String): Boolean {
-            val parts = host.split('.').map { it.toIntOrNull() ?: return false }
-            return parts.size == 4 && parts.all { it in 0..255 } && parts[0] == 100 && parts[1] in 64..127 &&
-                parts.joinToString(".") == host
-        }
     }
 }
 
