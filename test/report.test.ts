@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -71,6 +71,49 @@ describe('ReportService', () => {
     expect(note).toContain('cloud processing off')
 
     expect(store.listProcessing(m.id).map((e) => e.step)).toEqual(['llm-report', 'memory-note', 'action-proposal'])
+  })
+
+  it('withholds persistence and publication when a withdrawal arrives during generation', async () => {
+    const { store, m } = setup()
+    const person = store.createPerson('Synthetic voice')
+    const sink = new FakeActionItemSink()
+    const fake = new FakeLlmProvider()
+    const llm: LlmProvider = {
+      name: fake.name,
+      location: fake.location,
+      async summarize(auth, input) {
+        const draft = await fake.summarize(auth, input)
+        store.recordConsent(m.id, person.id, 'withdrawn')
+        return draft
+      }
+    }
+    const svc = new ReportService({ store, llm, memoryRoot: memRoot, sink })
+    await expect(svc.generate(m.id)).rejects.toMatchObject({ status: 409 })
+    expect(store.getReport(m.id)).toBeUndefined()
+    expect(store.listActionItems({ meetingId: m.id })).toEqual([])
+    expect(readdirSync(memRoot)).toEqual([])
+    expect(sink.proposed).toEqual([])
+    expect(store.getMeeting(m.id)?.status).toBe(m.status)
+  })
+
+  it('rechecks before each proposal and blocks memory writes after an opt-out', async () => {
+    const { store, m } = setup()
+    const person = store.createPerson('Synthetic voice')
+    const fake = new FakeActionItemSink()
+    const sink = {
+      name: fake.name,
+      propose: async (...args: Parameters<FakeActionItemSink['propose']>) => {
+        const ref = await fake.propose(...args)
+        store.recordConsent(m.id, person.id, 'refused')
+        return ref
+      }
+    }
+    await new ReportService({ store, llm: new FakeLlmProvider() }).generate(m.id)
+    const svc = new ReportService({ store, llm: new FakeLlmProvider(), memoryRoot: memRoot, sink })
+    await expect(svc.proposeActionItems(m.id)).rejects.toMatchObject({ status: 409 })
+    expect(fake.proposed).toHaveLength(1)
+    await expect(svc.writeMemoryNote(m.id)).rejects.toMatchObject({ status: 409 })
+    expect(readdirSync(memRoot)).toEqual([])
   })
 
   it('refuses a cloud LLM when cloud processing is off, before calling it', async () => {
