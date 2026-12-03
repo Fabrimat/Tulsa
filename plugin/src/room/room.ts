@@ -1,3 +1,4 @@
+import { glyph, icon } from './marks.ts'
 import { score } from '../score.ts'
 import { createDemo } from './demo.ts'
 import type { Voice } from './score-model.ts'
@@ -37,9 +38,11 @@ reducedMotion.addEventListener('change', applyTokens)
 applyTokens()
 
 const count = find<HTMLSelectElement>('#voice-count')
+const sort = find<HTMLSelectElement>('#sort')
 const play = find<HTMLButtonElement>('#play')
 const roster = find<HTMLUListElement>('#voices')
 const current = find<HTMLDivElement>('#current')
+const activity = find<HTMLDivElement>('#activity')
 const transcript = find<HTMLOListElement>('#turns')
 const total = find<HTMLSpanElement>('#roster-count')
 const dialog = find<HTMLDialogElement>('#edit')
@@ -56,13 +59,7 @@ let demo = createDemo(Number(count.value))
 let timer: number | undefined
 let restoreFocus: HTMLElement | undefined
 let saveEdit: (() => boolean) | undefined
-const rows = new Map<string, {
-  row: HTMLLIElement
-  name: HTMLElement
-  note: HTMLElement
-  rename?: HTMLButtonElement
-  merge?: HTMLButtonElement
-}>()
+const rows = new Map<string, ReturnType<typeof createRow>>()
 
 function editVoice(voice: Voice, operation: 'rename' | 'merge'): void {
   const source = rows.get(voice.id)
@@ -113,27 +110,60 @@ function editVoice(voice: Voice, operation: 'rename' | 'merge'): void {
   if (control instanceof HTMLInputElement) control.select()
 }
 
+function labeledIcon(kind: Parameters<typeof icon>[0], label: string) {
+  const item = element('span', '', 'badge')
+  item.append(icon(kind))
+  item.title = label
+  item.setAttribute('aria-label', label)
+  return item
+}
+
 function createRow(voice: Voice) {
   const row = element('li', '', 'voice')
-  const identity = element('div')
+  const identity = element('div', '', 'identity')
+  const avatar = element('span', '', 'avatar')
+  avatar.append(voice.excluded ? icon('lock') : glyph(Number(voice.id)))
   const name = element('strong', voice.name, 'voice-name')
-  const note = element('div', '', 'voice-note')
-  identity.append(name, note)
+  const note = element('div', '', 'confidence')
+  const heading = element('div')
+  heading.append(name, note)
+  identity.append(avatar, heading)
   row.append(identity)
   if (voice.excluded) {
     row.dataset.excluded = 'true'
     note.textContent = 'Excluded'
     return { row, name, note }
   }
-
+  const metrics = element('div', '', 'metrics')
+  const share = element('span', '', 'ring')
+  const pct = element('b')
+  share.append(pct)
+  const turns = labeledIcon('turn', 'Turns')
+  const overlaps = labeledIcon('overlap', 'Overlapping turns')
+  metrics.append(share, turns, overlaps)
+  const excerpt = element('p', '', 'excerpt')
+  const chips = element('div', '', 'chips')
   const actions = element('div', '', 'voice-actions')
-  const rename = element('button', 'Rename')
-  const merge = element('button', 'Merge')
-  rename.addEventListener('click', () => editVoice(voice, 'rename'))
-  merge.addEventListener('click', () => editVoice(voice, 'merge'))
-  actions.append(rename, merge)
-  row.append(actions)
-  return { row, name, note, rename, merge }
+  const status = element('span', '', 'voice-status')
+  function button(kind: 'rename' | 'merge' | 'lock', onClick: () => void) {
+    const control = element('button')
+    control.append(icon(kind))
+    control.addEventListener('click', onClick)
+    return control
+  }
+  const rename = button('rename', () => editVoice(voice, 'rename'))
+  const merge = button('merge', () => editVoice(voice, 'merge'))
+  const exclude = button('lock', () => {
+    demo.room.exclude(voice.id)
+    rows.delete(voice.id)
+    row.remove()
+    render()
+    roster.focus()
+    confirmation.textContent = `${voice.name} excluded.`
+  })
+  actions.append(status, rename, merge, exclude)
+  row.append(metrics, excerpt, chips, actions)
+  return { row, name, note, share, pct, turns, overlaps, excerpt, chips, status, rename, merge, exclude }
 }
 
 function timeLabel(seconds: number): string {
@@ -151,28 +181,56 @@ function render(): void {
     nodes.row.remove()
     rows.delete(id)
   }
-  for (const voice of voices) {
+  const duration = voices.reduce((sum, voice) => sum + (demo.room.part(voice.id)?.seconds ?? 0), 0)
+  const value = (voice: Voice) => sort.value === 'share' ? demo.room.part(voice.id)?.seconds : demo.room.latest(voice.id)?.seconds
+  const ordered = sort.value === 'seat' ? voices : [...voices].sort((a, b) => (value(b) ?? -1) - (value(a) ?? -1))
+  const focus = document.activeElement
+  for (const [index, voice] of ordered.entries()) {
     let nodes = rows.get(voice.id)
     if (!nodes) {
       nodes = createRow(voice)
       rows.set(voice.id, nodes)
       roster.append(nodes.row)
     }
-    if (voice.excluded) continue
+    if (roster.children[index] !== nodes.row) roster.insertBefore(nodes.row, roster.children[index] ?? null)
+    if (voice.excluded || !nodes.share) continue
     const speaking = active.includes(voice.id)
     nodes.row.dataset.active = String(speaking)
     nodes.row.dataset.overlap = String(speaking && overlap)
     nodes.name.textContent = voice.name
-    const identity = voice.uncertain ? 'Uncertain identity' : ''
-    const status = speaking ? (overlap ? 'Overlapping' : 'Speaking') : ''
-    const latest = demo.room.latest(voice.id)
-    nodes.note.textContent = [status, identity, !speaking && latest ? `Last turn ${timeLabel(latest.seconds)}` : ''].filter(Boolean).join(' · ')
-    nodes.note.hidden = !nodes.note.textContent
-    nodes.rename?.setAttribute('aria-label', `Rename ${voice.name}`)
-    nodes.merge?.setAttribute('aria-label', `Merge ${voice.name}`)
+    const part = demo.room.part(voice.id)
+    const percent = duration ? Math.round((part?.seconds ?? 0) * 100 / duration) : 0
+    nodes.status.textContent = speaking ? 'Speaking' : ''
+    nodes.note.textContent = `${voice.confidence}% ID confidence${voice.uncertain ? ' · uncertain' : ''}`
+    nodes.pct.textContent = `${percent}%`
+    nodes.share.style.setProperty('--share', `${percent}%`)
+    nodes.share.title = nodes.share.ariaLabel = `${percent}% talk share`
+    for (const [badge, value, label] of [
+      [nodes.turns, part?.turns ?? 0, 'turns'],
+      [nodes.overlaps, part?.overlaps ?? 0, 'overlapping turns']
+    ] as const) {
+      if (badge.lastChild?.nodeType === Node.TEXT_NODE) badge.lastChild.remove()
+      badge.append(String(value))
+      badge.title = badge.ariaLabel = `${value} ${label}`
+    }
+    nodes.excerpt.textContent = demo.room.latest(voice.id)?.text ?? 'No turn yet'
+    nodes.excerpt.title = nodes.excerpt.textContent
+    nodes.chips.replaceChildren()
+    for (const [kind, items] of [['topic', part?.topics], ['action', part?.actions]] as const) {
+      for (const text of items ?? []) {
+        const chip = labeledIcon(kind, `${kind === 'topic' ? 'Topic' : 'Action'}: ${text}`)
+        chip.append(text)
+        nodes.chips.append(chip)
+      }
+    }
+    for (const [button, verb] of [[nodes.rename, 'Rename'], [nodes.merge, 'Merge'], [nodes.exclude, 'Exclude']] as const) {
+      button.title = button.ariaLabel = `${verb} ${voice.name}`
+    }
     if (nodes.merge) nodes.merge.hidden = !canMerge
   }
+  if (focus instanceof HTMLElement && roster.contains(focus) && document.activeElement !== focus) focus.focus({ preventScroll: true })
   total.textContent = String(voices.length)
+  roster.classList.toggle('dense', voices.length >= 20)
 
   current.parentElement?.classList.toggle('overlap', overlap)
   const currentLabel = active.map((id) => {
@@ -182,6 +240,11 @@ function render(): void {
   const status = overlap ? 'Overlapping speech' : 'Speaking'
   const currentText = active.length ? `${status} · ${currentLabel}` : 'No current speaker'
   current.replaceChildren(element('strong', currentText, active.length ? 'signal' : ''))
+  activity.replaceChildren(...recent.map(turn => {
+    const bar = element('i')
+    bar.style.height = `${3 + (turn.duration ?? 0) * 3}px`
+    return bar
+  }))
   if (announcement.textContent !== currentText) announcement.textContent = currentText
 
   transcript.replaceChildren(...[...recent].reverse().map((turn) => {
@@ -201,6 +264,7 @@ function pause(): void {
   play.textContent = 'Play stream'
 }
 
+sort.addEventListener('change', render)
 count.addEventListener('change', () => {
   pause()
   demo = createDemo(Number(count.value))

@@ -18,6 +18,6 @@ Baseline: `feat/stt-local` (PR 49). The panel requests data from the worker. The
 
 ## Headless preview
 
-Run `node scripts/preview-index.mjs` after installing the repo dependencies to generate the light and dark index fixtures in `.bench/ui-index`. The preview evaluates the real panel and sends synthetic responses in place of worker requests. It maps Orca components to static HTML using Reed Score tokens, so the browser preview reflects Tulsa's content and structure. Orca supplies its own theme and component styling at runtime.
+Run `node scripts/preview-index.mjs` after installing the repo dependencies to generate the light and dark index fixtures in `.bench/ui-index`. The preview evaluates the real panel and sends synthetic responses in place of worker requests. It maps Orca components to static HTML using Orbit tokens, so the browser preview reflects Tulsa's content and structure. Orca supplies its own theme and component styling at runtime.
 
 For another screen, import `createPreview` from `scripts/preview-panel.mjs`, pass your worktree root and a map of request names to fixtures or handlers, and call `preview.press(label)` and `preview.change(label, value)` to set the state. Write `preview.html('light')` and `preview.html('dark')` to HTML files for capture.

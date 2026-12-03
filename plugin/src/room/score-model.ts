@@ -1,6 +1,7 @@
 export interface Voice {
   id: string
   name: string
+  confidence?: number
   uncertain?: boolean
   excluded?: boolean
 }
@@ -9,13 +10,29 @@ export interface Turn {
   id: string
   voiceId: string
   seconds: number
+  duration?: number
+  topic?: string
+  action?: string
   text: string
+}
+
+interface VoicePart {
+  seconds: number
+  turns: number
+  overlaps: number
+  topics: Set<string>
+  actions: Set<string>
+}
+
+function emptyPart(): VoicePart {
+  return { seconds: 0, turns: 0, overlaps: 0, topics: new Set(), actions: new Set() }
 }
 
 /** In-memory roster and rolling transcript for the synthetic room. */
 export class RoomScore {
   readonly voices: Voice[]
   readonly #aliases = new Map<string, string>()
+  #parts = new Map<string, VoicePart>()
   #recent: Turn[] = []
   #latest = new Map<string, Turn>()
   #active: string[] = []
@@ -30,6 +47,10 @@ export class RoomScore {
 
   get active(): readonly string[] {
     return this.#active
+  }
+
+  part(id: string): Readonly<VoicePart> | undefined {
+    return this.#parts.get(id)
   }
 
   latest(id: string): Turn | undefined {
@@ -49,9 +70,30 @@ export class RoomScore {
       .map((turn) => ({ ...turn, voiceId: this.#resolve(turn.voiceId) }))
       .filter((turn) => this.#included(turn.voiceId))
     if (turns.length && !accepted.length) return
-    for (const turn of accepted) this.#latest.set(turn.voiceId, turn)
+    const overlapping = new Set(accepted.map(turn => turn.voiceId)).size > 1
+    for (const turn of accepted) {
+      this.#latest.set(turn.voiceId, turn)
+      const part = this.#parts.get(turn.voiceId) ?? emptyPart()
+      part.seconds += turn.duration ?? 0
+      part.turns++
+      if (overlapping) part.overlaps++
+      if (turn.topic) part.topics.add(turn.topic)
+      if (turn.action) part.actions.add(turn.action)
+      this.#parts.set(turn.voiceId, part)
+    }
     this.#recent = [...this.#recent, ...accepted].slice(-12)
     this.#active = [...new Set(accepted.map((turn) => turn.voiceId))]
+  }
+
+  exclude(id: string): void {
+    const voice = this.#included(id)
+    if (!voice) return
+    voice.excluded = true
+    voice.name = `Voice ${Number(id) + 1}`
+    this.#recent = this.#recent.filter(turn => turn.voiceId !== id)
+    this.#active = this.#active.filter(active => active !== id)
+    this.#parts.delete(id)
+    this.#latest.delete(id)
   }
 
   rename(id: string, value: string): boolean {
@@ -80,6 +122,17 @@ export class RoomScore {
     const targetTurn = this.#latest.get(targetId)
     if (sourceTurn && (!targetTurn || sourceTurn.seconds >= targetTurn.seconds)) {
       this.#latest.set(targetId, redirect(sourceTurn))
+    }
+    const part = this.#parts.get(sourceId)
+    if (part) {
+      const into = this.#parts.get(targetId) ?? emptyPart()
+      into.seconds += part.seconds
+      into.turns += part.turns
+      into.overlaps += part.overlaps
+      for (const topic of part.topics) into.topics.add(topic)
+      for (const action of part.actions) into.actions.add(action)
+      this.#parts.set(targetId, into)
+      this.#parts.delete(sourceId)
     }
     this.#latest.delete(sourceId)
     return true

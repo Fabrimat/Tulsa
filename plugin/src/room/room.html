@@ -10,9 +10,9 @@
     <main>
       <header class="masthead">
         <div>
-          <p class="eyebrow">Tulsa / Room demo</p>
+          <p class="eyebrow">Tulsa &nbsp; / &nbsp; Room</p>
           <h1>Workshop walkthrough</h1>
-          <p>Synthetic voices · No microphone or meeting data</p>
+          <p>Room microphone · Synthetic demo</p>
         </div>
         <div class="controls">
           <label for="voice-count">Demo voices</label>
@@ -23,12 +23,14 @@
       <section class="now" aria-labelledby="current-heading">
         <h2 id="current-heading">Current turn</h2>
         <div id="current"></div>
+        <div id="activity" aria-hidden="true"></div>
       </section>
       <div class="score">
         <section class="roster" aria-labelledby="roster-heading">
           <header class="section-heading">
             <h2 id="roster-heading">Voices</h2>
             <span id="roster-count"></span>
+            <label class="sorting">Order <select id="sort"><option value="seat">Detection order</option><option value="share">Talk time</option><option value="recent">Recent turn</option></select></label>
           </header>
           <ul id="voices" tabindex="0" aria-label="Voice roster"></ul>
         </section>

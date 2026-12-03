@@ -45,3 +45,19 @@ describe('synthetic room score', () => {
     expect(room.voices.map((voice) => voice.id)).toEqual(['x', 'n'])
   })
 })
+
+it('withholds excluded metrics and annotations after playback and label corrections', () => {
+  const room = fixture()
+  room.receive([
+    { id: 'm', voiceId: 'm', seconds: 1, duration: 3, action: 'Print map', text: 'Public' },
+    { id: 'v', voiceId: 'v', seconds: 1, duration: 2, topic: 'Route', text: 'Overlap' }
+  ])
+  expect(room.part('v')).toMatchObject({ seconds: 2, turns: 1, overlaps: 1 })
+  room.merge('v', 'm')
+  expect(room.part('m')).toMatchObject({ seconds: 5, turns: 2, topics: new Set(['Route']), actions: new Set(['Print map']) })
+  room.exclude('m')
+  room.receive([{ id: 'next', voiceId: 'v', seconds: 5, text: 'Hidden' }])
+  expect(room.part('m')).toBeUndefined()
+  expect(room.latest('m')).toBeUndefined()
+  expect(room.recent).toEqual([])
+})
