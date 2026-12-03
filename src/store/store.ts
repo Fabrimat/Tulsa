@@ -461,6 +461,14 @@ export class Store {
     return { ...item, status, proposalRef: proposalRef ?? item.proposalRef, updatedAt }
   }
 
+  /** Commits a direct human decision and invalidates any outstanding Orca approval reference. */
+  decideActionItemAsHuman(id: Id, decision: 'approved' | 'rejected'): ActionItem | undefined {
+    const row = this.db.prepare(
+      "UPDATE action_items SET status = ?, approval_ref_hash = NULL, updated_at = ? WHERE id = ? AND status = 'proposed' RETURNING *"
+    ).get(decision, nowIso(), id) as Row | undefined
+    return row && rowToActionItem(row)
+  }
+
   /**
    * F3. Records where a proposed item was surfaced to the user and issues its approval
    * reference: random, returned once, stored only as a hash. It is issued at most once per

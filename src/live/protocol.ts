@@ -37,11 +37,19 @@ export const ClientMessage = z.discriminatedUnion('type', [
 ])
 export type ClientMessage = z.infer<typeof ClientMessage>
 
-export type ServerMessage =
-  | { type: 'room-state'; meetingId: string; startedAt: number; layout: 'mic-system' | 'room'; names: Record<string, string>; onCamera: string[] }
+type RoomStateMessage = {
+  type: 'room-state'
+  meetingId: string
+  startedAt: number
+  layout: 'mic-system' | 'room'
+  names: Record<string, string>
+  onCamera: string[]
+}
+
+export type ServerMessage = RoomStateMessage
   | { type: 'ready'; meetingId: string; startedAt: number }
   | { type: 'pill'; pill: Pill }
-  | { type: 'utterance'; at: number; speaker: string; name?: string; text: string }
+  | { type: 'utterance'; at: number; durationMs: number; speaker: string; name?: string; text: string }
   | { type: 'status'; message: string }
   /** Speaker labels identified so far (voice), and people seen on camera (faces). */
   | { type: 'names'; names: Record<string, string>; onCamera: string[] }

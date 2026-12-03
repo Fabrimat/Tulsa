@@ -147,6 +147,31 @@ describe('LiveSessions over WebSocket', () => {
     }
   }
 
+  it('pushes STT durations to authorized observers and rejects observer control messages', async () => {
+    await start(new FakeStreamingStt([{ afterBytes: 1, speaker: 'S1', start: 0.2, end: 0.95, text: 'Synthetic decision.' }]))
+    const m = store.createMeeting({ title: 'Synthetic room', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const recorder = client({ type: 'hello', token: TOKEN, meetingId: m.id, layout: 'room' })
+    await recorder.opened
+    await until(() => recorder.messages.some((x) => x.type === 'ready'))
+    const invalid = client({ type: 'observe', token: 'X'.repeat(32), meetingId: m.id })
+    await invalid.closed
+    expect(invalid.code()).toBe(4003)
+    const observer = client({ type: 'observe', token: TOKEN, meetingId: m.id })
+    await observer.opened
+    await until(() => observer.messages.some((x) => x.type === 'room-state'))
+    expect(observer.messages[0]).toMatchObject({ type: 'room-state', meetingId: m.id, layout: 'room' })
+    recorder.ws.send(Buffer.concat([Buffer.from([FRAME_AUDIO]), Buffer.alloc(6400)]))
+    await until(() => observer.messages.some((x) => x.type === 'utterance'))
+    expect(observer.messages.find((x) => x.type === 'utterance')).toMatchObject({ speaker: 'S1', durationMs: 750 })
+    expect(recorder.messages.find((x) => x.type === 'utterance')).toMatchObject({ durationMs: 750 })
+    observer.ws.send(JSON.stringify({ type: 'stop' }))
+    await observer.closed
+    expect(observer.code()).toBe(4001)
+    expect(live.isLive(m.id)).toBe(true)
+    recorder.ws.send(JSON.stringify({ type: 'stop' }))
+    await recorder.closed
+  })
+
   it('streams audio, shows pills, and ends as a Mode A meeting (WAV + transcript)', async () => {
     const chunk = 6400 // 0.1 s of stereo 16 kHz PCM
     await start(

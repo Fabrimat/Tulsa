@@ -49,6 +49,7 @@ export class SherpaLocalEngine implements LocalEngine {
       const ext = import.meta.url.endsWith('.ts') ? '.ts' : '.js'
       const child = fork(new URL(`./local-worker${ext}`, import.meta.url), [], {
         serialization: 'advanced',
+        execArgv: [],
         // Native diagnostics can contain paths and other details.
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         env: { PATH: process.env.PATH }

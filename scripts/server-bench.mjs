@@ -136,7 +136,7 @@ try {
   ws?.terminate()
   observer?.terminate()
   for (const child of [api, mcp]) {
-    if (!child || child.exitCode !== null) continue
+    if (!child || child.exitCode !== null || child.signalCode !== null) continue
     const exit = once(child, 'exit')
     child.kill()
     await exit

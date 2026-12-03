@@ -4,6 +4,7 @@ import { createReadStream } from 'node:fs'
 import type { IncomingMessage, RequestListener, ServerResponse } from 'node:http'
 import { basename } from 'node:path'
 import { parseArgs, promisify } from 'node:util'
+import { loadConfig } from '../config/config.ts'
 import { createApp } from '../app.ts'
 import { createHttpServer } from '../http/server.ts'
 import { log } from '../util/log.ts'
@@ -82,7 +83,9 @@ async function main(argv: string[]): Promise<number> {
     }
   })
 
-  const app = createApp()
+  const app = command === 'serve-server'
+    ? createApp(loadConfig({ ...process.env, TULSA_LOCAL_STT_WINDOW_SEC: process.env.TULSA_LOCAL_STT_WINDOW_SEC ?? '60' }))
+    : createApp()
   try {
     switch (command) {
       case 'serve':
@@ -127,6 +130,7 @@ async function main(argv: string[]): Promise<number> {
           throttle,
           mcp,
           healthRss: serverMode,
+          humanApprovals: serverMode,
           isLive: (id) => liveRef.current?.isLive(id) ?? false
         })
         const { LiveSessions } = await import('../live/session.ts')

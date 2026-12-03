@@ -2,7 +2,8 @@
 
 Server mode serves the HTTP API, WebSocket and MCP from one address. Use the
 server's Tailscale IPv4 on port 8787 or the URL configured by the operator.
-Keep tokens in client secure storage. Send REST and MCP tokens in the
+Keep tokens in client secure storage. Provision the admin token only to
+clients operated by the person authorized to make approval decisions. Send REST and MCP tokens in the
 `Authorization: Bearer <token>` header and the live token in the first
 WebSocket message. The API and live role tokens both apply across all meetings.
 
@@ -11,7 +12,7 @@ WebSocket message. The API and live role tokens both apply across all meetings.
 | `TULSA_API_TOKEN` | Meeting reads, creation, settings, uploads and reports |
 | `TULSA_LIVE_TOKEN` | Live capture and read-only room observation |
 | `TULSA_MCP_TOKEN` | Read-only, local MCP tools |
-| `TULSA_ADMIN_TOKEN` | Meeting deletion and full MCP access |
+| `TULSA_ADMIN_TOKEN` | Meeting deletion, explicit action item approval and full MCP access |
 
 ## Meeting lifecycle
 
@@ -37,6 +38,17 @@ Send JSON with `Content-Type: application/json`.
 
 REST errors use `{ "error": "..." }`. A missing or invalid token yields 401.
 Repeated authentication failures are throttled with 429.
+
+## Human action item approval
+
+After the person confirms the proposed action item in the client, send
+`POST /meetings/{id}/action-items/{itemId}/approve` with the admin bearer
+token and no request body. This server-mode endpoint returns HTTP 200 and
+`{ "actionItem": {...} }` with status `approved`. It only accepts a proposed
+item belonging to that meeting. A wrong meeting or item returns 404, a
+repeated decision returns 409 and the API role gets 403. The decision marks
+the item as approved in Tulsa and updates the local note when available.
+It does not deliver the item or write to external systems.
 
 ## Live capture
 
@@ -67,7 +79,7 @@ further application messages. A room supports eight concurrent observers.
 
 | Event | Fields |
 | --- | --- |
-| `utterance` | `at` (milliseconds since this live connection started), `speaker`, optional `name`, `text` |
+| `utterance` | `at` (milliseconds since this live connection started), `durationMs` (duration from the speech provider timestamps), `speaker`, optional `name`, `text` |
 | `pill` | `pill` object with `id`, `at`, `kind`, `text` and supporting context |
 | `names` | `names`, `onCamera` |
 | `status`, `error` | `message` |

@@ -4,7 +4,7 @@ Description=Tulsa meeting server (API, live audio and MCP)
 [Service]
 WorkingDirectory=%h/tulsa
 EnvironmentFile=%h/.config/tulsa/env
-Environment=TULSA_MAX_STT_JOBS=1 TULSA_MAX_FACE_JOBS=1 TULSA_MAX_LIVE_SESSIONS=1
+Environment=TULSA_MAX_STT_JOBS=1 TULSA_MAX_FACE_JOBS=1 TULSA_MAX_LIVE_SESSIONS=1 TULSA_LOCAL_STT_WINDOW_SEC=60
 ExecStart=%h/.local/bin/mise exec -- node --max-old-space-size=96 dist/cli/main.js serve-server
 Restart=on-failure
 RestartSec=5

@@ -43,6 +43,7 @@ export interface HttpDeps {
   isLive?: (meetingId: string) => boolean
   mcp?: (req: IncomingMessage, res: ServerResponse) => Promise<void>
   healthRss?: boolean
+  humanApprovals?: boolean
 }
 
 const SettingsSchema = z.object({
@@ -218,6 +219,11 @@ export function createHttpServer(deps: HttpDeps): Server {
     }
 
     const sub = parts.slice(2).join('/')
+    if (deps.humanApprovals && deps.report && method === 'POST' && parts.length === 5 && parts[2] === 'action-items' && parts[4] === 'approve') {
+      if (role !== 'admin') throw new HttpError(403, 'Approving an action item needs the admin token')
+      const actionItem = await deps.report.decide(z.uuid().parse(parts[3]), 'approved', id)
+      return send(res, 200, { actionItem })
+    }
     if (sub === 'settings' && method === 'PATCH') {
       const patch = UpdateSettingsSchema.parse(await readJson(req))
       return send(res, 200, { meeting: store.updateSettings(id, patch) })

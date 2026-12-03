@@ -33,9 +33,13 @@ routes and store. A few tens of MiB is below the measured footprint of this
 implementation. Changing runtimes would require porting the store, live
 protocol and authorization paths to save part of that remaining fixed cost.
 We use SQLite's existing WAL mode and default page cache. Upload bodies
-already stream to disk. Individual STT providers can still buffer recognition
-input. Claude and the MCP HTTP SDK load on first use. Voice embeddings run in
-a child per extraction and the face analyzer continues to run per job.
+already stream to disk. Server mode reads local batch STT in 60-second windows
+by default. Local diarization resets its speaker labels between windows, so the same person
+can have multiple labels across a long recording. The organizer's mic
+retains its fixed label. Individual cloud providers may buffer recognition
+input. Claude and the MCP HTTP SDK load on first use. Voice embeddings run
+serially in a child per extraction with a 15-second deadline. The face
+analyzer continues to run per job.
 
 The unit uses a 96 MiB V8 old-generation limit and a 1,536 MiB cgroup
 `MemoryMax` for the process and its children. The sum of observed RSS at
@@ -57,7 +61,10 @@ mise exec -- node --max-old-space-size=96 scripts/server-bench.mjs server \
 
 ## Switch an existing installation
 
-1. Build the new revision in the normal Tulsa checkout using
+1. During a maintenance window, stop and disable the old `tulsa.service`
+   and `tulsa-mcp.service` before updating the checkout or rebuilding its
+   files. Stop any stdio clients before updating their shared executable.
+   Build the new revision in the normal Tulsa checkout using
    `mise exec -- pnpm install --frozen-lockfile` and `mise exec -- pnpm build`.
 2. Configure all four distinct role tokens described in [server](DEPLOYMENT.md)
    in the existing environment file. Keep the current data and memory roots.
@@ -66,9 +73,8 @@ mise exec -- node --max-old-space-size=96 scripts/server-bench.mjs server \
    address discovery fails. An explicit `TULSA_BIND` can specify a tailnet or
    loopback address, with the latter for local testing or a local proxy.
 3. Copy [tulsa-server.service](../packaging/systemd/tulsa-server.service) to
-   `~/.config/systemd/user/`. During a maintenance window, stop and disable
-   the old `tulsa.service` and `tulsa-mcp.service`, then reload user units and
-   enable and start `tulsa-server.service`. Run only one Tulsa service with
+   `~/.config/systemd/user/`, then reload user units and enable and start
+   `tulsa-server.service`. Run only one Tulsa service with
    access to the live media directory. Inspect `GET /health` and
    `systemctl --user show tulsa-server.service -p MemoryCurrent -p MemoryPeak`.
 4. Keep the Orca plugin's API URL pointed to the tailnet port and configure

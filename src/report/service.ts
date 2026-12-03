@@ -142,12 +142,15 @@ export class ReportService {
   }
 
   /** Records the user's answer. Approval does not deliver anything by itself. */
-  async decide(itemId: Id, decision: 'approved' | 'rejected'): Promise<ActionItem> {
-    const item = this.#d.store.listActionItems().find((i) => i.id === itemId)
+  async decide(itemId: Id, decision: 'approved' | 'rejected', meetingId?: Id): Promise<ActionItem> {
+    const item = this.#d.store.listActionItems({ meetingId }).find((i) => i.id === itemId)
     if (!item) throw new ReportError(`Action item ${itemId} not found`, 404)
     if (item.status !== 'proposed') throw new ReportError(`Action item is already ${item.status}`, 409)
-    const updated = this.#d.store.setActionItemStatus(itemId, decision)
-    await this.writeMemoryNote(item.meetingId)
+    const updated = this.#d.store.decideActionItemAsHuman(itemId, decision)
+    if (!updated) throw new ReportError('Action item is no longer proposed', 409)
+    await this.writeMemoryNote(item.meetingId).catch((err: unknown) =>
+      log('warn', 'report.decision_note_failed', { itemId, error: (err as Error).name })
+    )
     return updated
   }
 }

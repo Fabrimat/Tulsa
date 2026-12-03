@@ -1,5 +1,6 @@
 import { fork } from 'node:child_process'
 import { createRequire } from 'node:module'
+import { Semaphore } from '../util/limits.ts'
 
 /**
  * Speech -> speaker embedding. Runs locally on the Tulsa host: no biometric data goes to a
@@ -61,6 +62,7 @@ export class ProcessVoiceEmbedder implements VoiceEmbedder {
   readonly model: string
 
   readonly #modelPath: string
+  readonly #jobs = new Semaphore(1)
 
   constructor(modelPath: string) {
     this.#modelPath = modelPath
@@ -68,25 +70,36 @@ export class ProcessVoiceEmbedder implements VoiceEmbedder {
   }
 
   embed(samples: Float32Array, sampleRate: number): Promise<Float32Array> {
+    return this.#jobs.run(() => this.#embed(samples, sampleRate))
+  }
+
+  #embed(samples: Float32Array, sampleRate: number): Promise<Float32Array> {
     const ext = import.meta.url.endsWith('.ts') ? '.ts' : '.js'
     const child = fork(new URL(`./voice-worker${ext}`, import.meta.url), [], {
       serialization: 'advanced',
+      execArgv: [],
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       env: { PATH: process.env.PATH }
     })
     return new Promise((resolve, reject) => {
-      const failed = () => {
-        child.kill()
-        reject(new Error('local voice embedding process failed'))
-      }
-      child.once('error', failed)
-      child.once('exit', failed)
-      child.once('message', (result: { embedding?: Float32Array }) => {
-        child.kill()
-        if (result.embedding) resolve(result.embedding)
-        else failed()
+      let embedding: Float32Array | undefined
+      const timer = setTimeout(() => child.kill('SIGKILL'), 15000)
+      child.once('error', () => {
+        clearTimeout(timer)
+        reject(new Error('local voice embedding process failed to start'))
       })
-      child.send({ modelPath: this.#modelPath, samples, sampleRate }, (error) => { if (error) failed() })
+      child.once('exit', () => {
+        clearTimeout(timer)
+        if (embedding) resolve(embedding)
+        else reject(new Error('local voice embedding process failed'))
+      })
+      child.once('message', (result: { embedding?: Float32Array }) => {
+        embedding = result.embedding
+        child.kill()
+      })
+      child.send({ modelPath: this.#modelPath, samples, sampleRate }, (error) => {
+        if (error) child.kill()
+      })
     })
   }
 }

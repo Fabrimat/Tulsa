@@ -103,6 +103,10 @@ off** can be transcribed too. Until now they could only import a transcript.
   exits after 15 seconds without inference, releasing the native model memory.
   A failed operation is reported to its caller, and later requests can start a
   fresh process.
+- **Server mode:** local batch STT uses 60-second windows by default
+  (`TULSA_LOCAL_STT_WINDOW_SEC`). Each window gets new diarized labels.
+  The legacy CLI and service default to whole-track diarization; explicitly
+  setting the window to 0 selects that behavior and uses more memory.
 
 **Why not Ollama or an "OpenAI-compatible local endpoint".**
 - Ollama's API docs list no transcription endpoint (read 2026-12-03). Its only
