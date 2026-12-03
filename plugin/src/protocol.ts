@@ -8,8 +8,6 @@ export interface LiveStatus {
   startedAt?: number
   mode?: 'laptop' | 'room'
   pills: (LivePill & { dismissed?: boolean; useful?: boolean })[]
-  /** Last few transcript lines, newest last. */
-  lines: string[]
   note?: string
 }
 
@@ -67,7 +65,7 @@ declare module 'orca' {
   interface PluginPanelEvents {
     /** Something changed in Tulsa through this plugin: panels reload their list. */
     'meetings.changed': { id?: string }
-    /** Pills, transcript lines and state changes of the live session. */
+    /** Pills and state changes of the live session. */
     'live.changed': LiveStatus
   }
 }
