@@ -434,7 +434,7 @@ class LiveSession {
 
   refreshParticipantPrivacy(): void {
     this.#pauseLaptopPills()
-    if (this.#started && !this.#ended) this.#announceRoom()
+    if (this.#started) this.#announceRoom()
   }
 
   #pauseLaptopPills(): void {
@@ -442,7 +442,7 @@ class LiveSession {
     this.#laptopPillsBlocked = true
     this.#engine?.stop()
     this.#pills.length = 0
-    if (this.#started && !this.#ended) this.send({ type: 'pills-paused' })
+    if (this.#started) this.send({ type: 'pills-paused' })
   }
 
   #allowsPills(): boolean {
@@ -749,7 +749,7 @@ class LiveSession {
     if (this.#abortedStt) return false
     try {
       this.#authorizeProviders()
-      if (!this.#ended && this.#roomRoster) this.#announceRoom()
+      if (this.#started && this.#roomRoster) this.#announceRoom()
       return !this.#ended
     } catch {
       this.#abortStt()
@@ -833,7 +833,7 @@ class LiveSession {
     await (this.#abortedStt ?? this.#stt?.close(true).catch(() => undefined))
     if (this.#policyTimer) clearInterval(this.#policyTimer)
     const started = this.#started
-    this.#started = false
+    this.#stt = null
     while (this.#identifyBusy) await new Promise((r) => setTimeout(r, 20))
     await this.#dropFaceFrames()
     if (!started) {
@@ -844,7 +844,7 @@ class LiveSession {
     }
     const { store } = this.o
     const m = this.meeting
-    await this.#wav?.close().catch(() => undefined)
+    await this.#wav?.close()
     if (!store.getMeeting(m.id)) return // deleted during the session: nothing to attach to
     if (this.#wav && this.#wav.bytes === 0) await rm(this.#wav.path, { force: true }).catch(() => undefined)
     if (this.#segments.length > 0) {

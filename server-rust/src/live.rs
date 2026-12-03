@@ -170,7 +170,7 @@ struct Hello {
 #[serde(tag = "type", rename_all = "camelCase")]
 enum LiveRole {
     Hello {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "present_layout")]
         layout: LiveLayout,
         #[serde(rename = "roomRoster", default, deserialize_with = "present_bool")]
         room_roster: Option<bool>,
@@ -178,8 +178,7 @@ enum LiveRole {
     Observe,
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Copy, Default)]
 enum LiveLayout {
     #[default]
     MicSystem,
@@ -192,6 +191,14 @@ impl LiveLayout {
             Self::MicSystem => "mic-system",
             Self::Room => "room",
         }
+    }
+}
+
+fn present_layout<'de, D: Deserializer<'de>>(deserializer: D) -> Result<LiveLayout, D::Error> {
+    match String::deserialize(deserializer)?.as_str() {
+        "mic-system" => Ok(LiveLayout::MicSystem),
+        "room" => Ok(LiveLayout::Room),
+        _ => Err(serde::de::Error::custom("invalid live layout")),
     }
 }
 
@@ -501,7 +508,12 @@ mod tests {
             assert_eq!(hello.worker_message("worker-token")["layout"], layout);
         }
 
-        for invalid in [json!(null), json!("mixed"), json!(42)] {
+        for invalid in [
+            json!(null),
+            json!("mixed"),
+            json!(42),
+            json!({"room": null}),
+        ] {
             message["layout"] = invalid;
             message["type"] = json!("hello");
             assert!(serde_json::from_value::<Hello>(message.clone()).is_err());

@@ -6,7 +6,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
 import { buildFfmpegArgs, buildLiveFfmpegArgs } from '../plugin/src/recorder.ts'
 import { toBytes } from '../src/biometrics/embedding.ts'
@@ -180,6 +180,20 @@ describe('room live session', () => {
   })
 
   it('sends a structured roster and redacts a match after withdrawal without waiting for another turn', async () => {
+    const open = stt.open.bind(stt)
+    let finishDrain = () => {}
+    let markDraining = () => {}
+    const drain = new Promise<void>((resolve) => { finishDrain = resolve })
+    const draining = new Promise<void>((resolve) => { markDraining = resolve })
+    let holdDrain = false
+    vi.spyOn(stt, 'open').mockImplementationOnce(async (...args) => {
+      const session = await open(...args)
+      return { ...session, close: async () => {
+        if (!holdDrain) return
+        markDraining()
+        await drain
+      } }
+    })
     const person = store.createPerson('Ada Example')
     const tone = new Float32Array(5 * RATE).map((_, i) => 0.3 * Math.sin((2 * Math.PI * 800 * i) / RATE))
     store.saveTemplate({ personId: person.id, kind: 'voiceprint', model: embedder.model, data: toBytes(await embedder.embed(tone, RATE)) })
@@ -207,12 +221,18 @@ describe('room live session', () => {
     expect(observer.msgs[0]).toMatchObject({ type: 'room-state', names: {}, onCamera: [] })
     expect(observer.msgs[1]?.voices).toEqual(projected())
 
-    store.recordConsent(meeting.id, person.id, 'withdrawn')
-    await until(() => JSON.stringify(projected()).includes('excluded'))
-    expect(projected()).toEqual([{ label: 'Voice 1', state: 'excluded' }])
-    await until(() => JSON.stringify(observer.msgs.at(-1)?.voices).includes('excluded'))
-    expect(observer.msgs.at(-1)?.voices).toEqual(projected())
+    holdDrain = true
     ws.send(JSON.stringify({ type: 'stop' }))
+    try {
+      await draining
+      store.recordConsent(meeting.id, person.id, 'withdrawn')
+      await until(() => JSON.stringify(projected()).includes('excluded'))
+      expect(projected()).toEqual([{ label: 'Voice 1', state: 'excluded' }])
+      await until(() => JSON.stringify(observer.msgs.at(-1)?.voices).includes('excluded'))
+      expect(observer.msgs.at(-1)?.voices).toEqual(projected())
+    } finally {
+      finishDrain()
+    }
     await closed
     expect(msgs.map((message) => message.type)).not.toContain('utterance')
     expect(msgs.map((message) => message.type)).not.toContain('pill')

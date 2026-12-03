@@ -12,6 +12,7 @@ import { MemoryIndex } from '../src/live/memory-index.ts'
 import { FakePillModel } from '../src/live/pill-model.ts'
 import { FRAME_AUDIO, AUDIO_BYTES_PER_SEC, type ServerMessage } from '../src/live/protocol.ts'
 import { LiveSessions, type LiveOptions } from '../src/live/session.ts'
+import { WavWriter } from '../src/live/wav-writer.ts'
 import { DeepgramStreaming, FakeStreamingStt, UtteranceBuilder, type LiveUtterance, type StreamingStt } from '../src/live/streaming-stt.ts'
 import { authorize } from '../src/privacy/policy.ts'
 import { Store } from '../src/store/store.ts'
@@ -210,6 +211,29 @@ describe('LiveSessions over WebSocket', () => {
     expect(store.getMeeting(meeting.id)?.status).toBe(meeting.status)
     expect(live.isLive(meeting.id)).toBe(false)
     save.mockRestore()
+  })
+
+  it('reports WAV finalization failure instead of acknowledging a completed recording', async () => {
+    await start(new FakeStreamingStt([{ afterBytes: 4, speaker: 'S1', start: 0, end: 1, text: 'Synthetic turn.' }]))
+    const meeting = store.createMeeting({ title: 'Synthetic WAV failure', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const close = WavWriter.prototype.close
+    const writer = vi.spyOn(WavWriter.prototype, 'close').mockImplementationOnce(async function (this: WavWriter) {
+      await close.call(this)
+      throw new Error('Synthetic close failure')
+    })
+    try {
+      const recorder = client({ type: 'hello', token: TOKEN, meetingId: meeting.id })
+      await until(() => recorder.messages.some((message) => message.type === 'ready'))
+      recorder.ws.send(Buffer.from([FRAME_AUDIO, 0, 0, 0, 0]))
+      await until(() => recorder.messages.some((message) => message.type === 'utterance'))
+      recorder.ws.send(JSON.stringify({ type: 'stop' }))
+      await recorder.closed
+      expect(recorder.code()).toBe(1011)
+      expect(recorder.messages.at(-1)).toEqual({ type: 'error', message: 'could not finalize the live session' })
+      expect(store.getTranscript(meeting.id)).toBeUndefined()
+    } finally {
+      writer.mockRestore()
+    }
   })
 
   it('disconnects a recorder when the next event exceeds its outbound buffer', async () => {
