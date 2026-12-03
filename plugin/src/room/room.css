@@ -28,7 +28,7 @@ ul,ol { list-style:none; margin:0; padding:0 }
 .avatar { width:42px; height:42px; flex:none; display:grid; place-items:center; border-radius:50%; background:var(--paper); color:var(--overlap) }
 .avatar svg { width:34px; height:34px }
 [data-active=true] .avatar { outline:2px solid var(--signal); outline-offset:2px }
-:root[data-room-theme=light] [data-active=true] .avatar { background:var(--halo) }
+:root[data-room-theme=light] [data-active=true] .avatar { background:var(--paper); box-shadow:0 0 0 5px var(--halo) }
 .voice-name { display:block; font-size:1.17rem; letter-spacing:-.03em; overflow-wrap:anywhere }
 .confidence { font-size:.8rem }
 .metrics { margin-top:12px; color:var(--quiet); font-variant-numeric:tabular-nums }
@@ -44,7 +44,7 @@ ul,ol { list-style:none; margin:0; padding:0 }
 .voice-actions button:hover { border-color:var(--rule) }
 .voice-actions button[hidden] { display:none }
 .voice-status { margin-right:auto; font-size:.85rem; font-weight:700; color:var(--signal) }
-.voice-status:not(:empty)::before { content:''; display:inline-block; width:.55rem; height:.55rem; background:var(--signal); border-radius:50%; margin-right:5px }
+.voice-status:not(:empty)::before { content:''; display:inline-block; width:.55rem; height:.55rem; background:var(--liveDot); border-radius:50%; margin-right:5px }
 .voice[data-excluded=true] { border-style:dashed; background:transparent }
 [data-excluded=true] .avatar { color:var(--quiet) }
 .dense .voice { padding:12px }
