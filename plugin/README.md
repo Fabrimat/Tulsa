@@ -15,6 +15,11 @@ A thin Orca plugin on top of the Tulsa service. It gives you:
 - a **Tulsa: Status** palette command.
 
 The **Tulsa meetings (native)** panel provides the same views using Orca controls.
+Both mounted panels check a worker-local privacy revision every five seconds as a
+backup to opt-out notifications. A worker restart also changes this revision.
+With running frame timers, an unanswered check hides cached meeting details and
+live content within ten seconds of the last verified check's start. Recovery
+reloads the selected meeting using the service's current privacy rules.
 
 Panels have no network access, so all calls to Tulsa go through the plugin's
 worker. The worker runs on the computer with Orca's desktop app (your laptop),

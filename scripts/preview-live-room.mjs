@@ -24,6 +24,7 @@ const fixture = {
 const preview = await createPreview(process.cwd(), {
   'tulsa.status': { url: 'https://tulsa.example', hasToken: true, reachable: true },
   'recording.status': { recording: false },
+  'privacy.status': { revision: 'synthetic-initial' },
   'live.status': fixture,
   'meetings.list': { meetings: [meeting] },
   'meeting.get': { meeting, notices: [], participants: [], processing: [], transcript: null, report: null, actionItems: [] },

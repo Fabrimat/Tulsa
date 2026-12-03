@@ -44,7 +44,8 @@ const privacyRefresh = atom<'pending' | 'failed' | null>(null)
 let detailTarget: string | undefined
 let detailRead = 0
 let privacyEpoch = 0
-const observedPrivacyRevisions = new Set<string>()
+let privacyRevision: string | undefined
+let privacyVerified = false
 let liveRead = 0
 const view = atom<View>('list')
 const busy = atom<string | null>(null)
@@ -125,12 +126,17 @@ async function refreshList(): Promise<void> {
 }
 
 async function loadPeople(): Promise<void> {
+  if (!privacyVerified) return
   const epoch = privacyEpoch
   const result = await plugin.request('people.list')
   if (epoch === privacyEpoch) set(people, result.people)
 }
 
 async function readDetail(id: string, withPeople: boolean): Promise<void> {
+  if (!privacyVerified) {
+    set(privacyRefresh, 'failed')
+    return
+  }
   const request = ++detailRead
   const detail = plugin.request('meeting.get', { id })
   const roster = withPeople ? plugin.request('people.list') : undefined
@@ -174,6 +180,10 @@ async function reloadSelected(): Promise<void> {
 
 async function refreshAfterPrivacyChange(): Promise<void> {
   const epoch = privacyEpoch
+  if (!privacyVerified) {
+    set(privacyRefresh, 'failed')
+    return
+  }
   set(privacyRefresh, 'pending')
   try {
     if (detailTarget) await readDetail(detailTarget, true)
@@ -186,11 +196,7 @@ async function refreshAfterPrivacyChange(): Promise<void> {
   }
 }
 
-function invalidatePrivacy(revision?: string): void {
-  if (revision !== undefined) {
-    if (observedPrivacyRevisions.has(revision)) return
-    observedPrivacyRevisions.add(revision)
-  }
+function clearPrivateContent(): void {
   privacyEpoch++
   detailRead++
   liveRead++
@@ -202,20 +208,90 @@ function invalidatePrivacy(revision?: string): void {
   clearRoomEdit()
   set(pendingOptOut, null)
   const live = read(liveState)
-  set(liveState, { ...live, roomVoices: undefined, pills: [], pillPrivacy: live.live ? 'paused' : undefined })
+  set(liveState, { ...live, roomVoices: undefined, pills: [], note: undefined, pillPrivacy: live.live ? 'paused' : undefined })
+}
+
+function invalidatePrivacy(revision?: string): void {
+  if (revision !== undefined && revision === privacyRevision) return
+  privacyRevision = revision
+  clearPrivateContent()
   void refreshAfterPrivacyChange()
 }
 
 async function receiveLive(request: () => Promise<LiveStatus>): Promise<void> {
   const version = liveRead
   const result = await request()
-  if (version === liveRead) set(liveState, result)
+  if (version === liveRead) acceptLive(result)
+}
+
+function acceptLive(state: LiveStatus): void {
+  set(liveState, privacyVerified ? state : { ...state, pills: [], roomVoices: undefined, note: undefined, pillPrivacy: 'paused' })
+}
+
+// Worker pushes can be dropped. A worker-local revision changes on activation and
+// opt-out. Each check has one tick to answer before cached content is cleared.
+function watchPrivacy(): { dispose(): void } {
+  const intervalMs = 5000
+  let sequence = 0
+  let pending = false
+  let lastVerifiedStart = Date.now()
+  let lastStart = Date.now()
+  function unavailable(): void {
+    if (privacyVerified) clearPrivateContent()
+    privacyVerified = false
+    set(privacyRefresh, 'failed')
+  }
+  function check(): void {
+    const now = Date.now()
+    if (pending || now - lastVerifiedStart >= intervalMs * 2) unavailable()
+    lastStart = now
+    pending = true
+    const request = ++sequence
+    const epoch = privacyEpoch
+    void plugin.request('privacy.status', undefined, { timeoutMs: intervalMs }).then(({ revision }) => {
+      if (request !== sequence) return
+      pending = false
+      if (!revision || Date.now() - now >= intervalMs) {
+        unavailable()
+        return
+      }
+      // A newer opt-out event overtook this check.
+      if (epoch !== privacyEpoch) return
+      lastVerifiedStart = now
+      const recovering = !privacyVerified
+      const changed = revision !== privacyRevision
+      privacyVerified = true
+      privacyRevision = revision
+      if (changed || recovering) {
+        clearPrivateContent()
+        if (detailTarget) void refreshAfterPrivacyChange()
+        void receiveLive(() => plugin.request('live.status')).catch(() => {})
+      }
+    }).catch(() => {
+      if (request !== sequence) return
+      pending = false
+      unavailable()
+    })
+  }
+  check()
+  const timer = setInterval(check, intervalMs)
+  function resume(): void {
+    if (!document.hidden && Date.now() - lastStart >= intervalMs) check()
+  }
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', resume)
+  return {
+    dispose() {
+      sequence++
+      clearInterval(timer)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', resume)
+    }
+  }
 }
 
 export function setup(ctx: Pick<PanelContext, 'subscriptions'>): void {
   ctx.subscriptions.push(plugin.on('live.changed', (s) => {
     liveRead++
-    set(liveState, s)
+    acceptLive(s)
   }))
   ctx.subscriptions.push(plugin.on('privacy.changed', ({ revision }) => invalidatePrivacy(revision)))
   ctx.subscriptions.push(
@@ -223,6 +299,7 @@ export function setup(ctx: Pick<PanelContext, 'subscriptions'>): void {
       void refreshList()
     })
   )
+  ctx.subscriptions.push(watchPrivacy())
   void run('Connecting to Tulsa', connect)
 }
 

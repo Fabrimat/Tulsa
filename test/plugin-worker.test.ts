@@ -291,6 +291,7 @@ describe('plugin worker', () => {
       const result = await o.call<{ privacyRevision: string }>('notice.record', {
         meetingId: other.id, personId: person.id, consent: 'refused'
       })
+      expect(await o.call('privacy.status')).toEqual({ revision: result.privacyRevision })
       expect(o.posts[before]).toEqual({ topic: 'privacy.changed', payload: { revision: result.privacyRevision } })
       expect(o.posts[before + 1]).toMatchObject({ topic: 'live.changed', payload: { live: true, pills: [] } })
       expect(o.posts[before + 1]?.payload.roomVoices).toBeUndefined()

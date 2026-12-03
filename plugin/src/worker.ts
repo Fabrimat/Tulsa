@@ -261,7 +261,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     orca.panels.post('live.changed', liveState)
   }
 
-  let latestPrivacyChange: string | undefined
+  let latestPrivacyChange: string = randomUUID()
+  orca.panels.handle('privacy.status', async () => ({ revision: latestPrivacyChange }))
   let pendingRoomPrivacy: string | undefined
 
   function invalidateLivePrivacy(revision: string): void {
@@ -277,15 +278,21 @@ export default function activate(orca: OrcaWorkerApi): void {
     guard(async ({ meetingId, personId, notified, consent }) => {
       const c = await client(orca)
       if (notified) await c.recordNotified(meetingId, personId, notified)
-      if (consent) await c.recordConsent(meetingId, personId, consent)
-      if (consent !== 'refused' && consent !== 'withdrawn') return { ok: true as const }
-
+      if (consent !== 'refused' && consent !== 'withdrawn') {
+        if (consent) await c.recordConsent(meetingId, personId, consent)
+        return { ok: true as const }
+      }
       const revision = randomUUID()
-      latestPrivacyChange = revision
-      orca.panels.post('privacy.changed', { revision })
-      if (liveState.live) {
-        invalidateLivePrivacy(revision)
-        await updateStatusBar(orca)
+      try {
+        await c.recordConsent(meetingId, personId, consent)
+      } finally {
+        // A lost HTTP response can follow a committed withdrawal.
+        latestPrivacyChange = revision
+        orca.panels.post('privacy.changed', { revision })
+        if (liveState.live) {
+          invalidateLivePrivacy(revision)
+          await updateStatusBar(orca)
+        }
       }
       return { ok: true as const, privacyRevision: revision }
     })
@@ -504,7 +511,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       liveState = { live: true, meetingId, startedAt: live.startedAt, mode: mode ?? 'laptop', pills: [] }
       const initialMessages = pending
       pending = null
-      if (latestPrivacyChange && latestPrivacyChange !== startingPrivacy) {
+      if (latestPrivacyChange !== startingPrivacy) {
         // The socket may have queued suggestions or a roster before the opt-out.
         invalidateLivePrivacy(latestPrivacyChange)
       } else {

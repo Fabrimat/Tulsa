@@ -111,6 +111,13 @@ export async function createPreview(root, requests) {
   const ts = require('typescript')
   const modules = new Map()
   const events = new Map()
+  const intervals = new Map()
+  let now = Date.now()
+  const clock = {
+    Date: class extends Date { static now() { return now } },
+    setInterval(callback, ms) { intervals.set(callback, ms); return callback },
+    clearInterval(callback) { intervals.delete(callback) }
+  }
   const ui = new Proxy({
     atom: (...args) => ({ value: args.at(-1) }),
     read: (atom) => atom.value,
@@ -149,7 +156,7 @@ export async function createPreview(root, requests) {
       if (!source) throw new Error('Cannot resolve ' + id + ' from ' + path)
       return load(source)
     }
-    new Function('require', 'exports', 'jsx', output)(importLocal, exports, jsx)
+    new Function('require', 'exports', 'jsx', 'setInterval', 'clearInterval', 'Date', output)(importLocal, exports, jsx, clock.setInterval, clock.clearInterval, clock.Date)
     return exports
   }
 
@@ -164,6 +171,11 @@ export async function createPreview(root, requests) {
     return props
   }
   return {
+    async tick(ms) {
+      now += ms
+      for (const [callback, interval] of intervals) if (ms === interval) callback()
+      await settle()
+    },
     async press(target) { await control(target).onPress(); await settle() },
     async change(target, value) { await control(target).onChange(value); await settle() },
     async emit(name, value) { await events.get(name)?.(value); await settle() },

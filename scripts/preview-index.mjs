@@ -24,6 +24,7 @@ const connected = { url: 'https://tulsa.example', hasToken: true, reachable: tru
 const requests = {
   'tulsa.status': connected,
   'recording.status': { recording: false },
+  'privacy.status': { revision: 'synthetic-initial' },
   'live.status': { live: false, pills: [], lines: [] },
   'meetings.list': { meetings: rows },
   'meeting.get': () => ({
@@ -320,3 +321,45 @@ await recordingPanel.press('Stop and upload')
 assert.equal(recordingStopped, true)
 assert.match(recordingPanel.html('dark'), /Recording uploaded/)
 assert.doesNotMatch(recordingPanel.html('dark'), /Stop and upload|Show transcript/)
+
+// No worker posts reach this mount. Only changed or recovered leases reload content.
+let revisionAtWorker = 'initial-worker'
+let heartbeat = 'available'
+let privateReads = 0
+const delayedCheck = Promise.withResolvers()
+const isolated = await createPreview(root, {
+  ...requests,
+  'people.list': { people: [] },
+  'privacy.status': () => {
+    if (heartbeat === 'unavailable') throw new Error('Worker offline')
+    if (heartbeat === 'delayed') return delayedCheck.promise
+    return { revision: revisionAtWorker }
+  },
+  'meeting.get': () => {
+    privateReads++
+    return { ...requests['meeting.get'](), report: { summary: revisionAtWorker, decisions: [] } }
+  }
+})
+await isolated.press(rows[0].title)
+await isolated.tick(5000)
+assert.equal(privateReads, 1)
+revisionAtWorker = 'after-dropped-withdrawal'
+await isolated.tick(5000)
+assert.doesNotMatch(isolated.html('dark'), /initial-worker/)
+assert.match(isolated.html('dark'), /after-dropped-withdrawal/)
+revisionAtWorker = 'restarted-worker'
+await isolated.tick(5000)
+assert.match(isolated.html('dark'), /restarted-worker/)
+heartbeat = 'delayed'
+await isolated.tick(5000)
+heartbeat = 'unavailable'
+await isolated.tick(5000)
+delayedCheck.resolve({ revision: revisionAtWorker })
+await isolated.tick(5000)
+assert.match(isolated.html('dark'), /Meeting details unavailable/)
+await isolated.press('Retry details')
+assert.doesNotMatch(isolated.html('dark'), /restarted-worker/)
+heartbeat = 'available'
+await isolated.tick(5000)
+assert.match(isolated.html('dark'), /restarted-worker/)
+assert.equal(privateReads, 4)
