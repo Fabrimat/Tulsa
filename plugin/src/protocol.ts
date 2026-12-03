@@ -1,6 +1,6 @@
 // The panel <-> worker contract, declared once: src/panel.tsx and src/worker.ts both read it.
 import type { MeetingDetail, MeetingRow, MeetingSettings, PersonRow } from './client'
-import type { LivePill, LiveRoomVoice } from './live-client'
+import type { LivePill, LiveRoomCorrection, LiveRoomVoice } from './live-client'
 
 export interface LiveStatus {
   live: boolean
@@ -64,6 +64,7 @@ declare module 'orca' {
     /** mode: laptop (mic + system audio, default) or room (one microphone in the room). */
     'live.start': { input: { meetingId: string; mode?: 'laptop' | 'room' }; output: LiveStatus }
     'live.stop': { output: LiveStatus }
+    'live.room-correct': { input: { meetingId: string; startedAt: number; correction: LiveRoomCorrection }; output: { ok: true } }
     'live.dismiss': { input: { pillId: string }; output: LiveStatus }
     'live.feedback': { input: { pillId: string; useful: boolean }; output: LiveStatus }
     /** Laptop recording: mic and system audio as two channels. */

@@ -711,7 +711,16 @@ function LiveCard(props: { detail: MeetingDetail }) {
             )}
           </Stack>
         ) : null}
-        {here && l.mode === 'room' ? <RoomLiveContext voices={l.roomVoices} /> : null}
+        {here && l.mode === 'room' ? <RoomLiveContext
+          voices={l.roomVoices}
+          session={`${l.meetingId}:${l.startedAt}`}
+          working={Boolean(read(busy))}
+          correct={(correction) => run('Correcting room roster', async () => {
+            if (l.meetingId && l.startedAt !== undefined) {
+              await plugin.request('live.room-correct', { meetingId: l.meetingId, startedAt: l.startedAt, correction })
+            }
+          })}
+        /> : null}
         {here && l.mode !== 'room' ? (
           <ScoreSection
             title="Live transcript"

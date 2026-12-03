@@ -216,9 +216,16 @@ recorded as notified.
 ## Room microphone and room demo
 
 Choose **In the room** in a meeting to capture a single microphone. The
-live roster shows anonymous voice labels and authorized voice matches. It
-withholds transcript excerpts and suggestions while the microphone is live.
-An older Tulsa service can still capture audio without providing the roster.
+live roster shows anonymous labels and authorized voice matches. For matched,
+diarized voices it shows estimated turns, share of matched speech, overlapping
+starts and the voiceprint similarity score. Excerpts require current matches
+for all known participants and detected voices and are hidden on overlapping
+turns. Providers without live diarization can capture audio but leave voices
+unverified. Room mode saves the transcript when you stop.
+
+Rename changes a matched voice's display label for the session. Merge combines
+two labels already matched to the same person. These corrections apply to the
+live roster. Older Tulsa services can capture audio without the full roster.
 
 The **Tulsa room demo** panel runs independently with 2–32 synthetic voices. Use
 **Play stream** to see how turns appear and **Rename** or **Merge** to correct

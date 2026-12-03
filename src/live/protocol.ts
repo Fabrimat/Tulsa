@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { Pill } from './types.ts'
+import type { RoomVoice } from './room-roster.ts'
 
 /**
  * Laptop <-> server live protocol over one WebSocket per session.
@@ -30,13 +31,11 @@ export const ClientMessage = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('stop') }),
   z.object({ type: z.literal('dismiss'), pillId: z.string().uuid() }),
-  z.object({ type: z.literal('feedback'), pillId: z.string().uuid(), useful: z.boolean() })
+  z.object({ type: z.literal('feedback'), pillId: z.string().uuid(), useful: z.boolean() }),
+  z.object({ type: z.literal('room-rename'), label: z.string().max(16), name: z.string().trim().min(1).max(80) }),
+  z.object({ type: z.literal('room-merge'), from: z.string().max(16), into: z.string().max(16) })
 ])
 export type ClientMessage = z.infer<typeof ClientMessage>
-
-export type RoomVoice =
-  | { label: string; state: 'unverified' | 'excluded' }
-  | { label: string; state: 'matched'; name: string; latest: boolean }
 
 export type ServerMessage =
   | { type: 'ready'; meetingId: string; startedAt: number; pillPrivacy?: 'allowed' | 'paused' }
@@ -49,3 +48,4 @@ export type ServerMessage =
   | { type: 'names'; names: Record<string, string>; onCamera: string[] }
   | { type: 'error'; message: string }
   | { type: 'ended'; segments: number; pills: number; seconds: number }
+  | { type: 'room-ended' }

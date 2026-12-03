@@ -379,10 +379,21 @@ export default function activate(orca: OrcaWorkerApi): void {
       pushLive({ pills: [...liveState.pills, m.pill].slice(-20) })
       await updateStatusBar(orca)
       // No OS notifications (the user, 2026-11-30): they would also show on a shared screen.
-    } else if (m.type === 'room-roster' && liveState.mode === 'room') {
-      pushLive({ roomVoices: m.voices.map((voice) => voice.state === 'matched'
-        ? { label: voice.label, state: voice.state, name: voice.name, latest: voice.latest === true }
+    } else if (m.type === 'room-roster' && liveState.mode === 'room' && Array.isArray(m.voices)) {
+      pushLive({ roomVoices: m.voices.slice(0, 64).filter((voice) => voice && /^Voice [1-9]\d?$/.test(voice.label)).map((voice) => voice.state === 'matched' && typeof voice.name === 'string'
+        ? {
+          label: voice.label, state: voice.state, name: voice.name.slice(0, 160), latest: voice.latest === true,
+          ...(typeof voice.alias === 'string' ? { alias: voice.alias.slice(0, 80) } : {}),
+          ...(Number.isFinite(voice.matchScore) ? { matchScore: voice.matchScore } : {}),
+          ...(Number.isInteger(voice.turns) ? { turns: voice.turns } : {}),
+          ...(Number.isFinite(voice.share) ? { share: voice.share } : {}),
+          ...(Number.isInteger(voice.overlappingStarts) ? { overlappingStarts: voice.overlappingStarts } : {}),
+          ...(typeof voice.excerpt === 'string' ? { excerpt: voice.excerpt.slice(0, 360) } : {}),
+          ...(Array.isArray(voice.mergeTargets) ? { mergeTargets: voice.mergeTargets.filter((label) => /^Voice [1-9]\d?$/.test(label)) } : {})
+        }
         : { label: voice.label, state: voice.state === 'excluded' ? 'excluded' : 'unverified' }) })
+    } else if (m.type === 'room-ended') {
+      pushLive({ note: 'Room session ended.', roomVoices: undefined })
     } else if (m.type === 'ended') {
       pushLive({ note: liveState.mode === 'room' ? 'Room session ended.' : `Ended: ${m.segments} segments, ${m.pills} pill(s), ${Math.round(m.seconds / 60)} min.` })
     } else if (m.type === 'error' || m.type === 'status') {
@@ -391,6 +402,15 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   orca.panels.handle('live.status', async () => liveState)
+
+  orca.panels.handle('live.room-correct', async ({ meetingId, startedAt, correction }) => {
+    if (!live || live.meetingId !== meetingId || live.startedAt !== startedAt ||
+      liveState.mode !== 'room' || !liveState.roomVoices) {
+      throw codeError('unavailable', 'Start a room session with roster support first.')
+    }
+    live.conn.send(correction)
+    return { ok: true as const }
+  })
 
   orca.panels.handle(
     'live.start',

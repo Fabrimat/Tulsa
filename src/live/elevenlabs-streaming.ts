@@ -58,7 +58,7 @@ export class ElevenLabsStreaming implements StreamingStt {
     requireStep(auth, 'stt')
     const room = (opts.layout ?? 'mic-system') === 'room'
     const channels = room ? [{ diarize: true, label: (id?: string | null) => speakerLabel(id) }] : [{ diarize: false, label: () => MIC_LABEL }, { diarize: true, label: (id?: string | null) => speakerLabel(id) }]
-    const sessions = await Promise.all(channels.map((c) => this.#channel(c.diarize, c.label, handlers)))
+    const sessions = await Promise.all(channels.map((c) => this.#channel(c.diarize, c.label, handlers, room)))
     return {
       send(pcm) {
         const n = channels.length
@@ -79,7 +79,7 @@ export class ElevenLabsStreaming implements StreamingStt {
     }
   }
 
-  async #channel(diarize: boolean, label: (id?: string | null) => string, handlers: { onUtterance: (u: LiveUtterance) => void; onError: (err: Error) => void }) {
+  async #channel(diarize: boolean, label: (id?: string | null) => string, handlers: { onUtterance: (u: LiveUtterance) => void; onError: (err: Error) => void }, room: boolean) {
     const ws = new WebSocket(this.url(diarize), { headers: { 'xi-api-key': this.#o.apiKey.reveal() } })
     await new Promise<void>((resolve, reject) => {
       ws.once('open', () => resolve())
@@ -95,7 +95,10 @@ export class ElevenLabsStreaming implements StreamingStt {
         return
       }
       if (msg.message_type === 'committed_transcript_with_timestamps') {
-        for (const s of wordsToSegments(msg.words ?? [], label)) handlers.onUtterance(s)
+        const words = msg.words ?? []
+        const attributed = room && words.every((word) => word.type === 'spacing' || word.type === 'audio_event' ||
+          (/^speaker_\d+$/.test(word.speaker_id ?? '') && Number.isFinite(word.start) && Number.isFinite(word.end)))
+        for (const s of wordsToSegments(words, label)) handlers.onUtterance(attributed ? { ...s, speakerAttributed: true } : s)
       } else if (msg.message_type && /error|exceeded|rate_limited|overflow|exhausted/.test(msg.message_type)) {
         // The type only: error messages may quote audio-derived text.
         handlers.onError(new Error(`ElevenLabs live: ${msg.message_type}`))

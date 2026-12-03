@@ -20,7 +20,20 @@ export interface LivePill {
 
 export type LiveRoomVoice =
   | { label: string; state: 'unverified' | 'excluded' }
-  | { label: string; state: 'matched'; name: string; latest: boolean }
+  | {
+    label: string; state: 'matched'; name: string; latest: boolean
+    alias?: string
+    matchScore?: number
+    turns?: number
+    share?: number
+    overlappingStarts?: number
+    excerpt?: string
+    mergeTargets?: string[]
+  }
+
+export type LiveRoomCorrection =
+  | { type: 'room-rename'; label: string; name: string }
+  | { type: 'room-merge'; from: string; into: string }
 
 export type LiveServerMessage =
   | { type: 'ready'; meetingId: string; startedAt: number; pillPrivacy?: 'allowed' | 'paused' }
@@ -31,6 +44,7 @@ export type LiveServerMessage =
   | { type: 'status'; message: string }
   | { type: 'error'; message: string }
   | { type: 'ended'; segments: number; pills: number; seconds: number }
+  | { type: 'room-ended' }
 
 export interface LiveHandlers {
   onMessage(m: LiveServerMessage): void
@@ -149,7 +163,7 @@ export class LiveConnection {
     this.#ws.send(frame)
   }
 
-  send(message: { type: 'stop' } | { type: 'dismiss'; pillId: string } | { type: 'feedback'; pillId: string; useful: boolean }): void {
+  send(message: { type: 'stop' } | { type: 'dismiss'; pillId: string } | { type: 'feedback'; pillId: string; useful: boolean } | LiveRoomCorrection): void {
     if (!this.#closed) this.#ws.send(JSON.stringify(message))
   }
 
