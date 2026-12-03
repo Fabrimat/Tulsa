@@ -68,6 +68,7 @@ export interface MeetingDetail {
     signal: 'maybe-done' | 'slipping' | 'mentioned'
     evidence: { at: number; speaker: string; text: string }
   }[]
+  speakerExposureRestricted?: boolean
   /** Talk time per speaker, from the transcript (computed by Tulsa on each request). */
   participation?: {
     durationSeconds: number

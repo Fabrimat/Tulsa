@@ -82,7 +82,7 @@ const retry = await createPreview(root, {
 assert.doesNotMatch(retry.html('light'), /No meetings yet/)
 assert.match(retry.html('light'), /The example service timed out/)
 await capture('failure', retry)
-await retry.press('Retry connection')
+await retry.press('Retry meetings')
 assert.match(retry.html('light'), /Studio planning/)
 
 await capture('offline', await createPreview(root, {
@@ -126,3 +126,37 @@ await createRetry.press('Create meeting')
 assert.match(createRetry.html('light'), /The example meeting could not be opened/)
 assert.match(createRetry.html('light'), /Synthetic meeting/)
 assert.equal(created, 1)
+
+let refreshes = 0
+const emptyRetry = await createPreview(root, {
+  ...requests,
+  'meetings.list': () => {
+    refreshes += 1
+    if (refreshes === 2) throw new Error('Temporary list failure.')
+    return { meetings: [] }
+  }
+})
+assert.match(emptyRetry.html('light'), /No meetings yet/)
+await emptyRetry.press('Refresh')
+assert.match(emptyRetry.html('light'), /Temporary list failure/)
+assert.match(emptyRetry.html('light'), /Retry meetings/)
+assert.doesNotMatch(emptyRetry.html('light'), /No meetings yet|Retry connection/)
+await emptyRetry.press('Retry meetings')
+assert.match(emptyRetry.html('light'), /No meetings yet/)
+
+const legacyDetail = await createPreview(root, {
+  ...requests,
+  'meeting.get': () => ({
+    ...requests['meeting.get'](),
+    participation: {
+      durationSeconds: 100,
+      speakers: [
+        { speaker: 'S1', name: 'Mina Chen', share: 0.6, turns: 7, longestTurnSeconds: 12, questions: 3, interruptions: 2 },
+        { speaker: 'S2', share: 0.4, turns: 4, longestTurnSeconds: 22, questions: 1, interruptions: 0 }
+      ]
+    }
+  })
+})
+await legacyDetail.press('Studio planning')
+assert.match(legacyDetail.html('light'), /Some speaker information is hidden/)
+assert.doesNotMatch(legacyDetail.html('light'), /40%|longest 22 s/)

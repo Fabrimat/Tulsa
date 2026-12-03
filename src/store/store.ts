@@ -248,27 +248,51 @@ export class Store {
   }
 
   recordConsent(meetingId: Id, personId: Id, consent: ConsentState, note?: string): ParticipantNotice {
-    const now = nowIso()
-    this.db
-      .prepare(
-        `INSERT INTO notices (meeting_id, person_id, biometric_consent, consent_recorded_at, note)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (meeting_id, person_id) DO UPDATE SET biometric_consent = excluded.biometric_consent,
-           consent_recorded_at = excluded.consent_recorded_at, note = COALESCE(excluded.note, notices.note)`
-      )
-      .run(meetingId, personId, consent, now, note ?? null)
-    if (consent === 'refused' || consent === 'withdrawn') {
+    const notice = this.#recordConsent(meetingId, personId, consent, note, true)
+    if (!notice) throw new Error('Consent was not recorded')
+    return notice
+  }
+
+  /** Ordinary API writes cannot override a person-wide opt-out. */
+  recordApiConsent(meetingId: Id, personId: Id, consent: ConsentState, note?: string): ParticipantNotice | undefined {
+    return this.#recordConsent(meetingId, personId, consent, note, false)
+  }
+
+  #recordConsent(meetingId: Id, personId: Id, consent: ConsentState, note: string | undefined, allowLift: boolean): ParticipantNotice | undefined {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      if (!allowLift && (consent === 'given' || consent === 'unknown') &&
+        this.db.prepare('SELECT 1 FROM people WHERE id = ? AND biometric_opt_out_at IS NOT NULL').get(personId)) {
+        this.db.exec('ROLLBACK')
+        return
+      }
+      const now = nowIso()
       this.db
-        .prepare('UPDATE people SET biometric_opt_out_at = COALESCE(biometric_opt_out_at, ?) WHERE id = ?')
-        .run(now, personId)
-      // Derived biometric results go with the opt-out, in every meeting.
-      this.db.prepare('DELETE FROM face_appearances WHERE person_id = ?').run(personId)
-      this.#forgetBiometricIdentity({ personId })
-    } else if (consent === 'given') {
-      // Explicit re-consent is the only thing that lifts an opt-out.
-      this.db.prepare('UPDATE people SET biometric_opt_out_at = NULL WHERE id = ?').run(personId)
+        .prepare(
+          `INSERT INTO notices (meeting_id, person_id, biometric_consent, consent_recorded_at, note)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (meeting_id, person_id) DO UPDATE SET biometric_consent = excluded.biometric_consent,
+             consent_recorded_at = excluded.consent_recorded_at, note = COALESCE(excluded.note, notices.note)`
+        )
+        .run(meetingId, personId, consent, now, note ?? null)
+      if (consent === 'refused' || consent === 'withdrawn') {
+        this.db
+          .prepare('UPDATE people SET biometric_opt_out_at = COALESCE(biometric_opt_out_at, ?) WHERE id = ?')
+          .run(now, personId)
+        // Derived biometric results go with the opt-out, in every meeting.
+        this.db.prepare('DELETE FROM face_appearances WHERE person_id = ?').run(personId)
+        this.#forgetBiometricIdentity({ personId })
+      } else if (consent === 'given') {
+        // Explicit re-consent is the only thing that lifts an opt-out.
+        this.db.prepare('UPDATE people SET biometric_opt_out_at = NULL WHERE id = ?').run(personId)
+      }
+      const notice = this.getNotice(meetingId, personId)
+      this.db.exec('COMMIT')
+      return notice
+    } catch (err) {
+      this.db.exec('ROLLBACK')
+      throw err
     }
-    return this.getNotice(meetingId, personId) as ParticipantNotice
   }
 
   getNotice(meetingId: Id, personId: Id): ParticipantNotice | undefined {

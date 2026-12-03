@@ -34,6 +34,8 @@ type View = 'list' | 'detail' | 'new' | 'setup' | 'providers'
 
 const status = atom<TulsaStatus | null>(null)
 const meetings = atom<MeetingRow[] | null>(null)
+const listState = atom<{ phase: 'idle' | 'loading' | 'ready' | 'failed'; message?: string }>({ phase: 'idle' })
+let listRequest = 0
 const selected = atom<MeetingDetail | null>(null)
 const view = atom<View>('list')
 const busy = atom<string | null>(null)
@@ -101,7 +103,16 @@ function navigate(next: View): void {
 async function refreshList(): Promise<void> {
   const s = read(status)
   if (!s?.reachable) return
-  set(meetings, (await plugin.request('meetings.list')).meetings)
+  const request = ++listRequest
+  set(listState, { phase: 'loading' })
+  try {
+    const result = await plugin.request('meetings.list')
+    if (request !== listRequest || read(status)?.url !== s.url) return
+    set(meetings, result.meetings)
+    set(listState, { phase: 'ready' })
+  } catch (err) {
+    if (request === listRequest && read(status)?.url === s.url) set(listState, { phase: 'failed', message: message(err) })
+  }
 }
 
 async function loadPeople(): Promise<void> {
@@ -132,7 +143,7 @@ export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(plugin.on('live.changed', (s) => set(liveState, s)))
   ctx.subscriptions.push(
     plugin.on('meetings.changed', () => {
-      void refreshList().catch(() => undefined)
+      void refreshList()
     })
   )
   void run('Connecting to Tulsa', connect)
@@ -180,7 +191,10 @@ function Setup() {
                     ...(token ? { token } : {}),
                     ...(liveToken ? { liveToken } : {})
                   })
-                  if (s2.url !== s?.url) set(meetings, null)
+                  if (s2.url !== s?.url) {
+                    set(meetings, null)
+                    set(listState, { phase: 'idle' })
+                  }
                   set(status, s2)
                   if (!s2.reachable) throw new Error(s2.error ?? 'Check the service URL and API token, then try again.')
                   set(urlDraft, '')
@@ -205,10 +219,10 @@ function ProviderSettings() {
   return (
     <Stack gap="md">
       <Button variant="ghost" icon="collapse" onPress={() => navigate('list')}>Meetings</Button>
-      <ScoreSection title="Processing providers" context="These settings are managed on the Tulsa service. Each meeting controls whether cloud processing is permitted." />
+      <ScoreSection title="Processing providers" context="Configure providers in the Tulsa service environment file (~/.config/tulsa/env on server). This guide lists configuration keys. Each meeting controls whether cloud processing is permitted." />
       <Card title="Speech to text">
         <Stack gap="sm">
-          <Text size="sm">Choose Local, Deepgram, OpenAI or ElevenLabs on the service. Local transcription runs on the Tulsa host.</Text>
+          <Text size="sm">Set the provider to local, deepgram, openai or elevenlabs. Local transcription runs on the Tulsa host.</Text>
           <Text size="sm" weight="medium">Uploaded recordings</Text>
           <Text muted size="sm">TULSA_STT_PROVIDER</Text>
           <Text size="sm" weight="medium">Live sessions</Text>
@@ -301,6 +315,10 @@ function Detail() {
   const recordingHere = capture.recording && capture.meetingId === m.id
   const liveHere = live.live && live.meetingId === m.id
   const recovery = capture.recoveries?.some((item) => item.meetingId === m.id)
+  const unverifiedPrivacy = d.speakerExposureRestricted === undefined && (
+    read(people).some((person) => person.biometricOptOut) ||
+    d.notices?.some((entry) => entry.biometricConsent === 'refused' || entry.biometricConsent === 'withdrawn')
+  )
   return (
     <Stack gap="md">
       <Row justify="between">
@@ -349,7 +367,7 @@ function Detail() {
         </Card>
       ) : null}
 
-      {d.commitments && d.commitments.length && !transcriptWithheld(d) && !d.transcript?.excludedSpeakers?.length ? (
+      {!unverifiedPrivacy && d.commitments && d.commitments.length && !transcriptWithheld(d) && !d.transcript?.excludedSpeakers?.length ? (
         <Card title="Earlier commitments" description="Open action items from earlier meetings that came up here. A guess from the transcript: nothing is changed until you approve or reject the item.">
           <Stack gap="xs">
             {d.commitments.map((c) => (
@@ -372,7 +390,7 @@ function Detail() {
         </Card>
       ) : null}
 
-      {d.participation && d.participation.speakers.length > 1 && !transcriptWithheld(d) && !d.transcript?.excludedSpeakers?.length ? (
+      {!unverifiedPrivacy && d.participation && d.participation.speakers.length > 1 && !transcriptWithheld(d) && !d.transcript?.excludedSpeakers?.length ? (
         <Card title="Participation" description="From the transcript only: talk time, longest stretch, questions and interruptions.">
           <Stack gap="xs">
             {d.participation.speakers.map((s) => (
@@ -438,6 +456,11 @@ function Detail() {
         )}
       </Card>
 
+      {d.speakerExposureRestricted || unverifiedPrivacy ? (
+        <Callout tone="warning" title="Some speaker information is hidden">
+          Tulsa shows only verified voices while a biometric opt-out applies.
+        </Callout>
+      ) : null}
       <PeopleCard detail={d} />
     </Stack>
   )
@@ -895,7 +918,12 @@ function PeopleCard(props: { detail: MeetingDetail }) {
                   )}
                   {notified && !consentGiven ? (
                     <Button size="sm" variant="ghost" disabled={working} onPress={() => run('Recording consent', async () => {
-                      await plugin.request('notice.record', { meetingId: m.id, personId: p.id, consent: 'given' })
+                      try {
+                        await plugin.request('notice.record', { meetingId: m.id, personId: p.id, consent: 'given' })
+                      } catch (err) {
+                        await Promise.allSettled([loadPeople(), reloadSelected()])
+                        throw err
+                      }
                       await reloadSelected()
                     })}>Record consent given</Button>
                   ) : null}
@@ -1008,6 +1036,7 @@ function MeetingList() {
   const rows = read(meetings)
   const s = read(status)
   const working = read(busy) !== null
+  const list = read(listState)
   return (
     <Stack gap="md">
       <Row justify="between" wrap>
@@ -1016,7 +1045,9 @@ function MeetingList() {
           New meeting
         </Button>
       </Row>
-      {s?.reachable && rows?.length === 0 ? (
+      {s?.reachable && list.phase === 'loading' && !working ? <Spinner label="Refreshing meetings" /> : null}
+      {s?.reachable && list.phase === 'failed' ? <Callout tone="danger" title="Meetings could not load">{list.message}</Callout> : null}
+      {s?.reachable && list.phase === 'ready' && rows?.length === 0 ? (
         <EmptyState title="No meetings yet" description="Create a meeting to import a transcript, record, or start a live session." icon="calendar" />
       ) : null}
       {rows?.length ? (
@@ -1039,8 +1070,10 @@ function MeetingList() {
       ) : null}
       <Separator />
       <Row gap="xs" wrap>
-        <Button size="sm" variant="ghost" icon="refresh" disabled={working} onPress={() => run('Refreshing meetings', connect)}>
-          {read(error) || !s?.reachable ? 'Retry connection' : 'Refresh'}
+        <Button size="sm" variant="ghost" icon="refresh" disabled={working || (s?.reachable && list.phase === 'loading')} onPress={() =>
+          s?.reachable ? refreshList() : run('Reconnecting to Tulsa', connect)
+        }>
+          {!s?.reachable ? 'Retry connection' : list.phase === 'failed' ? 'Retry meetings' : 'Refresh'}
         </Button>
         <Button size="sm" variant="ghost" icon="settings" disabled={working} onPress={() => navigate('setup')}>
           Connection

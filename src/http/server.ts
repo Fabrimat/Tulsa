@@ -187,21 +187,47 @@ export function createHttpServer(deps: HttpDeps): Server {
 
     if (parts.length === 2) {
       if (method === 'GET') {
-        const transcript = store.getTranscript(id) ?? null
+        const storedTranscript = store.getTranscript(id) ?? null
+        const notices = store.listNotices(id)
+        const excluded = new Set(store.biometricOptOuts())
+        for (const notice of notices) {
+          if (notice.biometricConsent === 'refused' || notice.biometricConsent === 'withdrawn') excluded.add(notice.personId)
+        }
+        // Opt-out cleanup erases voice links. Once there is an exclusion, an unlinked
+        // label cannot be shown safely, even if it still has a manually supplied name.
+        const segments = excluded.size && storedTranscript
+          ? storedTranscript.segments.filter(({ speaker }) => {
+            const matches = storedTranscript.voiceMatches
+            const person = matches && Object.hasOwn(matches, speaker) ? matches[speaker] : undefined
+            return person && !excluded.has(person)
+          })
+          : storedTranscript?.segments
+        const speakerExposureRestricted = Boolean(storedTranscript && segments?.length !== storedTranscript.segments.length)
+        let transcript = storedTranscript
+        if (storedTranscript && segments && excluded.size) {
+          const labels = new Set(segments.map(({ speaker }) => speaker))
+          transcript = {
+            ...storedTranscript,
+            segments,
+            speakerNames: Object.fromEntries(Object.entries(storedTranscript.speakerNames).filter(([label]) => labels.has(label))),
+            voiceMatches: Object.fromEntries(Object.entries(storedTranscript.voiceMatches ?? {}).filter(([label]) => labels.has(label)))
+          }
+        }
         return send(res, 200, {
           meeting,
           participants: store.listParticipants(id),
           transcript,
-          participation: transcript ? participation(transcript) : null,
+          speakerExposureRestricted,
+          participation: transcript?.segments.length ? participation(transcript) : null,
           // Open items of earlier meetings with this client that this one talks about (proposals only).
-          commitments: transcript ? commitmentUpdates(store, id) : [],
+          commitments: transcript && !speakerExposureRestricted ? commitmentUpdates(store, id) : [],
           // Before the meeting has a transcript: what's open with this client (store only).
           brief: transcript ? null : meetingBrief(store, { clientTag: meeting.clientTag, projectTag: meeting.projectTag, excludeMeetingId: id }),
           report: store.getReport(id) ?? null,
           actionItems: store.listActionItems({ meetingId: id }),
           processing: store.listProcessing(id),
           faceAppearances: store.listFaceAppearances(id),
-          notices: store.listNotices(id)
+          notices
         })
       }
       if (method === 'DELETE') {
@@ -253,7 +279,8 @@ export function createHttpServer(deps: HttpDeps): Server {
       if (!store.getPerson(body.personId)) throw new HttpError(404, 'Person not found')
       const notice = body.notified
         ? store.recordNotified(id, body.personId, body.channel ?? 'other', body.note)
-        : store.recordConsent(id, body.personId, body.consent ?? 'unknown', body.note)
+        : store.recordApiConsent(id, body.personId, body.consent ?? 'unknown', body.note)
+      if (!notice) throw new HttpError(409, 'This person has opted out of biometric identification. An explicit opt-out lift is required.')
       return send(res, 200, { notice })
     }
     if (sub === 'speakers' && method === 'PUT') {

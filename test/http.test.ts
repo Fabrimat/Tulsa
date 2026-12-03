@@ -104,6 +104,64 @@ describe('HTTP API', () => {
     ])
   })
 
+  it('rejects stale consent after another meeting records an opt-out', async () => {
+    const person = store.createPerson('Synthetic person')
+    const first = store.createMeeting({ title: 'First', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const second = store.createMeeting({ title: 'Second', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const consent = (id: string, value: string) => fetch(`${base}/meetings/${id}/notices`, {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify({ personId: person.id, notified: false, consent: value })
+    })
+    expect((await consent(first.id, 'given')).status).toBe(200)
+    expect((await consent(second.id, 'withdrawn')).status).toBe(200)
+    expect((await consent(first.id, 'given')).status).toBe(409)
+    expect((await consent(second.id, 'unknown')).status).toBe(409)
+    expect(store.biometricOptOuts()).toContain(person.id)
+    expect(store.getNotice(second.id, person.id)?.biometricConsent).toBe('withdrawn')
+    store.liftBiometricOptOut(person.id)
+    expect((await consent(first.id, 'given')).status).toBe(200)
+  })
+
+  it('withholds unlinked and excluded voices after a cross-meeting opt-out and recomputes participation', async () => {
+    const retained = store.createPerson('Verified voice')
+    const excluded = store.createPerson('Excluded voice')
+    const recorded = store.createMeeting({ title: 'Recorded', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const later = store.createMeeting({ title: 'Later', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const get = async () => {
+      const result = await fetch(`${base}/meetings/${recorded.id}`, { headers: auth })
+      expect(result.status).toBe(200)
+      return result.json() as Promise<Record<string, unknown>>
+    }
+    const transcript = {
+      meetingId: recorded.id,
+      segments: [
+        { speaker: 'S1', start: 0, end: 5, text: 'Verified contribution.' },
+        { speaker: 'S2', start: 2, end: 12, text: 'Excluded contribution.' },
+        { speaker: 'S3', start: 12, end: 42, text: 'Unlinked contribution.' }
+      ],
+      speakerNames: { S1: 'Verified voice', S2: 'Excluded voice', S3: 'Manual label' },
+      voiceMatches: { S1: retained.id, S2: excluded.id },
+      producedBy: 'stt:local',
+      createdAt: new Date().toISOString()
+    }
+    store.saveTranscript(transcript)
+    expect((await get()).participation).toMatchObject({ talkSeconds: 45 })
+    store.recordConsent(later.id, excluded.id, 'refused')
+    expect(store.getTranscript(recorded.id)?.voiceMatches).toEqual({ S1: retained.id })
+    const detail = await get()
+    expect(detail).toMatchObject({
+      speakerExposureRestricted: true,
+      transcript: { segments: [transcript.segments[0]], speakerNames: { S1: 'Verified voice' } },
+      participation: { durationSeconds: 5, talkSeconds: 5, speakers: [{ speaker: 'S1', share: 1, interruptions: 0 }] },
+      commitments: []
+    })
+    expect(JSON.stringify(detail)).not.toMatch(/Excluded contribution|Unlinked contribution|Manual label/)
+    store.saveTranscript({ ...transcript, voiceMatches: {} })
+    expect(await get()).toMatchObject({ speakerExposureRestricted: true, participation: null, transcript: { segments: [], speakerNames: {} } })
+    expect(store.getTranscript(recorded.id)?.segments).toHaveLength(3)
+  })
+
   it('requires an explicit cloud choice', async () => {
     const res = await fetch(`${base}/meetings`, {
       method: 'POST',
