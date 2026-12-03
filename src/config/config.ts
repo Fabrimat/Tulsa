@@ -9,6 +9,9 @@ import { checkBindHost, resolveTokens, type TokenSet } from './tokens.ts'
  * EnvironmentFile or `node --env-file ~/.config/tulsa/env`). Nothing secret is
  * ever read from the repository.
  */
+/** The functions that call a language model, besides live pills (which have their own keys). */
+export type LlmFunction = 'report' | 'ask' | 'screen'
+
 const EnvSchema = z.object({
   TULSA_DATA_DIR: z.string().optional(),
   TULSA_MEMORY_ROOT: z.string().optional(),
@@ -22,6 +25,13 @@ const EnvSchema = z.object({
   TULSA_STT_PROVIDER: z.enum(['deepgram', 'fake']).default('deepgram'),
   TULSA_LLM_PROVIDER: z.enum(['anthropic', 'openai', 'fake']).default('anthropic'),
   TULSA_PILL_PROVIDER: z.enum(['auto', 'openai', 'anthropic', 'fake']).default('auto'),
+  // Provider and model per function. Unset: TULSA_LLM_PROVIDER, and that provider's default model.
+  TULSA_REPORT_PROVIDER: z.enum(['anthropic', 'openai', 'fake']).optional(),
+  TULSA_ASK_PROVIDER: z.enum(['anthropic', 'openai', 'fake']).optional(),
+  TULSA_SCREEN_PROVIDER: z.enum(['anthropic', 'openai', 'fake']).optional(),
+  TULSA_REPORT_MODEL: z.string().optional(),
+  TULSA_ASK_MODEL: z.string().optional(),
+  TULSA_SCREEN_MODEL: z.string().optional(),
   OPENAI_API_KEY: z.string().optional(),
   TULSA_OPENAI_MODEL: z.string().default('gpt-6-luna'),
   TULSA_ANTHROPIC_MODEL: z.string().optional(),
@@ -72,6 +82,11 @@ export interface TulsaConfig {
   liveLanguage: string
   /** Mode B pill decisions: model id (default: the report model) and effort. */
   pills: { provider: 'auto' | 'openai' | 'anthropic' | 'fake'; model?: string; effort: 'low' | 'medium' | 'high' }
+  /**
+   * Model provider per function. `model` unset means the provider's default for that function:
+   * Claude TULSA_ANTHROPIC_MODEL (or the SDK default), OpenAI OPENAI_DEFAULT_MODELS.
+   */
+  functions: Record<LlmFunction, { provider: 'anthropic' | 'openai' | 'fake'; model?: string }>
   /** Face analyzer: "docker" (the face-analyzer container) or "fake". Unset: faces off. */
   face: { analyzer?: 'fake' | 'docker'; threshold: number; image: string; fps: number }
   /** Resource limits. Every 0 means "no limit" (the default). */
@@ -130,6 +145,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TulsaConfig {
     liveLanguage: e.TULSA_LIVE_LANGUAGE,
     openai: { apiKey: secret(e.OPENAI_API_KEY), model: e.TULSA_OPENAI_MODEL },
     pills: { provider: e.TULSA_PILL_PROVIDER, model: e.TULSA_PILL_MODEL, effort: e.TULSA_PILL_EFFORT },
+    functions: {
+      // Before per-function keys, TULSA_ANTHROPIC_MODEL picked the Claude model for everything.
+      report: { provider: e.TULSA_REPORT_PROVIDER ?? e.TULSA_LLM_PROVIDER, model: e.TULSA_REPORT_MODEL },
+      ask: { provider: e.TULSA_ASK_PROVIDER ?? e.TULSA_REPORT_PROVIDER ?? e.TULSA_LLM_PROVIDER, model: e.TULSA_ASK_MODEL },
+      screen: { provider: e.TULSA_SCREEN_PROVIDER ?? e.TULSA_LLM_PROVIDER, model: e.TULSA_SCREEN_MODEL }
+    },
     face: { analyzer: e.TULSA_FACE_ANALYZER, threshold: e.TULSA_FACE_THRESHOLD, image: e.TULSA_FACE_IMAGE, fps: e.TULSA_FACE_FPS },
     voice: { model: e.TULSA_VOICE_MODEL ? expandHome(e.TULSA_VOICE_MODEL) : undefined, threshold: e.TULSA_VOICE_THRESHOLD },
     limits: {

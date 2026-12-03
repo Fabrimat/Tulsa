@@ -6,7 +6,7 @@ import { FaceService } from './biometrics/faces.ts'
 import { FakeFaceAnalyzer, type FaceAnalyzer } from './biometrics/face-analyzer.ts'
 import { DockerFaceAnalyzer } from './biometrics/docker-face-analyzer.ts'
 import { TemplateCipher } from './privacy/template-cipher.ts'
-import { createLlmProvider } from './report/index.ts'
+import { createLlmProvider, createScreenDescriber, modelFor } from './report/index.ts'
 import type { LlmProvider } from './report/llm.ts'
 import { AskService } from './report/ask.ts'
 import { ReportService } from './report/service.ts'
@@ -16,7 +16,7 @@ import { FakePillModel, type PillModel } from './live/pill-model.ts'
 import { OpenAIPillModel } from './live/openai-pill-model.ts'
 import { OpenAIClient } from './llm/openai.ts'
 import { DeepgramStreaming, FakeStreamingStt, type StreamingStt } from './live/streaming-stt.ts'
-import { ClaudeScreenDescriber, FakeScreenDescriber, type ScreenDescriber } from './live/screen-describer.ts'
+import { type ScreenDescriber } from './live/screen-describer.ts'
 import { Store } from './store/store.ts'
 import { createSttProvider } from './stt/index.ts'
 import type { SttProvider } from './stt/provider.ts'
@@ -57,7 +57,9 @@ export function createApp(
   const quota = new DiskQuota({ mediaDir: store.mediaDir, meetingBytes: config.limits.meetingMediaBytes, totalBytes: config.limits.totalMediaBytes })
   const ingest = new IngestService({ store, stt, ownerName: config.ownerName, maxUploadBytes: config.limits.maxUploadBytes, quota })
   const report = new ReportService({ store, llm, memoryRoot: config.memoryRoot })
-  const ask = new AskService({ store, llm })
+  // Questions may use another provider than reports (TULSA_ASK_PROVIDER); same instance when equal.
+  const askLlm = overrides.llm ?? (config.functions.ask.provider === config.functions.report.provider && modelFor(config, 'ask') === modelFor(config, 'report') ? llm : createLlmProvider(config, 'ask'))
+  const ask = new AskService({ store, llm: askLlm })
   const embedder =
     overrides.voiceEmbedder ??
     (config.voice.model === 'fake' ? new FakeVoiceEmbedder() : config.voice.model ? lazySherpa(config.voice.model) : undefined)
@@ -78,10 +80,7 @@ export function createApp(
         ? new DeepgramStreaming({ apiKey: config.stt.deepgramKey, language: config.liveLanguage })
         : new FakeStreamingStt(),
     pillModel: createPillModel(config),
-    screen:
-      config.llm.provider === 'anthropic' && config.llm.anthropicKey
-        ? new ClaudeScreenDescriber({ apiKey: config.llm.anthropicKey, model: config.llm.model ?? DEFAULT_MODEL })
-        : new FakeScreenDescriber()
+    screen: createScreenDescriber(config)
   }
   return { config, store, stt, llm, ingest, report, ask, voiceprints, faces, live, quota, close: () => store.close() }
 }
