@@ -173,7 +173,12 @@ async function runContract(server) {
   assert.equal(afterConcurrentPatch.faceTracking, false)
   assert.equal(afterConcurrentPatch.screenCapture, true)
   await rest(path, 403, { method: 'DELETE' })
-  await checkAbortedUpload(server.base, meeting.id)
+  await checkAbortedUpload(server.base, meeting.id, async () => {
+    const changed = await rest(path + '/settings', 200, {
+      method: 'PATCH', json: { cloudProcessing: false, screenCapture: false }
+    })
+    assert.equal(changed.meeting.settings.screenCapture, false)
+  })
   process.stdout.write('PASS REST role isolation, meeting creation, filtering, reads and settings\n')
 
   const actionText = 'I will send the synthetic draft by Friday.'
@@ -315,6 +320,12 @@ async function runContract(server) {
   assert(rejected.error || rejected.result?.isError, 'MCP read role cannot call add_person directly')
   assert.deepEqual(toolData(await call('mcp', 'people', {})).people, [])
   const { person } = toolData(await call('admin', 'add_person', personArgs))
+  await checkAbortedUpload(server.base, meeting.id, async () => {
+    const { notice } = await rest(path + '/notices', 200, {
+      method: 'POST', json: { personId: person.id, notified: false, consent: 'withdrawn' }
+    })
+    assert.equal(notice.biometricConsent, 'withdrawn')
+  })
   assert(toolData(await call('mcp', 'people', {})).people.some(({ id }) => id === person.id))
   process.stdout.write('PASS MCP initialize, discovery, reads and role-restricted mutation\n')
 

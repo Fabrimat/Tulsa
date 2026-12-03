@@ -111,7 +111,7 @@ async fn dispatch(
                 .iter()
                 .any(|key| patch[*key] == false)
             {
-                return Ok(jobs::proxy(&state, request).await);
+                return Ok(jobs::proxy_privacy(&state, request).await);
             }
             let meeting = db(state.data_dir.clone(), move |conn| {
                 store::update_settings(conn, &id, &patch)
@@ -119,6 +119,11 @@ async fn dispatch(
             .await?
             .ok_or_else(Error::missing)?;
             Ok(response(StatusCode::OK, json!({"meeting": meeting})))
+        }
+        (&Method::POST, ["meetings", id, "notices"]) => {
+            require_meeting(&state, id).await?;
+            let (_, request) = read_json(request).await?;
+            Ok(jobs::proxy_privacy(&state, request).await)
         }
         (&Method::POST, ["meetings", id, "action-items", item, "approve"]) => {
             require_meeting(&state, id).await?;

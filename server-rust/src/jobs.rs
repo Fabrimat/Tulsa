@@ -13,7 +13,7 @@ use serde_json::json;
 use tokio::{
     net::UnixStream,
     process::{Child, ChildStdin, Command},
-    sync::OwnedSemaphorePermit,
+    sync::{OwnedSemaphorePermit, Semaphore},
 };
 
 use crate::State;
@@ -59,12 +59,20 @@ pub(crate) async fn write_note(state: &State, meeting: &str) {
     }
 }
 
-pub(crate) async fn proxy(state: &State, mut request: Request<Body>) -> Response {
+pub(crate) async fn proxy(state: &State, request: Request<Body>) -> Response {
+    forward(state, request, &state.jobs).await
+}
+
+pub(crate) async fn proxy_privacy(state: &State, request: Request<Body>) -> Response {
+    forward(state, request, &state.privacy_jobs).await
+}
+
+async fn forward(state: &State, mut request: Request<Body>, slots: &Arc<Semaphore>) -> Response {
     strip_hop_headers(request.headers_mut());
     request
         .headers_mut()
         .insert("host", "localhost".parse().unwrap());
-    match run(state, request).await {
+    match run(state, request, slots).await {
         Ok(response) => response,
         Err(_) => (
             StatusCode::BAD_GATEWAY,
@@ -111,8 +119,12 @@ impl Drop for Lease {
     }
 }
 
-async fn run(state: &State, request: Request<Body>) -> io::Result<Response> {
-    let permit = Arc::clone(&state.jobs)
+async fn run(
+    state: &State,
+    request: Request<Body>,
+    slots: &Arc<Semaphore>,
+) -> io::Result<Response> {
+    let permit = Arc::clone(slots)
         .acquire_owned()
         .await
         .map_err(|_| io::Error::other("server shutting down"))?;

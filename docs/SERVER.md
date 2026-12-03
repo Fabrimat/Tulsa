@@ -16,7 +16,9 @@ room observers and admin approval endpoint, is also implemented by the Node
   Tulsa's existing domain logic, including detailed meeting views, media
   upload and processing, privacy cleanup, report generation, and MCP tool
   requests. The parent streams uploads and responses. One request worker has
-  the processing slot at a time, including cancellation cleanup.
+  the general processing slot at a time, including cancellation cleanup.
+  Settings cleanup and consent changes have a separate, bounded slot so a
+  stalled upload does not delay a revocation.
 - **Node live worker** runs for an active recorder, including finalization.
   It keeps the existing credentialed provider connections, policy checks,
   WAV writing, transcript handling, and pill model. The Rust listener gates
@@ -60,6 +62,9 @@ in the fake report worker. One second after the report, only the roughly
 830 MiB for Node and 938 MiB for Rust, with differences in when Whisper
 allocated its working memory. Keeping a separate live Node process costs
 additional RSS while the meeting is active and releases it on finalization.
+A repeat measured 902 MiB during capture and 8 MiB after 17 seconds, with no
+surviving children. Immediately after the public `ended` event, a sample can
+still include a worker that is exiting.
 
 The unit uses `MemoryMax=2304M` for the listener and its children. The limit
 leaves room for an active live model and an independent request worker.

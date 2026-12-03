@@ -33,6 +33,7 @@ pub(crate) struct State {
     approvals: tokio_util::task::TaskTracker,
     data_dir: PathBuf,
     jobs: Arc<Semaphore>,
+    privacy_jobs: Arc<Semaphore>,
     live: live::Rooms,
     live_limit: usize,
     node: OsString,
@@ -165,6 +166,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         approvals: tokio_util::task::TaskTracker::new(),
         data_dir,
         jobs: Arc::new(Semaphore::new(1)),
+        privacy_jobs: Arc::new(Semaphore::new(1)),
         live: live::Rooms::default(),
         live_limit: limit("TULSA_MAX_LIVE_SESSIONS", 1)?,
         node: env::var_os("TULSA_NODE").unwrap_or_else(|| "node".into()),
@@ -197,6 +199,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     state.approvals.close();
     state.approvals.wait().await;
     let _job_drain = state.jobs.acquire().await?;
+    let _privacy_drain = state.privacy_jobs.acquire().await?;
     Ok(())
 }
 
