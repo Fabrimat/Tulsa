@@ -28,11 +28,14 @@ function fakeClaude(parsed: unknown, seen: Record<string, unknown>[]): Anthropic
 }
 
 describe('provider per function: config', () => {
-  it('keeps Claude everywhere by default, as before', () => {
+  it('defaults (the user, 2026-12-03): reports and questions on OpenAI, the screen on Claude', () => {
     const c = loadConfig(KEYS)
-    expect(c.functions).toEqual({ report: { provider: 'anthropic' }, ask: { provider: 'anthropic' }, screen: { provider: 'anthropic' } })
-    expect(modelFor(c, 'report')).toBe(DEFAULT_MODEL)
+    expect(c.functions).toEqual({ report: { provider: 'openai' }, ask: { provider: 'openai' }, screen: { provider: 'anthropic' } })
+    expect([modelFor(c, 'report'), modelFor(c, 'ask'), modelFor(c, 'screen')]).toEqual(['gpt-6.2-sol', 'gpt-6.2-sol', DEFAULT_MODEL])
     expect(c.pills.provider).toBe('auto')
+    // Claude stays selectable, per function or all at once.
+    expect(loadConfig({ ...KEYS, TULSA_REPORT_PROVIDER: 'anthropic' }).functions.ask.provider).toBe('anthropic')
+    expect(loadConfig({ ...KEYS, TULSA_LLM_PROVIDER: 'anthropic' }).functions.report.provider).toBe('anthropic')
   })
 
   it('TULSA_LLM_PROVIDER moves everything; per-function keys override; questions follow reports', () => {
@@ -42,13 +45,13 @@ describe('provider per function: config', () => {
     expect(c.functions.ask.provider).toBe('openai') // inherits the report provider
     expect(modelFor(c, 'report')).toBe(OPENAI_DEFAULT_MODELS.report)
     expect(modelFor(c, 'screen')).toBe('gpt-6.2-sol')
-    const split = loadConfig({ ...KEYS, TULSA_ASK_PROVIDER: 'openai' })
+    const split = loadConfig({ ...KEYS, TULSA_REPORT_PROVIDER: 'anthropic', TULSA_ASK_PROVIDER: 'openai' })
     expect([split.functions.report.provider, split.functions.ask.provider]).toEqual(['anthropic', 'openai'])
     expect(() => loadConfig({ TULSA_REPORT_PROVIDER: 'gemini' })).toThrow()
   })
 
   it('createApp wires each function to its provider and model', () => {
-    const app = createApp(loadConfig({ ...KEYS, TULSA_DATA_DIR: ':memory:', TULSA_ASK_PROVIDER: 'openai', TULSA_SCREEN_PROVIDER: 'openai' }), { store: memoryStore() })
+    const app = createApp(loadConfig({ ...KEYS, TULSA_DATA_DIR: ':memory:', TULSA_REPORT_PROVIDER: 'anthropic', TULSA_ASK_PROVIDER: 'openai', TULSA_SCREEN_PROVIDER: 'openai' }), { store: memoryStore() })
     expect(app.llm.name).toBe('anthropic')
     expect(app.live.screen.name).toBe('openai-vision:gpt-6.1-terra')
     expect(app.live.screen.location).toBe('cloud:openai')

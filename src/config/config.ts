@@ -24,7 +24,8 @@ const EnvSchema = z.object({
   TULSA_MCP_TOKEN: z.string().optional(),
   TULSA_ADMIN_TOKEN: z.string().optional(),
   TULSA_TEMPLATE_KEY: z.string().optional(),
-  TULSA_STT_PROVIDER: z.enum(['deepgram', 'openai', 'elevenlabs', 'local', 'fake']).default('deepgram'),
+  // Default ElevenLabs (the user, 2026-12-03). Sensitive or NDA clients: local (see docs/STT.md).
+  TULSA_STT_PROVIDER: z.enum(['deepgram', 'openai', 'elevenlabs', 'local', 'fake']).default('elevenlabs'),
   // Live speech-to-text. Unset: the same provider as files.
   TULSA_LIVE_STT_PROVIDER: z.enum(['deepgram', 'openai', 'elevenlabs', 'local', 'fake']).optional(),
   // Local speech-to-text (sherpa-onnx): a Whisper folder, and optionally the diarization models.
@@ -42,7 +43,9 @@ const EnvSchema = z.object({
   TULSA_ELEVENLABS_LIVE_MODEL: z.string().optional(),
   TULSA_OPENAI_STT_MODEL: z.string().optional(),
   TULSA_OPENAI_LIVE_STT_MODEL: z.string().optional(),
-  TULSA_LLM_PROVIDER: z.enum(['anthropic', 'openai', 'fake']).default('anthropic'),
+  // Sets every function at once when given. Unset: reports and questions on OpenAI, the screen on
+  // Claude (the user, 2026-12-03).
+  TULSA_LLM_PROVIDER: z.enum(['anthropic', 'openai', 'fake']).optional(),
   TULSA_PILL_PROVIDER: z.enum(['auto', 'openai', 'anthropic', 'fake']).default('auto'),
   // Provider and model per function. Unset: TULSA_LLM_PROVIDER, and that provider's default model.
   TULSA_REPORT_PROVIDER: z.enum(['anthropic', 'openai', 'fake']).optional(),
@@ -184,7 +187,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TulsaConfig {
       deepgramBaseUrl: e.DEEPGRAM_BASE_URL
     },
     llm: {
-      provider: e.TULSA_LLM_PROVIDER,
+      provider: e.TULSA_LLM_PROVIDER ?? 'anthropic',
       anthropicKey: secret(e.ANTHROPIC_API_KEY),
       model: e.TULSA_ANTHROPIC_MODEL
     },
@@ -195,9 +198,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TulsaConfig {
     pills: { provider: e.TULSA_PILL_PROVIDER, model: e.TULSA_PILL_MODEL, effort: e.TULSA_PILL_EFFORT },
     functions: {
       // Before per-function keys, TULSA_ANTHROPIC_MODEL picked the Claude model for everything.
-      report: { provider: e.TULSA_REPORT_PROVIDER ?? e.TULSA_LLM_PROVIDER, model: e.TULSA_REPORT_MODEL },
-      ask: { provider: e.TULSA_ASK_PROVIDER ?? e.TULSA_REPORT_PROVIDER ?? e.TULSA_LLM_PROVIDER, model: e.TULSA_ASK_MODEL },
-      screen: { provider: e.TULSA_SCREEN_PROVIDER ?? e.TULSA_LLM_PROVIDER, model: e.TULSA_SCREEN_MODEL }
+      report: { provider: e.TULSA_REPORT_PROVIDER ?? e.TULSA_LLM_PROVIDER ?? 'openai', model: e.TULSA_REPORT_MODEL },
+      ask: { provider: e.TULSA_ASK_PROVIDER ?? e.TULSA_REPORT_PROVIDER ?? e.TULSA_LLM_PROVIDER ?? 'openai', model: e.TULSA_ASK_MODEL },
+      screen: { provider: e.TULSA_SCREEN_PROVIDER ?? e.TULSA_LLM_PROVIDER ?? 'anthropic', model: e.TULSA_SCREEN_MODEL }
     },
     face: { analyzer: e.TULSA_FACE_ANALYZER, threshold: e.TULSA_FACE_THRESHOLD, image: e.TULSA_FACE_IMAGE, fps: e.TULSA_FACE_FPS },
     voice: { model: e.TULSA_VOICE_MODEL ? expandHome(e.TULSA_VOICE_MODEL) : undefined, threshold: e.TULSA_VOICE_THRESHOLD },

@@ -5,15 +5,18 @@ OpenAI, behind the same interface. Both providers get the same prompts
 (`src/report/prompts.ts`, the pill prompt in `src/live/claude-pill-model.ts`)
 and the same escaping (`untrusted()`).
 
-| Function | Provider key | Model key | Default today | OpenAI default |
+| Function | Provider key | Model key | Default (2026-12-03) | OpenAI default |
 | --- | --- | --- | --- | --- |
-| Report (summary, decisions, action items) | `TULSA_REPORT_PROVIDER` | `TULSA_REPORT_MODEL` | Claude | `gpt-6.2-sol`, effort medium |
-| Questions (`ask_meetings`) | `TULSA_ASK_PROVIDER` (default: the report provider) | `TULSA_ASK_MODEL` | Claude | `gpt-6.2-sol`, effort low |
+| Report (summary, decisions, action items) | `TULSA_REPORT_PROVIDER` | `TULSA_REPORT_MODEL` | **OpenAI** `gpt-6.2-sol` | `gpt-6.2-sol`, effort medium |
+| Questions (`ask_meetings`) | `TULSA_ASK_PROVIDER` (default: the report provider) | `TULSA_ASK_MODEL` | **OpenAI** `gpt-6.2-sol` | `gpt-6.2-sol`, effort low |
 | Screen understanding (Mode B) | `TULSA_SCREEN_PROVIDER` | `TULSA_SCREEN_MODEL` | Claude | `gpt-6.1-terra`, effort low |
 | Live pills (Mode B) | `TULSA_PILL_PROVIDER` (auto) | `TULSA_PILL_MODEL` / `TULSA_OPENAI_MODEL` | OpenAI `gpt-6-luna` when its key is set | `gpt-6-luna`, effort none (tuned, see PILL-TUNING.md) |
 
-`TULSA_LLM_PROVIDER` still sets the report, questions and screen providers in
-one go. The per-function keys override it.
+Reports and questions moved to OpenAI on 2026-12-03 (the user's choice). The
+screen stays on Claude. `TULSA_LLM_PROVIDER`, when set, still sets the
+report, questions and screen providers in one go (for example
+`TULSA_LLM_PROVIDER=anthropic` brings everything back to Claude). The
+per-function keys override it.
 
 ## Why these OpenAI defaults (2026-12-03)
 

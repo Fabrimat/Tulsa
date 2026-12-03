@@ -168,15 +168,18 @@ describe('OpenAIStreaming (live) against a fake Realtime server', () => {
 })
 
 describe('choosing the speech-to-text provider', () => {
-  it('files and live follow TULSA_STT_PROVIDER, live can differ, Deepgram stays the default', async () => {
+  it('files and live follow TULSA_STT_PROVIDER, live can differ, ElevenLabs is the default', async () => {
     const { createApp } = await import('../src/app.ts')
     const { loadConfig } = await import('../src/config/config.ts')
-    const base = { TULSA_LLM_PROVIDER: 'fake', OPENAI_API_KEY: 'sk-test', DEEPGRAM_API_KEY: 'dg-test' }
+    const base = { TULSA_LLM_PROVIDER: 'fake', OPENAI_API_KEY: 'sk-test', DEEPGRAM_API_KEY: 'dg-test', ELEVENLABS_API_KEY: 'xi-test' }
+    // Default since the user's choice of 2026-12-03: ElevenLabs for files and live.
     const def = createApp(loadConfig(base), { store: memoryStore() })
-    expect([def.stt.name, def.live.stt.name]).toEqual(['deepgram', 'deepgram-live'])
+    expect([def.stt.name, def.live.stt.name]).toEqual(['elevenlabs:scribe_v3', 'elevenlabs-live:scribe_v3_live'])
+    const dg = createApp(loadConfig({ ...base, TULSA_STT_PROVIDER: 'deepgram' }), { store: memoryStore() })
+    expect([dg.stt.name, dg.live.stt.name]).toEqual(['deepgram', 'deepgram-live'])
     const oa = createApp(loadConfig({ ...base, TULSA_STT_PROVIDER: 'openai' }), { store: memoryStore() })
     expect([oa.stt.name, oa.live.stt.name, oa.live.stt.location]).toEqual(['openai:gpt-4o-transcribe-diarize', 'openai-live:gpt-live-transcribe', 'cloud:openai'])
     const mixed = createApp(loadConfig({ ...base, TULSA_LIVE_STT_PROVIDER: 'openai' }), { store: memoryStore() })
-    expect([mixed.stt.name, mixed.live.stt.name]).toEqual(['deepgram', 'openai-live:gpt-live-transcribe'])
+    expect([mixed.stt.name, mixed.live.stt.name]).toEqual(['elevenlabs:scribe_v3', 'openai-live:gpt-live-transcribe'])
   })
 })
