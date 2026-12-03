@@ -51,6 +51,9 @@ describe('room transcription', () => {
       ['S1', 'good morning'],
       ['S2', 'hi']
     ])
+    expect(out.every((utterance) => utterance.speakerAttributed === true)).toBe(true)
+    b.results({ type: 'Results', channel_index: [0, 1], is_final: true, speech_final: true, channel: { alternatives: [{ transcript: 'fallback', words: [{ word: 'fallback', start: 3, end: 4 }] }] } })
+    expect(out.at(-1)?.speakerAttributed).toBeUndefined()
   })
 
   it('opens Deepgram live with one diarized channel in room mode', () => {
@@ -90,13 +93,14 @@ describe('room live session', () => {
     dir = mkdtempSync(join(tmpdir(), 'tulsa-room-'))
     store = new Store({ dataDir: dir, cipher: new TemplateCipher(randomBytes(32)) })
     // Mono after the server takes channel 0: 32000 bytes per second.
-    stt = new FakeStreamingStt([{ afterBytes: 32000 * 5, speaker: 'S1', start: 0, end: 5, text: 'Someone in the room talking for a while.' }])
+    stt = new FakeStreamingStt([{ afterBytes: 32000 * 5, speaker: 'S1', start: 0, end: 5, text: 'Someone in the room talking for a while.', speakerAttributed: true }])
     live = new LiveSessions({
       store,
       stt,
       pillModel: new FakePillModel(),
       voiceprints: new VoiceprintService({ store, embedder, threshold: 0.9 }),
       identifyEveryMs: 100,
+      policyCheckMs: 100,
       ownerName: 'Sam Organizer',
       token: new Secret(TOKEN)
     })
@@ -114,12 +118,12 @@ describe('room live session', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  async function connect(meetingId: string, layout?: 'room' | 'mic-system') {
+  async function connect(meetingId: string, layout?: 'room' | 'mic-system', roomRoster?: true) {
     const ws = new WebSocket(url)
-    const msgs: { type: string; names?: Record<string, string>; message?: string }[] = []
+    const msgs: { type: string; names?: Record<string, string>; message?: string; voices?: unknown[] }[] = []
     ws.on('message', (d) => msgs.push(JSON.parse(String(d))))
     await new Promise((r) => ws.once('open', r))
-    ws.send(JSON.stringify({ type: 'hello', token: TOKEN, meetingId, ...(layout ? { layout } : {}) }))
+    ws.send(JSON.stringify({ type: 'hello', token: TOKEN, meetingId, layout, roomRoster }))
     const closed = new Promise((r) => ws.once('close', r))
     return { ws, msgs, closed }
   }
@@ -143,11 +147,11 @@ describe('room live session', () => {
     store.saveTemplate({ personId: ada.id, kind: 'voiceprint', model: embedder.model, data: toBytes(await embedder.embed(tone, RATE)) })
     const m = store.createMeeting({ title: 'In person', clientTag: 'internal', settings: { cloudProcessing: false, voiceprints: true } })
     store.recordNotified(m.id, ada.id, 'in-person')
-    const { ws, msgs, closed } = await connect(m.id, 'room')
+    const { ws, msgs, closed } = await connect(m.id, 'room', true)
     await until(() => msgs.some((x) => x.type === 'ready'))
     const pcm = roomTone(5)
     for (let i = 0; i < pcm.length; i += 32000) ws.send(Buffer.concat([Buffer.from([FRAME_AUDIO]), pcm.subarray(i, i + 32000)]))
-    await until(() => msgs.some((x) => x.type === 'names' && x.names?.S1 === 'Ada Example'))
+    await until(() => msgs.some((x) => x.type === 'room-roster' && JSON.stringify(x.voices).includes('Ada Example')))
     ws.send(JSON.stringify({ type: 'stop' }))
     await closed
     expect(stt.lastLayout).toBe('room')
@@ -167,9 +171,45 @@ describe('room live session', () => {
     for (let i = 0; i < pcm.length; i += 32000) first.ws.send(Buffer.concat([Buffer.from([FRAME_AUDIO]), pcm.subarray(i, i + 32000)]))
     first.ws.send(JSON.stringify({ type: 'stop' }))
     await first.closed
+    expect(first.msgs.map((message) => message.type)).toEqual(['ready', 'room-ended'])
+    expect(first.msgs.at(-1)).toEqual({ type: 'room-ended' })
     expect(store.getTranscript(m.id)?.layout).toBe('room')
     const second = await connect(m.id, 'mic-system')
     await second.closed
     expect(second.msgs.some((x) => x.type === 'error' && /same audio mode/.test(x.message ?? ''))).toBe(true)
+  })
+
+  it('sends a structured roster and redacts a match after withdrawal without waiting for another turn', async () => {
+    const person = store.createPerson('Ada Example')
+    const tone = new Float32Array(5 * RATE).map((_, i) => 0.3 * Math.sin((2 * Math.PI * 800 * i) / RATE))
+    store.saveTemplate({ personId: person.id, kind: 'voiceprint', model: embedder.model, data: toBytes(await embedder.embed(tone, RATE)) })
+    const meeting = store.createMeeting({ title: 'In person', clientTag: 'internal', settings: { cloudProcessing: false, voiceprints: true } })
+    store.recordNotified(meeting.id, person.id, 'in-person')
+    const { ws, msgs, closed } = await connect(meeting.id, 'room', true)
+    await until(() => msgs.some((message) => message.type === 'room-roster'))
+    expect(msgs.find((message) => message.type === 'room-roster')?.voices).toEqual([])
+    const pcm = roomTone(5)
+    for (let i = 0; i < pcm.length; i += 32000) ws.send(Buffer.concat([Buffer.from([FRAME_AUDIO]), pcm.subarray(i, i + 32000)]))
+    const projected = () => msgs.filter((message) => message.type === 'room-roster').at(-1)?.voices
+    await until(() => JSON.stringify(projected()).includes('matched'))
+    expect(msgs.some((message) => JSON.stringify(message.voices) === '[{"label":"Voice 1","state":"unverified"}]')).toBe(true)
+    expect(projected()).toEqual([{
+      label: 'Voice 1', state: 'matched', name: 'Ada Example', latest: true, matchScore: expect.any(Number),
+      turns: 1, share: 1, overlappingStarts: 0, excerpt: 'Someone in the room talking for a while.'
+    }])
+    ws.send(JSON.stringify({ type: 'room-rename', label: 'Voice 1', name: 'Ada (session)' }))
+    await until(() => JSON.stringify(projected()).includes('Ada (session)'))
+    ws.send(JSON.stringify({ type: 'room-merge', from: 'Voice 1', into: 'Voice 2' }))
+    await until(() => msgs.some((message) => message.message === 'Room speaker correction is unavailable for those voices.'))
+
+    store.recordConsent(meeting.id, person.id, 'withdrawn')
+    await until(() => JSON.stringify(projected()).includes('excluded'))
+    expect(projected()).toEqual([{ label: 'Voice 1', state: 'excluded' }])
+    ws.send(JSON.stringify({ type: 'stop' }))
+    await closed
+    expect(msgs.map((message) => message.type)).not.toContain('utterance')
+    expect(msgs.map((message) => message.type)).not.toContain('pill')
+    expect(msgs.at(-1)).toEqual({ type: 'room-ended' })
+    expect(store.getTranscript(meeting.id)?.segments).toHaveLength(1)
   })
 })

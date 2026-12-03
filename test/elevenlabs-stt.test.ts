@@ -139,6 +139,7 @@ describe('ElevenLabsStreaming (live) against a fake Scribe Realtime server', () 
       ['S1', 'Uno'],
       ['S2', 'Due']
     ])
+    expect(out.every((utterance) => utterance.speakerAttributed === true)).toBe(true)
   })
 
   it('is chosen with TULSA_STT_PROVIDER=elevenlabs', async () => {

@@ -11,6 +11,8 @@ export interface LiveUtterance {
   start: number
   end: number
   text: string
+  /** The provider supplied an explicit diarized label for this room utterance. */
+  speakerAttributed?: true
 }
 
 export interface StreamingSession {
@@ -116,7 +118,9 @@ export class UtteranceBuilder {
         speaker: `S${(run[0]?.speaker ?? 0) + 1}`,
         start: run[0]?.start ?? 0,
         end: run.at(-1)?.end ?? 0,
-        text: run.map((w) => w.punctuated_word ?? w.word ?? '').join(' ').trim()
+        text: run.map((w) => w.punctuated_word ?? w.word ?? '').join(' ').trim(),
+        ...(this.room && run.every((w) => Number.isInteger(w.speaker) && Number.isFinite(w.start) && Number.isFinite(w.end))
+          ? { speakerAttributed: true as const } : {})
       })
       run = []
     }
@@ -259,7 +263,8 @@ export class FakeStreamingStt implements StreamingStt {
         let next = pending[0]
         while (next && next.afterBytes <= this.bytes) {
           pending.shift()
-          handlers.onUtterance({ speaker: next.speaker, start: next.start, end: next.end, text: next.text })
+          handlers.onUtterance({ speaker: next.speaker, start: next.start, end: next.end, text: next.text,
+            ...(next.speakerAttributed ? { speakerAttributed: next.speakerAttributed } : {}) })
           next = pending[0]
         }
       },

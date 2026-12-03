@@ -68,6 +68,8 @@ export class PillEngine {
   #inFlight = false
   #pending: LiveEvent | null = null
   #lock: Promise<void> = Promise.resolve()
+  #stopped = false
+  #activeCall?: AbortController
   readonly stats: EngineStats = {
     events: 0,
     candidates: 0,
@@ -88,6 +90,14 @@ export class PillEngine {
     return this.#shown
   }
 
+  stop(): void {
+    this.#stopped = true
+    this.#activeCall?.abort()
+    this.#pending = null
+    this.#context = []
+    this.#shown.length = 0
+  }
+
   /** The user dismissed a pill: mute its kind for a while. */
   dismiss(pillId: string, at: number, muteMs = 10 * 60_000): void {
     const p = this.#shown.find((x) => x.id === pillId)
@@ -100,6 +110,7 @@ export class PillEngine {
 
   /** Feeds one event. Resolves when any work it caused is finished (or coalesced). */
   async push(e: LiveEvent): Promise<Pill[]> {
+    if (this.#stopped) return []
     this.stats.events++
     // Append-only context: lines are only ever added at the end (prompt cache friendly)...
     this.#context.push(this.#line(e))
@@ -160,6 +171,7 @@ export class PillEngine {
   }
 
   async #call(trigger: LiveEvent, startAt: number): Promise<Pill | null> {
+    if (this.#stopped) return null
     const deadline = trigger.at + this.#o.budgetMs
     const remaining = deadline - startAt
     if (remaining <= 0) {
@@ -169,6 +181,7 @@ export class PillEngine {
     const sig = signals(trigger, this.#o.memory.terms)
     const memory = this.#o.memory.search(trigger.type === 'screen' ? trigger.description : trigger.text)
     const ctrl = new AbortController()
+    this.#activeCall = ctrl
     const timer = setTimeout(() => ctrl.abort(), remaining)
     this.stats.modelCalls++
     let result
@@ -192,7 +205,9 @@ export class PillEngine {
       return null
     } finally {
       clearTimeout(timer)
+      this.#activeCall = undefined
     }
+    if (this.#stopped) return null
     const doneAt = startAt + result.latencyMs
     this.#busyUntil = doneAt
     const d = result.decision
