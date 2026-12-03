@@ -241,6 +241,27 @@ describe('room live session', () => {
     expect(store.getTranscript(meeting.id)?.segments).toHaveLength(1)
   })
 
+  it('clears live room state and closes safely when the privacy refresh cannot read SQLite', async () => {
+    const meeting = store.createMeeting({ title: 'Synthetic room', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const recorder = await connect(meeting.id, 'room', true)
+    await until(() => recorder.msgs.some((message) => message.type === 'room-roster'))
+    const observer = await connect(meeting.id, undefined, undefined, 'observe')
+    await until(() => observer.msgs.some((message) => message.type === 'room-roster'))
+    const optedOut = vi.spyOn(store, 'biometricOptOuts').mockImplementationOnce(() => { throw new Error('Synthetic SQLite read failure') })
+    try {
+      await observer.closed
+      await recorder.closed
+      for (const client of [recorder, observer]) {
+        expect(client.msgs.slice(-2)).toEqual([
+          { type: 'room-roster', voices: [] },
+          { type: 'error', message: 'could not verify live participant privacy' }
+        ])
+      }
+    } finally {
+      optedOut.mockRestore()
+    }
+  })
+
   it('drops a room identity when a later turn reuses its label without attribution', async () => {
     stt.script.push({ afterBytes: 32000 * 6, speaker: 'S1', start: 5, end: 6, text: 'Synthetic unattributed turn.' })
     const person = store.createPerson('Ada Example')

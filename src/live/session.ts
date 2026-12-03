@@ -251,6 +251,7 @@ class LiveSession {
   /** Set by LiveSessions: end() waits for start() to settle before it cleans up. */
   starting: Promise<void> = Promise.resolve()
   #ended = false
+  #privacyCheckFailed = false
   readonly #segments: TranscriptSegment[] = []
   readonly #pills: Pill[] = []
   #audioBytes = 0
@@ -394,11 +395,7 @@ class LiveSession {
     }
     // Switches can change during the session: if cloud processing is turned off, stop at once.
     this.#policyTimer = setInterval(() => {
-      if (this.#started) {
-        if (this.#roomRoster) this.#announceRoom()
-        else this.#allowsPills()
-      }
-      this.#recheck()
+      if (this.#refreshPrivacyProjection()) this.#recheck()
     }, this.o.policyCheckMs ?? 5000)
     this.#durationTimer = setTimeout(() => this.ws.close(4008, 'maximum duration reached'), this.o.maxDurationMs ?? 4 * 3_600_000)
     this.ws.on('message', (data, isBinary) => this.#message(data, isBinary))
@@ -440,7 +437,27 @@ class LiveSession {
 
   refreshParticipantPrivacy(): void {
     this.#pauseLaptopPills()
-    if (this.#started) this.#announceRoom()
+    this.#refreshPrivacyProjection()
+  }
+
+  #refreshPrivacyProjection(): boolean {
+    if (this.#privacyCheckFailed) return false
+    if (!this.#started) return true
+    try {
+      if (this.#roomRoster) this.#announceRoom()
+      else this.#allowsPills()
+      return true
+    } catch (err) {
+      this.#privacyCheckFailed = true
+      log('warn', 'live.privacy_check_failed', { meetingId: this.meeting.id, error: (err as Error).name })
+      if (this.#roomRoster) this.send({ type: 'room-roster', voices: [] })
+      else this.#pauseLaptopPills()
+      this.#abortStt()
+      this.send({ type: 'error', message: 'could not verify live participant privacy' })
+      this.ws.close(4005, 'privacy check failed')
+      this.closeObservers()
+      return false
+    }
   }
 
   #pauseLaptopPills(): void {
@@ -712,7 +729,7 @@ class LiveSession {
   }
 
   #roomVoices() {
-    if (!this.#roomRoster || !this.#publishRoomRoster) return
+    if (!this.#roomRoster || !this.#publishRoomRoster || this.#privacyCheckFailed) return
     const store = this.o.store
     const out = new Set(store.biometricOptOuts())
     const notices = store.listNotices(this.meeting.id)
@@ -752,7 +769,7 @@ class LiveSession {
   }
 
   #recheck(): boolean {
-    if (this.#abortedStt) return false
+    if (this.#privacyCheckFailed || this.#abortedStt) return false
     try {
       this.#authorizeProviders()
       return !this.#ended
