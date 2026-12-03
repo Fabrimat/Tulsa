@@ -28,6 +28,7 @@ import {
 import { leftHost, ledgerLines, type MeetingDetail, type MeetingRow, type PersonRow } from './client'
 import { ScoreSection } from './score-section'
 import type { LiveStatus, RecordingStatus, TulsaStatus } from './protocol'
+import { ScoreSection } from './score-section'
 
 type View = 'list' | 'detail' | 'new' | 'setup'
 
@@ -523,65 +524,101 @@ function TranscriptCard({ detail }: { detail: MeetingDetail }) {
   )
 }
 
+const livePillTitles: Record<string, string> = {
+  decision: 'Decision',
+  action: 'Action',
+  'open-question': 'Open question',
+  memory: 'From meeting memory',
+  screen: 'Screen context',
+  conflict: 'Possible conflict'
+}
+
 function LiveCard(props: { detail: MeetingDetail }) {
   const d = props.detail
   const l = read(liveState)
   const here = l.live && l.meetingId === d.meeting.id
   if (!here && (d.transcript || l.live)) return null
-  const s = d.meeting.settings
+
+  const cloudAllowed = d.meeting.settings.cloudProcessing
+  const pills = l.pills.filter((pill) => !pill.dismissed).reverse()
   return (
-    <Card title="Live copilot" description="Listens to this meeting (your mic and the system audio, or one room microphone), transcribes it on Tulsa and shows short pills here. The session becomes this meeting's transcript when you stop.">
-      <Stack gap="sm">
-        <AudioModePicker />
-        {!s.cloudProcessing ? (
-          <Callout tone="warning" title="Cloud processing is off">Live listening uses cloud speech-to-text and Claude: turn cloud processing on for this meeting first.</Callout>
-        ) : null}
-        {here && l.startedAt ? (
-          <Row gap="xs">
-            <Badge tone="danger">Live</Badge>
-            <Text size="sm">
-              since <RelativeTime at={l.startedAt} />
-            </Text>
-          </Row>
-        ) : null}
+    <Card>
+      <Stack gap="md">
+        <ScoreSection
+          title="Live copilot"
+          context={here ? undefined : 'Listen for suggestions during the meeting. Stopping saves the transcript to this meeting.'}
+        />
         {here ? (
-          <Button tone="danger" icon="stop" onPress={() => run('Stopping', async () => {
-            set(liveState, await plugin.request('live.stop', undefined, { timeoutMs: 60000 }))
-            await reloadSelected()
-          })}>
-            Stop live
-          </Button>
+          <Stack gap="sm">
+            <Row gap="xs" wrap>
+              <Badge tone="danger">Live</Badge>
+              {l.startedAt ? <Text size="sm">Started <RelativeTime at={l.startedAt} /></Text> : null}
+            </Row>
+            <Text muted size="sm">{l.mode === 'room' ? 'Room microphone' : 'Your microphone and system audio'}</Text>
+            <Button tone="danger" icon="stop" onPress={() => run('Stopping', async () => {
+              set(liveState, await plugin.request('live.stop', undefined, { timeoutMs: 60000 }))
+              await reloadSelected()
+            })}>Stop live</Button>
+          </Stack>
         ) : (
-          <Button tone="accent" icon="play" disabled={!s.cloudProcessing} onPress={() => run('Starting live', async () => {
-            set(liveState, await plugin.request('live.start', { meetingId: d.meeting.id, mode: read(audioMode) }, { timeoutMs: 30000 }))
-          })}>
-            Start live
-          </Button>
+          <Stack gap="sm">
+            <AudioModePicker />
+            {!cloudAllowed ? (
+              <Callout tone="warning" title="Cloud processing is off">
+                Enable cloud processing for this meeting to start live listening.
+              </Callout>
+            ) : null}
+            <Button tone="accent" icon="play" disabled={!cloudAllowed} onPress={() => run('Starting live', async () => {
+              set(liveState, await plugin.request('live.start', { meetingId: d.meeting.id, mode: read(audioMode) }, { timeoutMs: 30000 }))
+            })}>Start live</Button>
+          </Stack>
         )}
-        {l.note && (here || !l.live) ? <Text muted size="xs">{l.note}</Text> : null}
-        {here && l.lines.length ? <Text muted size="xs">{l.lines.slice(-3).join('  ·  ')}</Text> : null}
-        {here
-          ? [...l.pills].reverse().filter((p) => !p.dismissed).map((p) => (
-              <Card title={p.kind}>
-                <Stack gap="xs">
-                  {/* Plain text: pill text comes from what participants said. */}
-                  <Text size="sm" weight="medium">{p.text}</Text>
-                  <Text muted size="xs">Why: {p.why}{p.sources.length ? ` (${p.sources.join(', ')})` : ''}</Text>
-                  <Row gap="xs">
-                    <Button size="sm" variant={p.useful === true ? 'solid' : 'ghost'} icon="check" onPress={() => run('Saving', async () => {
-                      set(liveState, await plugin.request('live.feedback', { pillId: p.id, useful: true }))
-                    })}>Useful</Button>
-                    <Button size="sm" variant={p.useful === false ? 'solid' : 'ghost'} onPress={() => run('Saving', async () => {
-                      set(liveState, await plugin.request('live.feedback', { pillId: p.id, useful: false }))
-                    })}>Not useful</Button>
-                    <Button size="sm" variant="ghost" icon="close" onPress={() => run('Saving', async () => {
-                      set(liveState, await plugin.request('live.dismiss', { pillId: p.id }))
-                    })}>Dismiss</Button>
-                  </Row>
-                </Stack>
-              </Card>
-            ))
-          : null}
+        {l.note && l.meetingId === d.meeting.id ? <Text size="sm">{l.note}</Text> : null}
+        {here ? (
+          <Stack gap="sm">
+            <ScoreSection title="Live suggestions" />
+            {pills.length ? pills.map((pill) => <LiveSuggestion key={pill.id} pill={pill} />) : (
+              <Text muted size="sm">Suggestions will appear here as Tulsa listens.</Text>
+            )}
+          </Stack>
+        ) : null}
+        {here && l.mode !== 'room' && l.lines.length ? (
+          <Stack gap="xs">
+            <ScoreSection title="Recent transcript" />
+            {l.lines.slice(-3).map((line, index) => <Text key={index} size="sm">{line}</Text>)}
+          </Stack>
+        ) : null}
+      </Stack>
+    </Card>
+  )
+}
+
+function LiveSuggestion({ pill }: { pill: LiveStatus['pills'][number] }) {
+  const feedback = (useful: boolean) => run('Saving', async () => {
+    set(liveState, await plugin.request('live.feedback', { pillId: pill.id, useful }))
+  })
+  return (
+    <Card>
+      <Stack gap="sm">
+        <Row gap="xs" wrap>
+          <Badge tone={pill.kind === 'conflict' ? 'warning' : 'accent'}>
+            {Object.hasOwn(livePillTitles, pill.kind) ? livePillTitles[pill.kind] : 'Suggestion'}
+          </Badge>
+          {pill.useful !== undefined ? (
+            <Text muted size="sm">Marked {pill.useful ? 'useful' : 'not useful'}</Text>
+          ) : null}
+        </Row>
+        {/* Render participant-derived text as text nodes. */}
+        <Text weight="medium">{pill.text}</Text>
+        {pill.why ? <Text muted size="sm">Why it appeared: {pill.why}</Text> : null}
+        {pill.sources.length ? <Text muted size="sm">Sources: {pill.sources.join(', ')}</Text> : null}
+        <Row gap="xs" wrap>
+          <Button size="sm" variant={pill.useful === true ? 'solid' : 'outline'} icon="check" onPress={() => feedback(true)}>Useful</Button>
+          <Button size="sm" variant={pill.useful === false ? 'solid' : 'outline'} onPress={() => feedback(false)}>Not useful</Button>
+          <Button size="sm" variant="ghost" icon="close" onPress={() => run('Dismissing', async () => {
+            set(liveState, await plugin.request('live.dismiss', { pillId: pill.id }))
+          })}>Dismiss</Button>
+        </Row>
       </Stack>
     </Card>
   )

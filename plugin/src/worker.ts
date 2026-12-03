@@ -29,17 +29,31 @@ function platform(): Platform {
  * this worker resident. Orca stops a worker after 5 idle minutes otherwise, which would kill a
  * long, quiet recording (deactivate() stops ffmpeg).
  */
-async function showRecording(orca: OrcaWorkerApi, recording: boolean): Promise<void> {
+async function updateStatusBar(orca: OrcaWorkerApi): Promise<void> {
+  const recording = recorder.state
+  const active = Boolean(recording) || liveState.live
+  const source = (recording?.mode ?? liveState.mode) === 'room' ? 'room microphone' : 'microphone and system audio'
+  const pill = liveState.live ? [...liveState.pills].reverse().find((item) => !item.dismissed) : undefined
+  const prefix = 'Tulsa live: '
+  const captureLabel = `${liveState.live ? 'Live listening' : 'Recording'}: ${source}.`
+  const suggestion = pill?.text.replace(/\s+/g, ' ').trim() ?? ''
+  const reason = pill?.why.replace(/\s+/g, ' ').trim()
+  const tooltip = [captureLabel, suggestion, reason].filter(Boolean).join(' ').slice(0, 256)
+  const maxLength = 64 - prefix.length
+  const short = suggestion.length > maxLength
+    ? suggestion.slice(0, maxLength - 3).replace(/[\uD800-\uDBFF]$/, '').trimEnd() + '...'
+    : suggestion
+
   try {
     await orca.host.call('statusBar.update', {
       id: 'tulsa',
-      text: recording ? 'Tulsa: recording' : 'Tulsa',
-      icon: recording ? 'activity' : 'calendar',
-      tone: recording ? 'danger' : 'neutral',
-      tooltip: recording ? 'Tulsa is recording this meeting (mic and system audio)' : 'Tulsa: status'
+      text: short ? prefix + short : liveState.live ? 'Tulsa: live' : recording ? 'Tulsa: recording' : 'Tulsa',
+      icon: short ? 'lightbulb' : active ? 'activity' : 'calendar',
+      tone: short ? 'accent' : active ? 'danger' : 'neutral',
+      tooltip: active ? tooltip : 'Tulsa: status'
     })
   } catch {
-    // The status bar is a nicety; recording works without it.
+    // Capture also works on hosts without a status bar.
   }
 }
 
@@ -312,7 +326,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         await rm(dir, { recursive: true, force: true })
         throw err
       }
-      await showRecording(orca, true)
+      await updateStatusBar(orca)
       orca.log(`recording started for ${meetingId}`)
       return recordingStatus()
     })
@@ -322,7 +336,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     'recording.stop',
     guard(async () => {
       const done = await recorder.stop()
-      await showRecording(orca, false)
+      await updateStatusBar(orca)
       // Upload first; delete the local copy only once Tulsa has it. On failure the file stays
       // in the temp folder and the error names it, so nothing is lost.
       let result
@@ -345,12 +359,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const onLiveMessage = async (m: LiveServerMessage) => {
     if (m.type === 'pill') {
       pushLive({ pills: [...liveState.pills, m.pill].slice(-20) })
-      const short = m.pill.text.length > 60 ? `${m.pill.text.slice(0, 57)}...` : m.pill.text
-      try {
-        await orca.host.call('statusBar.update', { id: 'tulsa', text: `Tulsa: ${short}`, icon: 'lightbulb', tone: 'accent', tooltip: m.pill.why || m.pill.text })
-      } catch {
-        // optional
-      }
+      await updateStatusBar(orca)
       // No OS notifications (the user, 2026-11-30): they would also show on a shared screen.
     } else if (m.type === 'utterance') {
       pushLive({ lines: [...liveState.lines, `${m.name ?? m.speaker}: ${m.text}`].slice(-6) })
@@ -375,20 +384,25 @@ export default function activate(orca: OrcaWorkerApi): void {
       } catch (err) {
         throw codeError('invalid', (err as Error).message)
       }
+      // ffmpeg can stream before it passes the startup check. Keep those signals for this session.
+      let pending: LiveServerMessage[] | null = []
       const conn = await LiveConnection.connect({
         url,
         token: (await orca.secrets.get(LIVE_TOKEN)) ?? token,
         meetingId,
         layout: mode === 'room' ? 'room' : 'mic-system',
         handlers: {
-          onMessage: (m) => void onLiveMessage(m),
+          onMessage: (m) => {
+            if (pending) pending.push(m)
+            else void onLiveMessage(m)
+          },
           onClose: () => {
             capture.abort()
             screen.abort()
             faceFrames.abort()
             live = null
             pushLive({ live: false })
-            void showRecording(orca, false)
+            void updateStatusBar(orca)
             orca.panels.post('meetings.changed', { id: meetingId })
           }
         }
@@ -414,12 +428,17 @@ export default function activate(orca: OrcaWorkerApi): void {
             })()
           }
         })
+        if (conn.closed) throw codeError('unavailable', 'Tulsa disconnected during live startup')
       } catch (err) {
         await conn.stop(2000)
         throw err
       }
       live = { conn, meetingId, startedAt: Date.now() }
-      liveState = { live: true, meetingId, startedAt: live.startedAt, pills: [], lines: [] }
+      liveState = { live: true, meetingId, startedAt: live.startedAt, mode: mode ?? 'laptop', pills: [], lines: [] }
+      const initialMessages = pending
+      pending = null
+      for (const message of initialMessages) void onLiveMessage(message)
+      await updateStatusBar(orca)
       // Screen understanding: only when the meeting allows it and a window or region is set.
       const meeting = (await (await client(orca)).getMeeting(meetingId)).meeting
       if (meeting.settings.screenCapture) {
@@ -464,7 +483,6 @@ export default function activate(orca: OrcaWorkerApi): void {
           }
         }
       }
-      await showRecording(orca, true)
       orca.panels.post('live.changed', liveState)
       return liveState
     })
@@ -486,6 +504,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('live.dismiss', async ({ pillId }) => {
     live?.conn.send({ type: 'dismiss', pillId })
     pushLive({ pills: liveState.pills.map((p) => (p.id === pillId ? { ...p, dismissed: true } : p)) })
+    await updateStatusBar(orca)
     return liveState
   })
 

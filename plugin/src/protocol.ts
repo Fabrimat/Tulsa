@@ -6,6 +6,7 @@ export interface LiveStatus {
   live: boolean
   meetingId?: string
   startedAt?: number
+  mode?: 'laptop' | 'room'
   pills: (LivePill & { dismissed?: boolean; useful?: boolean })[]
   /** Last few transcript lines, newest last. */
   lines: string[]

@@ -33,8 +33,10 @@ Tulsa transcribes the audio live and sends **pills** back. Each pill shows:
 - **why**, and its sources;
 - **Useful**, **Not useful** and **Dismiss** buttons.
 
-The status bar shows the latest pill. Tulsa never shows OS notifications,
-because they would also appear on a shared screen.
+The status bar shows that Tulsa is live and previews the latest undismissed
+pill. Dismiss a pill from the panel to clear it without interrupting capture.
+Tulsa never shows OS notifications, because they would also appear on a shared
+screen.
 
 If the audio capture stops on its own (a device unplugged, ffmpeg crashing),
 the panel says so and the live session ends cleanly, so Tulsa keeps what it

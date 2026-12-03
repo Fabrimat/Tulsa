@@ -73,7 +73,7 @@ beforeAll(async () => {
   )
   live = new LiveSessions({
     store: app.store,
-    stt: new FakeStreamingStt([{ afterBytes: 6400 * 5, speaker: 'S1', start: 0, end: 1, text: 'Synthetic line from the other side.' }]),
+    stt: new FakeStreamingStt([{ afterBytes: 6400 * 5, speaker: 'S1', start: 0, end: 1, text: 'We decided to use the synthetic sample for the next review.' }]),
     pillModel: new FakePillModel(),
     token: app.config.apiToken!
   })
@@ -156,7 +156,7 @@ describe('plugin worker', () => {
     o.settings.set('ffmpegPath', fakeFfmpeg('fake-ffmpeg-dies.mjs'))
     const started = await o.call<{ live: boolean }>('live.start', { meetingId: m.id })
     expect(started.live).toBe(true)
-    expect(o.statusBar.at(-1)).toMatchObject({ text: 'Tulsa: recording' })
+    expect(o.statusBar.at(-1)?.tooltip).toMatch(/^Live listening: microphone and system audio\./)
     const liveStates = () => o.posts.filter((p) => p.topic === 'live.changed').map((p) => p.payload)
     const ended = () => liveStates().slice(liveStates().findIndex((s) => s.live === true)).some((s) => s.live === false)
     await until(ended)
@@ -169,13 +169,23 @@ describe('plugin worker', () => {
     expect(o.statusBar.at(-1)).toMatchObject({ text: 'Tulsa' })
   })
 
-  it.skipIf(process.platform === 'win32')('a normal stop is not reported as a failure', async () => {
+  it.skipIf(process.platform === 'win32')('dismisses the live suggestion without stopping room capture or reporting a failure on normal stop', async () => {
     const m = app.store.createMeeting({ title: 'Live worker 2', clientTag: 'internal', settings: { cloudProcessing: false } })
     o.settings.set('ffmpegPath', fakeFfmpeg('fake-ffmpeg-pcm.mjs'))
     const before = o.posts.length
-    await o.call('live.start', { meetingId: m.id })
+    const started = await o.call('live.start', { meetingId: m.id, mode: 'room' })
+    expect(started).toMatchObject({ live: true, mode: 'room' })
+    expect(o.statusBar.at(-1)?.tooltip).toMatch(/^Live listening: room microphone\./)
     await expect(o.call('live.start', { meetingId: m.id })).rejects.toMatchObject({ code: 'busy' })
     await expect(o.call('recording.start', { meetingId: m.id })).rejects.toMatchObject({ code: 'busy' })
+    await until(() => String(o.statusBar.at(-1)?.text).startsWith('Tulsa live: Decision:'))
+    expect(String(o.statusBar.at(-1)?.text).length).toBeLessThanOrEqual(64)
+    const { pills: [pill] } = await o.call<{ pills: { id: string }[] }>('live.status')
+    expect(await o.call('live.feedback', { pillId: pill!.id, useful: true }))
+      .toMatchObject({ live: true, pills: [{ useful: true }] })
+    expect(await o.call('live.dismiss', { pillId: pill!.id }))
+      .toMatchObject({ live: true, pills: [{ dismissed: true }] })
+    expect(o.statusBar.at(-1)).toMatchObject({ text: 'Tulsa: live' })
     await o.call('live.stop')
     await until(() => !live.isLive(m.id))
     await new Promise((r) => setTimeout(r, 100))
