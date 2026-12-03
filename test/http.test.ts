@@ -176,6 +176,17 @@ describe('HTTP API', () => {
       actionItems: []
     })
     expect(JSON.stringify(detail)).not.toMatch(/Excluded contribution|Unlinked contribution|Manual label/)
+    const named = await fetch(`${base}/meetings/${recorded.id}/speakers`, {
+      method: 'PUT', headers: json, body: JSON.stringify({ S1: 'Renamed verified voice' })
+    })
+    expect(named.status).toBe(200)
+    const namedDetail: unknown = await named.json()
+    expect(namedDetail).toMatchObject({
+      transcript: { segments: [transcript.segments[0]], speakerNames: { S1: 'Renamed verified voice' } }
+    })
+    expect(JSON.stringify(namedDetail)).not.toMatch(/Excluded contribution|Unlinked contribution|Manual label/)
+    expect(store.getTranscript(recorded.id)?.segments).toHaveLength(3)
+
     store.saveTranscript({ ...transcript, voiceMatches: {} })
     expect(await get()).toMatchObject({ speakerExposureRestricted: true, participation: null, transcript: { segments: [], speakerNames: {} } })
     expect(store.getTranscript(recorded.id)?.segments).toHaveLength(3)
