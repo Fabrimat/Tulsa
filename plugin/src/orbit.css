@@ -112,3 +112,5 @@ hr { margin: 0; width: 100%; border: 0; border-top: 1px solid var(--border); }
 .room-projection .room-grid { margin-top: 5px; }
 
 .room-projection h2 { font-size: 22px; }
+
+.field input, .field select, .switch input, .button.outline { border-color:var(--orbit-rule) }

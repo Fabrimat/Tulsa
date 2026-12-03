@@ -54,8 +54,11 @@ function render(component: Component, p: Props): unknown {
       return node('div', [component.toLowerCase(), p.gap && `gap-${p.gap}`, p.justify && `justify-${p.justify}`, p.wrap && 'wrap'].filter(Boolean).join(' '), children)
     case 'Card':
       return node('section', 'card', title && node('h3', '', title), description && node('p', 'muted description', description), children)
-    case 'Heading':
-      return node(p.level === 1 ? 'h1' : 'h2', '', children)
+    case 'Heading': {
+      const heading = node(p.level === 1 ? 'h1' : 'h2', '', children)
+      heading.tabIndex = -1
+      return heading
+    }
     case 'Text':
       return node('span', [p.muted && 'muted', p.size && `text-${p.size}`, p.weight && 'medium'].filter(Boolean).join(' '), children)
     case 'Badge':
@@ -212,12 +215,21 @@ root.addEventListener('compositionend', (event) => {
 let queued = false
 function draw(): void {
   queued = false
+  const previous = document.activeElement
+  const hadFocus = previous instanceof HTMLElement && root.contains(previous)
+  const previousName = previous?.getAttribute('aria-label') ?? previous?.textContent
   const body = Panel() as unknown as HTMLElement
   const connection = body.querySelector('.connection .row')?.lastElementChild
   const badge = connection?.matches('h1') ? null : connection
   const header = node('header', 'brand', icon('activity'), node('strong', '', 'tulsa'), node('span', 'muted', 'Meetings'), node('div', 'brand-status', badge))
   body.querySelector('.connection')?.remove()
   syncChildren(root, [header, node('div', 'content', body)])
+  if (hadFocus && !root.contains(document.activeElement)) {
+    const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+    const equivalent = buttons.find(button => (button.ariaLabel ?? button.textContent) === previousName)
+    const target = equivalent ?? root.querySelector<HTMLElement>('h2') ?? buttons[0]
+    target?.focus({ preventScroll: true })
+  }
 }
 
 const frameState = {
