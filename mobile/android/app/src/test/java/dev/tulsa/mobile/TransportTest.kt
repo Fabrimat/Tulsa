@@ -54,6 +54,10 @@ class TransportTest {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) = Unit
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(1000, null)
+                }
+
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     val hello = JSONObject(text)
                     if (hello.optString("type") == "observe" && hello.optString("token") == token) {

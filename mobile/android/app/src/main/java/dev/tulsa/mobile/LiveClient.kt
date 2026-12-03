@@ -102,7 +102,12 @@ internal fun TulsaServer.live(id: String, capture: Boolean, stop: Flow<Unit>): F
     var mic: Job? = null
     var stopJob: Job? = null
     try {
-        val first = withTimeout(10_000) { JSONObject(messages.receive()) }
+        val firstMessage = withTimeout(10_000) { messages.receiveCatching().getOrNull() }
+        if (firstMessage == null) {
+            withTimeoutOrNull(1_000) { closed.await() }
+            error("Room connection closed before acknowledgement")
+        }
+        val first = JSONObject(firstMessage)
         val expected = if (capture) "ready" else "room-state"
         check(first.optString("type") == expected && first.optString("meetingId") == id) { "Room unavailable" }
         send(RoomEvent.Ready)
@@ -129,6 +134,8 @@ internal fun TulsaServer.live(id: String, capture: Boolean, stop: Flow<Unit>): F
                     send(RoomEvent.Pill(it.getString("id"), it.getString("text"), it.optString("kind") == "action"))
                 }
                 "ended" -> {
+                    stopJob?.cancel()
+                    mic?.cancel()
                     socket.close(1000, null)
                     send(RoomEvent.Ended)
                     withTimeoutOrNull(1_000) { closed.await() }
@@ -137,6 +144,7 @@ internal fun TulsaServer.live(id: String, capture: Boolean, stop: Flow<Unit>): F
                 "error" -> error("Tulsa declined the live session")
             }
         }
+        withTimeoutOrNull(1_000) { closed.await() }
         error("Room connection closed")
     } finally {
         mic?.cancel()
