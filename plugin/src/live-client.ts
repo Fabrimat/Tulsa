@@ -23,7 +23,8 @@ export type LiveRoomVoice =
   | { label: string; state: 'matched'; name: string; latest: boolean }
 
 export type LiveServerMessage =
-  | { type: 'ready'; meetingId: string; startedAt: number }
+  | { type: 'ready'; meetingId: string; startedAt: number; pillPrivacy?: 'allowed' | 'paused' }
+  | { type: 'pills-paused' }
   | { type: 'pill'; pill: LivePill }
   | { type: 'utterance'; at: number; speaker: string; name?: string; text: string }
   | { type: 'room-roster'; voices: LiveRoomVoice[] }

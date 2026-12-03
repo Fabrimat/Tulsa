@@ -87,6 +87,7 @@ export class LiveSessions {
   readonly #active = new Map<Id, LiveSession>()
   readonly #ending = new Set<Promise<void>>()
   readonly #throttle: AuthThrottle
+  readonly #unsubscribeOptOut: () => void
   /** Sockets per address still waiting for their hello. */
   readonly #pending = new Map<string, number>()
 
@@ -94,6 +95,9 @@ export class LiveSessions {
     this.#o = opts
     this.#throttle = opts.throttle ?? new AuthThrottle()
     this.#wss = new WebSocketServer({ noServer: true, maxPayload: MAX_SCREEN_FRAME + 1 })
+    this.#unsubscribeOptOut = opts.store.onBiometricOptOut(() => {
+      for (const session of this.#active.values()) session.pauseLaptopPills()
+    })
   }
 
   get activeMeetings(): Id[] {
@@ -214,6 +218,7 @@ export class LiveSessions {
 
   /** Ends every session (WAV and transcript written) before the store may be closed. */
   async close(): Promise<void> {
+    this.#unsubscribeOptOut()
     await Promise.all([...this.#active.values()].map((s) => s.end()))
     for (const ws of this.#wss.clients) ws.close(1001, 'server shutting down')
     await Promise.all([...this.#ending])
@@ -231,6 +236,7 @@ class LiveSession {
   /** Status before the session, restored when it adds nothing (reconnect, failed start). */
   #statusBefore: MeetingStatus | null = null
   #pillsPaused = false
+  #laptopPillsBlocked = false
   /** Set by LiveSessions: end() waits for start() to settle before it cleans up. */
   starting: Promise<void> = Promise.resolve()
   #ended = false
@@ -284,7 +290,7 @@ class LiveSession {
     const m = this.meeting
     // Every live step is authorized up front; the ledger gets one row per step per session.
     const sttAuth = authorize({ meeting: m, step: 'stt', location: stt.location })
-    if (!this.#roomRoster) authorize({ meeting: m, step: 'live-pills', location: pillModel.location })
+    if (!this.#roomRoster && this.#allowsPills()) authorize({ meeting: m, step: 'live-pills', location: pillModel.location })
 
     if (this.o.screen && m.settings.screenCapture) {
       try {
@@ -312,7 +318,7 @@ class LiveSession {
     await this.#wav.open()
     this.#offset = this.#wav.existingSeconds
 
-    if (!this.#roomRoster) await this.#startPillEngine()
+    if (!this.#roomRoster && this.#allowsPills()) await this.#startPillEngine()
     this.#startedAt = Date.now()
     if (this.#ended) throw new Error('closed during start')
     this.#stt = await stt.open(
@@ -344,8 +350,9 @@ class LiveSession {
     this.#durationTimer = setTimeout(() => this.ws.close(4008, 'maximum duration reached'), this.o.maxDurationMs ?? 4 * 3_600_000)
     this.ws.on('message', (data, isBinary) => this.#message(data, isBinary))
     if (this.#ended) throw new Error('closed during start')
+    const pillPrivacy = this.layout === 'mic-system' ? (this.#allowsPills() ? 'allowed' : 'paused') : undefined
     this.#started = true
-    this.send({ type: 'ready', meetingId: m.id, startedAt: this.#startedAt })
+    this.send({ type: 'ready', meetingId: m.id, startedAt: this.#startedAt, pillPrivacy })
     if (this.#roomRoster) this.#announceRoom()
     log('info', 'live.started', { meetingId: m.id, stt: stt.name, model: pillModel.name })
   }
@@ -354,6 +361,7 @@ class LiveSession {
     const { store, pillModel } = this.o
     const m = this.meeting
     const memory = this.o.memoryRoot ? await MemoryIndex.load(this.o.memoryRoot, m.clientTag, { excludeMeetingId: m.id }) : MemoryIndex.empty()
+    if (!this.#allowsPills()) return
     const names = store.getTranscript(m.id)?.speakerNames ?? {}
     this.#engine = new PillEngine({
       model: pillModel,
@@ -361,6 +369,7 @@ class LiveSession {
       header: `Meeting: ${m.title}. Client: ${m.clientTag}.${m.projectTag ? ` Project: ${m.projectTag}.` : ''} ${this.layout === 'room' ? 'Audio: one room microphone, speakers S1, S2... by diarization.' : `Organizer (M1): ${this.o.ownerName ?? 'the organizer'}.`} Known names: ${Object.entries(names).map(([k, v]) => `${k}=${v}`).join(', ') || 'none'}.`,
       ...this.o.engine,
       onPill: (p) => {
+        if (this.#ended || !this.#allowsPills()) return
         this.#pills.push(p)
         try {
           // Stored on the meeting's time base: after a reconnect, earlier audio comes first.
@@ -372,6 +381,24 @@ class LiveSession {
         this.send({ type: 'pill', pill: p })
       }
     })
+  }
+
+  pauseLaptopPills(): void {
+    if (this.layout !== 'mic-system' || this.#laptopPillsBlocked) return
+    this.#laptopPillsBlocked = true
+    this.#engine?.stop()
+    this.#pills.length = 0
+    if (this.#started && !this.#ended) this.send({ type: 'pills-paused' })
+  }
+
+  #allowsPills(): boolean {
+    if (this.layout !== 'mic-system') return true
+    if (this.#laptopPillsBlocked) return false
+    const store = this.o.store
+    if (store.biometricOptOuts().length || store.listNotices(this.meeting.id).some(
+      ({ biometricConsent }) => biometricConsent === 'refused' || biometricConsent === 'withdrawn'
+    )) this.pauseLaptopPills()
+    return !this.#laptopPillsBlocked
   }
 
   #message(data: RawData, isBinary: boolean): void {
@@ -603,7 +630,7 @@ class LiveSession {
     try {
       if (!current) throw new Error('meeting deleted')
       authorize({ meeting: current, step: 'stt', location: this.o.stt.location })
-      if (!this.#roomRoster) authorize({ meeting: current, step: 'live-pills', location: this.o.pillModel.location })
+      if (!this.#roomRoster && this.#allowsPills()) authorize({ meeting: current, step: 'live-pills', location: this.o.pillModel.location })
       if (this.#roomRoster) this.#announceRoom()
     } catch {
       this.send({ type: 'error', message: 'the meeting settings no longer allow the live session' })
@@ -616,7 +643,7 @@ class LiveSession {
    * pills for this session (the transcript keeps going); any other error is logged by name only.
    */
   #pushEvent(e: LiveEvent): void {
-    if (!this.#engine || this.#pillsPaused) return
+    if (!this.#engine || this.#pillsPaused || !this.#allowsPills()) return
     this.#engine.push(e).catch((err: unknown) => {
       if ((err as Error).name === 'BudgetExceededError') {
         this.#pillsPaused = true
@@ -636,6 +663,7 @@ class LiveSession {
       this.#announceRoom()
       return
     }
+    if (!this.#allowsPills()) return
     const names = { ...(this.o.store.getTranscript(this.meeting.id)?.speakerNames ?? {}), ...this.#voiceNames() }
     const name = u.speaker === MIC_LABEL && this.layout === 'mic-system' ? (this.o.ownerName ?? names[MIC_LABEL]) : names[u.speaker]
     const at = Date.now() - this.#startedAt

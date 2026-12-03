@@ -3,7 +3,9 @@ import type { LiveStatus } from './protocol'
 export function captureStatusBar(live: LiveStatus, recordingMode?: LiveStatus['mode']) {
   const active = Boolean(recordingMode) || live.live
   const source = (recordingMode ?? live.mode) === 'room' ? 'room microphone' : 'microphone and system audio'
-  const pill = live.live ? [...live.pills].reverse().find((item) => !item.dismissed) : undefined
+  const pill = live.live && live.mode === 'laptop' && live.pillPrivacy === 'allowed'
+    ? [...live.pills].reverse().find((item) => !item.dismissed)
+    : undefined
   const prefix = 'Tulsa live: '
   const suggestion = pill?.text.replace(/\s+/g, ' ').trim() ?? ''
   const maxLength = 64 - prefix.length

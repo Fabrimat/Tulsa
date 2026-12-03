@@ -665,7 +665,7 @@ function LiveCard(props: { detail: MeetingDetail }) {
   if (!here && (d.transcript || l.live)) return null
 
   const roomSelected = read(audioMode) === 'room'
-  const pills = l.pills.filter((pill) => !pill.dismissed).reverse()
+  const pills = l.pillPrivacy === 'allowed' ? l.pills.filter((pill) => !pill.dismissed).reverse() : []
   return (
     <Card>
       <Stack gap="md">
@@ -703,7 +703,11 @@ function LiveCard(props: { detail: MeetingDetail }) {
           <Stack gap="sm">
             <ScoreSection title="Live suggestions" />
             {pills.length ? pills.map((pill) => <LiveSuggestion key={pill.id} pill={pill} />) : (
-              <Text muted size="sm">Suggestions will appear here as Tulsa listens.</Text>
+              <Text muted size="sm">{l.pillPrivacy === 'paused'
+                ? 'Suggestions are paused because Tulsa cannot verify which speaker lines may be shared.'
+                : l.pillPrivacy === 'allowed'
+                  ? 'Suggestions will appear here as Tulsa listens.'
+                  : 'This Tulsa service does not confirm the speaker privacy state for suggestions.'}</Text>
             )}
           </Stack>
         ) : null}

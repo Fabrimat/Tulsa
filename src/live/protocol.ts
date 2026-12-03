@@ -39,7 +39,8 @@ export type RoomVoice =
   | { label: string; state: 'matched'; name: string; latest: boolean }
 
 export type ServerMessage =
-  | { type: 'ready'; meetingId: string; startedAt: number }
+  | { type: 'ready'; meetingId: string; startedAt: number; pillPrivacy?: 'allowed' | 'paused' }
+  | { type: 'pills-paused' }
   | { type: 'pill'; pill: Pill }
   | { type: 'utterance'; at: number; speaker: string; name?: string; text: string }
   | { type: 'room-roster'; voices: RoomVoice[] }

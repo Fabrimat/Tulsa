@@ -7,6 +7,7 @@ export interface LiveStatus {
   meetingId?: string
   startedAt?: number
   mode?: 'laptop' | 'room'
+  pillPrivacy?: 'allowed' | 'paused' | 'unverified'
   pills: (LivePill & { dismissed?: boolean; useful?: boolean })[]
   /** Present only after the server sends a privacy-filtered room snapshot. */
   roomVoices?: LiveRoomVoice[]

@@ -38,6 +38,10 @@ pill. Dismiss a pill from the panel to clear it without interrupting capture.
 The tooltip shows the capture source and state. Tulsa never shows OS
 notifications, because they would also appear on a shared screen. The panel
 withholds live utterances until Tulsa can verify participant exclusions.
+Laptop suggestions pause for the session when an opt-out applies and Tulsa
+cannot attribute speech safely. A withdrawal clears suggestions from the
+panel and status bar while capture continues. The panel requires a Tulsa
+service that confirms the speaker privacy state before it shows suggestions.
 
 If the audio capture stops on its own (a device unplugged, ffmpeg crashing),
 the panel says so and the live session ends cleanly, so Tulsa keeps what it

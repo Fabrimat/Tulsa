@@ -59,6 +59,7 @@ let worker: {
   startCapture: (cap: unknown, opts: Record<string, unknown>) => Promise<'window' | 'region' | 'other'>
 }
 let o: ReturnType<typeof fakeOrca>
+const pillModel = new FakePillModel()
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'tulsa-plugin-worker-'))
@@ -74,7 +75,7 @@ beforeAll(async () => {
   live = new LiveSessions({
     store: app.store,
     stt: new FakeStreamingStt([{ afterBytes: 6400 * 5, speaker: 'S1', start: 0, end: 1, text: 'We decided to use the synthetic sample for the next review.' }]),
-    pillModel: new FakePillModel(),
+    pillModel,
     token: app.config.apiToken!
   })
   server = createHttpServer({ store: app.store, ingest: app.ingest, report: app.report, token: app.config.apiToken!, isLive: (id) => live.isLive(id) })
@@ -231,6 +232,36 @@ describe('plugin worker', () => {
     expect(await o.call('live.status')).not.toHaveProperty('roomVoices', expect.anything())
     expect(app.store.getTranscript(meeting.id)?.segments).toHaveLength(1)
   })
+
+  it.skipIf(process.platform === 'win32')('clears cached laptop suggestions after a cross-meeting withdrawal and starts restricted capture without pills', async () => {
+    const settings = { cloudProcessing: false }
+    const meeting = app.store.createMeeting({ title: 'Synthetic laptop', clientTag: 'internal', settings })
+    const other = app.store.createMeeting({ title: 'Synthetic consent', clientTag: 'internal', settings })
+    const person = app.store.createPerson('Synthetic participant')
+    o.settings.set('ffmpegPath', fakeFfmpeg('fake-ffmpeg-pcm.mjs'))
+    try {
+      await o.call('live.start', { meetingId: meeting.id })
+      await until(() => String(o.statusBar.at(-1)?.text).startsWith('Tulsa live: Decision:'))
+      expect(await o.call('live.status')).toMatchObject({ live: true, pillPrivacy: 'allowed', pills: [{ kind: 'decision' }] })
+      const before = o.posts.length
+      await o.call('notice.record', { meetingId: other.id, personId: person.id, consent: 'withdrawn' })
+      await until(() => o.posts.slice(before).some((post) => post.topic === 'live.changed' && post.payload.pillPrivacy === 'paused'))
+      expect(await o.call('live.status')).toMatchObject({ live: true, pillPrivacy: 'paused', pills: [] })
+      expect(o.statusBar.at(-1)).toMatchObject({ text: 'Tulsa: live' })
+      await o.call('live.stop')
+
+      const restricted = app.store.createMeeting({ title: 'Restricted laptop', clientTag: 'internal', settings })
+      const calls = pillModel.calls
+      expect(await o.call('live.start', { meetingId: restricted.id })).toMatchObject({ live: true, pillPrivacy: 'paused', pills: [] })
+      await o.call('live.stop')
+      expect(app.store.getTranscript(restricted.id)?.segments).toHaveLength(1)
+      expect(pillModel.calls).toBe(calls)
+      expect(app.store.listLivePills(restricted.id)).toEqual([])
+    } finally {
+      if ((await o.call<{ live: boolean }>('live.status')).live) await o.call('live.stop')
+      app.store.liftBiometricOptOut(person.id)
+    }
+  })
 })
 
 it('uses the previous suggestion after dismissal and keeps suggestion details out of the tooltip', async () => {
@@ -238,11 +269,11 @@ it('uses the previous suggestion after dismissal and keeps suggestion details ou
   const { captureStatusBar } = await import(statusBarPath)
   const first = { id: 'a', kind: 'action', text: 'Bring the synthetic sample.', why: 'Private rationale', sources: [], at: 0, latencyMs: 0 }
   const latest = { ...first, id: 'b', text: 'A new synthetic sample '.repeat(5) }
-  const live = { live: true, mode: 'room' as const, pills: [first, latest] }
+  const live = { live: true, mode: 'laptop' as const, pillPrivacy: 'allowed' as const, pills: [first, latest] }
   const item = captureStatusBar(live)
   expect(item.text).toMatch(/^Tulsa live: A new synthetic sample .*\.\.\.$/)
   expect(item.text.length).toBeLessThanOrEqual(64)
-  expect(item.tooltip).toBe('Live listening: room microphone.')
+  expect(item.tooltip).toBe('Live listening: microphone and system audio.')
   expect(captureStatusBar({ ...live, pills: [first, { ...latest, dismissed: true }] })).toMatchObject({
     text: 'Tulsa live: Bring the synthetic sample.',
     tooltip: item.tooltip

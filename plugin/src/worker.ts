@@ -23,6 +23,7 @@ let lastWatched = ''
 const faceFrames = new ScreenCapture(undefined, 9000)
 let live: { conn: LiveConnection; meetingId: string; startedAt: number } | null = null
 let liveState: LiveStatus = { live: false, pills: [] }
+let statusBarUpdate = Promise.resolve()
 
 function platform(): Platform {
   return process.platform === 'darwin' || process.platform === 'win32' ? process.platform : 'linux'
@@ -33,12 +34,16 @@ function platform(): Platform {
  * this worker resident. Orca stops a worker after 5 idle minutes otherwise, which would kill a
  * long, quiet recording (deactivate() stops ffmpeg).
  */
-async function updateStatusBar(orca: OrcaWorkerApi): Promise<void> {
-  try {
-    await orca.host.call('statusBar.update', captureStatusBar(liveState, recorder.state?.mode))
-  } catch {
-    // Capture also works on hosts without a status bar.
-  }
+function updateStatusBar(orca: OrcaWorkerApi): Promise<void> {
+  // Apply newer privacy state after any older host call still in flight.
+  statusBarUpdate = statusBarUpdate.then(async () => {
+    try {
+      await orca.host.call('statusBar.update', captureStatusBar(liveState, recorder.state?.mode))
+    } catch {
+      // Capture also works on hosts without a status bar.
+    }
+  })
+  return statusBarUpdate
 }
 
 /** The meeting window (Windows) or region (macOS/Linux) from settings; never the whole desktop. */
@@ -365,7 +370,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   const onLiveMessage = async (m: LiveServerMessage) => {
-    if (m.type === 'pill') {
+    if (m.type === 'ready' && liveState.mode === 'laptop') {
+      pushLive({ pillPrivacy: m.pillPrivacy ?? 'unverified' })
+    } else if (m.type === 'pills-paused' && liveState.mode === 'laptop') {
+      pushLive({ pills: [], pillPrivacy: 'paused' })
+      await updateStatusBar(orca)
+    } else if (m.type === 'pill' && liveState.mode === 'laptop' && liveState.pillPrivacy === 'allowed') {
       pushLive({ pills: [...liveState.pills, m.pill].slice(-20) })
       await updateStatusBar(orca)
       // No OS notifications (the user, 2026-11-30): they would also show on a shared screen.
@@ -413,7 +423,7 @@ export default function activate(orca: OrcaWorkerApi): void {
             screen.abort()
             faceFrames.abort()
             live = null
-            pushLive({ live: false, roomVoices: undefined })
+            pushLive({ live: false, pills: [], pillPrivacy: undefined, roomVoices: undefined })
             void updateStatusBar(orca)
             orca.panels.post('meetings.changed', { id: meetingId })
           }

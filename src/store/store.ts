@@ -69,6 +69,7 @@ export class Store {
   readonly db: DatabaseSync
   readonly mediaDir: string
   readonly #cipher: TemplateCipher | undefined
+  readonly #optOutListeners = new Set<() => void>()
 
   constructor(opts: { dataDir: string; cipher?: TemplateCipher; inMemory?: boolean }) {
     if (!opts.inMemory) mkdirSync(opts.dataDir, { recursive: true, mode: 0o700 })
@@ -81,6 +82,11 @@ export class Store {
 
   close(): void {
     this.db.close()
+  }
+
+  onBiometricOptOut(listener: () => void): () => void {
+    this.#optOutListeners.add(listener)
+    return () => this.#optOutListeners.delete(listener)
   }
 
   #migrate(): void {
@@ -259,6 +265,8 @@ export class Store {
   }
 
   #recordConsent(meetingId: Id, personId: Id, consent: ConsentState, note: string | undefined, allowLift: boolean): ParticipantNotice | undefined {
+    const optedOut = consent === 'refused' || consent === 'withdrawn'
+    let notice: ParticipantNotice | undefined
     this.db.exec('BEGIN IMMEDIATE')
     try {
       if (!allowLift && (consent === 'given' || consent === 'unknown') &&
@@ -275,7 +283,7 @@ export class Store {
              consent_recorded_at = excluded.consent_recorded_at, note = COALESCE(excluded.note, notices.note)`
         )
         .run(meetingId, personId, consent, now, note ?? null)
-      if (consent === 'refused' || consent === 'withdrawn') {
+      if (optedOut) {
         this.db
           .prepare('UPDATE people SET biometric_opt_out_at = COALESCE(biometric_opt_out_at, ?) WHERE id = ?')
           .run(now, personId)
@@ -286,13 +294,14 @@ export class Store {
         // Explicit re-consent is the only thing that lifts an opt-out.
         this.db.prepare('UPDATE people SET biometric_opt_out_at = NULL WHERE id = ?').run(personId)
       }
-      const notice = this.getNotice(meetingId, personId)
+      notice = this.getNotice(meetingId, personId)
       this.db.exec('COMMIT')
-      return notice
     } catch (err) {
       this.db.exec('ROLLBACK')
       throw err
     }
+    if (optedOut) for (const listener of this.#optOutListeners) listener()
+    return notice
   }
 
   getNotice(meetingId: Id, personId: Id): ParticipantNotice | undefined {
