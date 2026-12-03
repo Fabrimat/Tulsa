@@ -38,11 +38,36 @@ Set at least the following.
 | --- | --- |
 | `TULSA_BIND` | `<tailnet-host>:8787`. The plugin on the laptop reaches the API here |
 | `TULSA_API_TOKEN`, `TULSA_LIVE_TOKEN`, `TULSA_MCP_TOKEN`, `TULSA_ADMIN_TOKEN` | One per role, each `openssl rand -hex 32`, all different. See [Tokens](#tokens) |
-| `TULSA_STT_PROVIDER`, `DEEPGRAM_API_KEY` | Speech-to-text. Optional `DEEPGRAM_BASE_URL=https://api.eu.deepgram.com` |
-| `TULSA_LLM_PROVIDER`, `ANTHROPIC_API_KEY` | Reports and answers |
-| `OPENAI_API_KEY` | Live pills on GPT-6 Luna (`TULSA_PILL_PROVIDER=auto` picks it when the key is set) |
+| `ELEVENLABS_API_KEY` | Speech-to-text for files and live: ElevenLabs Scribe is the default (`TULSA_STT_PROVIDER`). See [Transcription and sensitive clients](#transcription-and-sensitive-clients) |
+| `OPENAI_API_KEY` | Reports and meeting questions (`gpt-6.2-sol`), and live pills (`gpt-6-luna`) |
+| `ANTHROPIC_API_KEY` | Screen understanding (Claude), and Claude for anything you switch back to it (`TULSA_REPORT_PROVIDER=anthropic`, ...) |
 | `TULSA_OWNER_NAME` | Your name, for the mic channel of laptop recordings |
 | `TULSA_ORCA_BOT` | The Orca bot that receives proposed action items |
+
+### Transcription and sensitive clients
+
+Speech-to-text runs on **ElevenLabs** by default, for files and live
+(the user's choice, 2026-12-03). Deepgram, OpenAI and local stay selectable
+with `TULSA_STT_PROVIDER` and `TULSA_LIVE_STT_PROVIDER`.
+
+- **EU and retention.** ElevenLabs' EU data residency
+  (`ELEVENLABS_BASE_URL=https://api.eu.residency.elevenlabs.io`) and zero
+  retention (`ELEVENLABS_ZERO_RETENTION=1`) are **Enterprise-only**. Without
+  Enterprise, audio is processed and kept under ElevenLabs' default terms,
+  outside Tulsa's control.
+- **NDA or sensitive clients: stay local.** Either create their meetings with
+  cloud processing **off** (the privacy gate then refuses every cloud
+  provider), or set `TULSA_STT_PROVIDER=local` with the sherpa-onnx models
+  (see [STT.md](STT.md#local-sherpa-onnx-no-cloud)). Local transcription takes
+  about 30 minutes per hour of meeting with Whisper small on tulsa.
+- **Deepgram** remains the option for an EU endpoint and zero retention on a
+  normal plan (`TULSA_STT_PROVIDER=deepgram`,
+  `DEEPGRAM_BASE_URL=https://api.eu.deepgram.com`).
+
+Reports and meeting questions run on **OpenAI** (`gpt-6.2-sol`). Screen
+understanding stays on Claude, and pills on `gpt-6-luna`. Each switches back
+with `TULSA_REPORT_PROVIDER`, `TULSA_ASK_PROVIDER`, `TULSA_SCREEN_PROVIDER` (see
+[MODELS.md](MODELS.md)).
 
 A few rules for this file:
 - Keys live only here. Never put them in the repo, in logs or in a prompt.

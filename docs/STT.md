@@ -7,7 +7,12 @@ Tulsa transcribes **files** (uploads, laptop recordings) and **live audio**
 
 The provider is chosen with `TULSA_STT_PROVIDER` (files) and
 `TULSA_LIVE_STT_PROVIDER` (live; unset means the same as files). The default
-stays **Deepgram**.
+is **ElevenLabs**, for files and live (the user's choice, 2026-12-03).
+Deepgram, OpenAI and local stay selectable.
+
+**Sensitive or NDA clients stay local:** ElevenLabs' EU residency and zero
+retention are Enterprise-only. Create those meetings with cloud processing
+off, or use `TULSA_STT_PROVIDER=local` (see DEPLOYMENT.md).
 
 Every provider goes through `authorize()`, so a cloud provider is refused for
 a meeting with cloud processing off. The ledger records where audio went.
@@ -167,7 +172,7 @@ means the docs I read don't say.
 | EU | EU endpoint, any plan, same price | EU residency: Enterprise only | Not covered here | Never leaves server |
 | Retention | None with `mip_opt_out` (Tulsa sends it) | Zero retention: Enterprise only; default period unknown | OpenAI's API policy | None |
 
-### Recommendation (default unchanged until the user chooses)
+### Recommendation (the user chose ElevenLabs as the default on 2026-12-03)
 
 - **Uploaded files and room mic:** **ElevenLabs** if his plan's retention and
   region are acceptable for client meetings: it is the cheapest cloud option,

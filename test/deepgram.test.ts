@@ -168,7 +168,7 @@ describe('Deepgram live: retention and region', () => {
     expect(u.searchParams.get('mip_opt_out')).toBe('true')
     expect(new DeepgramStreaming({ apiKey: new Secret('k') }).location).toBe('cloud:deepgram')
     const app = createApp(
-      loadConfig({ TULSA_DATA_DIR: join(dir, 'app-data'), TULSA_MEMORY_ROOT: join(dir, 'app-mem'), DEEPGRAM_API_KEY: 'dg-test', DEEPGRAM_BASE_URL: 'https://api.eu.deepgram.com', TULSA_LLM_PROVIDER: 'fake' })
+      loadConfig({ TULSA_DATA_DIR: join(dir, 'app-data'), TULSA_MEMORY_ROOT: join(dir, 'app-mem'), DEEPGRAM_API_KEY: 'dg-test', DEEPGRAM_BASE_URL: 'https://api.eu.deepgram.com', TULSA_LLM_PROVIDER: 'fake', TULSA_STT_PROVIDER: 'deepgram' })
     )
     expect(app.live.stt.location).toBe('cloud:deepgram-eu')
     app.close()

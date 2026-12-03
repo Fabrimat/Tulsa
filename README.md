@@ -21,7 +21,7 @@ you decide.
 
 | Feature | Where |
 | --- | --- |
-| Transcripts from uploads (Deepgram) or imported `.vtt`/`.srt`/`.txt` | API, CLI, plugin |
+| Transcripts from uploads (ElevenLabs by default; Deepgram, OpenAI or local) or imported `.vtt`/`.srt`/`.txt` | API, CLI, plugin |
 | Report, memory note, proposed action items | API, CLI, MCP, plugin |
 | Live transcript and pills, optional screen understanding | Plugin (`/live` WebSocket) |
 | Brief before a meeting: open items, recent decisions | MCP `meeting_brief`, plugin |
