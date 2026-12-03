@@ -51,13 +51,14 @@ declare module 'orca' {
     'biometrics.enroll': { input: { meetingId: string; kind: 'voice' | 'face'; label: string; personId: string }; output: { ok: true } }
     /** Mode B: live copilot for a meeting (audio streamed to Tulsa, pills back). */
     'live.status': { output: LiveStatus }
-    'live.start': { input: { meetingId: string }; output: LiveStatus }
+    /** mode: laptop (mic + system audio, default) or room (one microphone in the room). */
+    'live.start': { input: { meetingId: string; mode?: 'laptop' | 'room' }; output: LiveStatus }
     'live.stop': { output: LiveStatus }
     'live.dismiss': { input: { pillId: string }; output: LiveStatus }
     'live.feedback': { input: { pillId: string; useful: boolean }; output: LiveStatus }
     /** Laptop recording: mic and system audio as two channels. */
     'recording.status': { output: RecordingStatus }
-    'recording.start': { input: { meetingId: string }; output: RecordingStatus }
+    'recording.start': { input: { meetingId: string; mode?: 'laptop' | 'room' }; output: RecordingStatus }
     /** Stops, uploads to the meeting, and deletes the local file once Tulsa has it. */
     'recording.stop': { output: { producedBy: string; segments: number; bytes: number } }
   }

@@ -57,7 +57,15 @@ export class LiveConnection {
   }
 
   /** Connects and authenticates (token in the first message, never in the URL). Resolves on `ready`. */
-  static async connect(opts: { url: string; token: string; meetingId: string; handlers: LiveHandlers; timeoutMs?: number }): Promise<LiveConnection> {
+  static async connect(opts: {
+    url: string
+    token: string
+    meetingId: string
+    handlers: LiveHandlers
+    timeoutMs?: number
+    /** room: one room microphone on channel 0 (channel 1 is silence). Default mic-system. */
+    layout?: 'mic-system' | 'room'
+  }): Promise<LiveConnection> {
     if (!webSocketAvailable()) throw new Error('This Orca runs plugin workers on a Node without WebSocket; update Orca')
     const ws = new WebSocket(liveUrl(opts.url))
     ws.binaryType = 'arraybuffer'
@@ -68,7 +76,7 @@ export class LiveConnection {
         reject(new Error('Tulsa did not answer in time'))
         ws.close()
       }, opts.timeoutMs ?? 10_000)
-      ws.addEventListener('open', () => ws.send(JSON.stringify({ type: 'hello', token: opts.token, meetingId: opts.meetingId })))
+      ws.addEventListener('open', () => ws.send(JSON.stringify({ type: 'hello', token: opts.token, meetingId: opts.meetingId, ...(opts.layout ? { layout: opts.layout } : {}) })))
       ws.addEventListener('message', (ev) => {
         if (typeof ev.data !== 'string') return
         let msg: LiveServerMessage

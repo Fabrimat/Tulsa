@@ -14,7 +14,10 @@ export interface LiveUtterance {
 }
 
 export interface StreamingSession {
-  /** Raw PCM s16le, 16 kHz, 2 channels interleaved (mic, system). */
+  /**
+   * Raw PCM s16le, 16 kHz: 2 channels interleaved (mic, system) with the `mic-system` layout,
+   * 1 channel (the room microphone) with `room`.
+   */
   send(pcm: Buffer): void
   /** Flushes, waits for the last results, closes. */
   close(): Promise<void>
@@ -25,8 +28,19 @@ export interface StreamingStt {
   readonly location: ProcessingLocation
   open(
     auth: Authorization,
-    handlers: { onUtterance: (u: LiveUtterance) => void; onError: (err: Error) => void }
+    handlers: { onUtterance: (u: LiveUtterance) => void; onError: (err: Error) => void },
+    opts?: { layout?: LiveLayout }
   ): Promise<StreamingSession>
+}
+
+export type LiveLayout = 'mic-system' | 'room'
+
+/** Channel 0 of interleaved 16-bit stereo PCM, as mono: the room microphone. */
+export function firstChannel(stereo: Buffer): Buffer {
+  const frames = Math.floor(stereo.length / 4)
+  const out = Buffer.alloc(frames * 2)
+  for (let i = 0; i < frames; i++) out.writeInt16LE(stereo.readInt16LE(i * 4), i * 2)
+  return out
 }
 
 interface DgWord {
@@ -51,9 +65,12 @@ export class UtteranceBuilder {
   readonly #open = new Map<number, { words: DgWord[]; text: string[] }>()
 
   readonly emit: (u: LiveUtterance) => void
+  /** Room: channel 0 carries everyone, so it is split by speaker too (no "M1 = me"). */
+  readonly room: boolean
 
-  constructor(emit: (u: LiveUtterance) => void) {
+  constructor(emit: (u: LiveUtterance) => void, opts: { room?: boolean } = {}) {
     this.emit = emit
+    this.room = opts.room ?? false
   }
 
   results(msg: DgResults): void {
@@ -80,10 +97,12 @@ export class UtteranceBuilder {
     this.#open.delete(ch)
     if (!cur || cur.text.length === 0) return
     const words = cur.words
-    // The system channel can carry several people: split where the diarized speaker changes.
-    if (ch === 0 || words.length === 0) {
+    // The system channel (or the room channel) can carry several people: split where the
+    // diarized speaker changes.
+    const organizer = ch === 0 && !this.room
+    if (organizer || words.length === 0) {
       this.emit({
-        speaker: ch === 0 ? MIC_LABEL : `S${(words[0]?.speaker ?? 0) + 1}`,
+        speaker: organizer ? MIC_LABEL : `S${(words[0]?.speaker ?? 0) + 1}`,
         start: words[0]?.start ?? 0,
         end: words.at(-1)?.end ?? 0,
         text: cur.text.join(' ')
@@ -138,15 +157,19 @@ export class DeepgramStreaming implements StreamingStt {
     this.#o = opts
   }
 
-  url(): string {
+  url(layout: LiveLayout = 'mic-system'): string {
     const u = new URL('/v1/listen', this.#o.baseUrl ?? 'wss://api.deepgram.com')
     const p = u.searchParams
     p.set('model', this.#o.model ?? 'nova-3')
     if (this.#o.language) p.set('language', this.#o.language)
     p.set('encoding', 'linear16')
     p.set('sample_rate', '16000')
-    p.set('channels', '2')
-    p.set('multichannel', 'true')
+    // Room: one channel (the server sends only the room microphone), diarized; no "M1".
+    if (layout === 'room') p.set('channels', '1')
+    else {
+      p.set('channels', '2')
+      p.set('multichannel', 'true')
+    }
     p.set('diarize_model', 'latest')
     p.set('smart_format', 'true')
     p.set('interim_results', 'true')
@@ -157,11 +180,13 @@ export class DeepgramStreaming implements StreamingStt {
 
   async open(
     auth: Authorization,
-    handlers: { onUtterance: (u: LiveUtterance) => void; onError: (err: Error) => void }
+    handlers: { onUtterance: (u: LiveUtterance) => void; onError: (err: Error) => void },
+    opts: { layout?: LiveLayout } = {}
   ): Promise<StreamingSession> {
     requireStep(auth, 'stt')
-    const ws = new WebSocket(this.url(), { headers: { Authorization: `Token ${this.#o.apiKey.reveal()}` } })
-    const builder = new UtteranceBuilder(handlers.onUtterance)
+    const layout = opts.layout ?? 'mic-system'
+    const ws = new WebSocket(this.url(layout), { headers: { Authorization: `Token ${this.#o.apiKey.reveal()}` } })
+    const builder = new UtteranceBuilder(handlers.onUtterance, { room: layout === 'room' })
     await new Promise<void>((resolve, reject) => {
       ws.once('open', () => resolve())
       ws.once('unexpected-response', (_req, res) => reject(new Error(`Deepgram live refused: HTTP ${res.statusCode}`)))
@@ -218,7 +243,11 @@ export class FakeStreamingStt implements StreamingStt {
     this.script = script
   }
 
-  async open(auth: Authorization, handlers: { onUtterance: (u: LiveUtterance) => void }): Promise<StreamingSession> {
+  /** The layout the last session was opened with (tests). */
+  lastLayout: LiveLayout | undefined
+
+  async open(auth: Authorization, handlers: { onUtterance: (u: LiveUtterance) => void }, opts: { layout?: LiveLayout } = {}): Promise<StreamingSession> {
+    this.lastLayout = opts.layout ?? 'mic-system'
     requireStep(auth, 'stt')
     const pending = [...this.script]
     return {

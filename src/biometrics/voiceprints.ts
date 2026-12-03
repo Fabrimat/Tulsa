@@ -155,7 +155,8 @@ export class VoiceprintService {
     meeting: Meeting,
     segments: Transcript['segments'],
     wavPath: string,
-    labels: string[]
+    labels: string[],
+    layout: 'mic-system' | 'room' = 'mic-system'
   ): Promise<{ matches: (Assignment & { name: string })[]; tried: string[] }> {
     const { store, embedder } = this.#o
     const auth = this.#authorize(meeting)
@@ -175,7 +176,8 @@ export class VoiceprintService {
       for (const s of segments) {
         if (s.speaker !== label || total >= this.#o.maxSeconds) continue
         const end = Math.min(s.end, s.start + (this.#o.maxSeconds - total))
-        const r = await readWavRange(wavPath, label === MIC_LABEL ? 0 : 1, s.start, end)
+        // Room: one channel for everyone. Laptop: the mic (M1) on 0, everyone else on 1.
+        const r = await readWavRange(wavPath, layout === 'room' || label === MIC_LABEL ? 0 : 1, s.start, end)
         rate = r.sampleRate
         parts.push(r.samples)
         total += r.samples.length / r.sampleRate

@@ -59,6 +59,13 @@
         "default": ""
       },
       {
+        "key": "roomDevice",
+        "title": "Room microphone device",
+        "description": "For in-person meetings (audio mode Room): the one microphone that picks up everyone in the room, e.g. a USB conference speakerphone. Empty uses the Microphone device. Same naming as the Microphone device.",
+        "type": "string",
+        "default": ""
+      },
+      {
         "key": "meetingApp",
         "title": "Meeting app",
         "description": "Which meeting window to watch for screen understanding and face frames: found automatically when no region or window title is set. Windows and Linux (Xorg). Auto tries Teams, then Google Meet (browser tab), then Discord.",
