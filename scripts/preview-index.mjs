@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import process from 'node:process'
+import { createPreview } from './preview-panel.mjs'
+
+const root = process.cwd()
+const output = resolve(process.argv[2] ?? '.bench/ui-index')
+await mkdir(output, { recursive: true })
+
+const settings = { cloudProcessing: true, voiceprints: true, faceTracking: false }
+const rows = [
+  { id: 'm1', title: 'Studio planning', clientTag: 'demo-studio', occurredAt: '2026-12-03T08:30:00Z', status: 'transcribed', settings },
+  { id: 'm2', title: 'Prototype walkthrough', clientTag: 'demo-lab', occurredAt: '2026-12-02T10:00:00Z', status: 'reported', settings: { ...settings, cloudProcessing: false } },
+  { id: 'm3', title: 'January logistics', clientTag: 'demo-studio', occurredAt: '2026-12-01T10:00:00Z', status: 'created', settings }
+]
+const people = [
+  { id: 'p1', displayName: 'Mina Chen', biometricOptOut: false, templates: [] },
+  { id: 'p2', displayName: 'Jonah Reed', biometricOptOut: false, templates: [] },
+  { id: 'p3', displayName: 'Avery Ford', biometricOptOut: true, templates: [{ id: 't1', kind: 'face' }] }
+]
+const notices = [{ personId: 'p1', notifiedAt: '2026-12-03T08:29:00Z', biometricConsent: 'given' }]
+const connected = { url: 'https://tulsa.example', hasToken: true, reachable: true }
+const requests = {
+  'tulsa.status': connected,
+  'recording.status': { recording: false },
+  'live.status': { live: false, pills: [], lines: [] },
+  'meetings.list': { meetings: rows },
+  'meeting.get': () => ({
+    meeting: rows[0], notices, actionItems: [], processing: [], report: null,
+    transcript: { producedBy: 'local', segments: [{ speaker: 'S1' }, { speaker: 'S2' }], speakerNames: { S1: 'Mina Chen', S2: 'Avery Ford' } }
+  }),
+  'people.list': { people }
+}
+
+async function capture(name, preview) {
+  for (const theme of ['light', 'dark']) {
+    await writeFile(resolve(output, name + '-' + theme + '.html'), preview.html(theme))
+  }
+}
+
+const index = await createPreview(root, requests)
+await capture('meetings', index)
+await index.press('Providers')
+await capture('providers', index)
+await index.press('Meetings')
+await index.press('New meeting')
+await capture('create', index)
+await index.change('Title', 'Synthetic draft')
+await index.change('Cloud processing (required)', 'yes')
+await index.change('Screen understanding during live sessions (cloud)', true)
+await index.change('Cloud processing (required)', 'no')
+assert.match(index.html('light'), /<input type="checkbox" role="switch" disabled>Screen understanding/)
+await index.press('Cancel')
+await index.press('Studio planning')
+await capture('consent', index)
+assert.doesNotMatch(index.html('light'), /Avery Ford \(S2\)|S2: Avery Ford/)
+await index.press('Record withdrawal')
+await capture('consent-confirmation', index)
+
+await capture('setup', await createPreview(root, {
+  ...requests, 'tulsa.status': { url: '', hasToken: false, reachable: false }
+}))
+const empty = await createPreview(root, { ...requests, 'meetings.list': { meetings: [] } })
+assert.match(empty.html('light'), /No meetings yet/)
+await capture('empty', empty)
+
+const loading = await createPreview(root, { ...requests, 'meetings.list': () => new Promise(() => {}) })
+assert.match(loading.html('light'), /Connecting to Tulsa/)
+assert.doesNotMatch(loading.html('light'), /No meetings yet/)
+await capture('loading', loading)
+
+let attempts = 0
+const retry = await createPreview(root, {
+  ...requests,
+  'meetings.list': () => {
+    attempts += 1
+    if (attempts === 1) throw new Error('The example service timed out.')
+    return { meetings: rows }
+  }
+})
+assert.doesNotMatch(retry.html('light'), /No meetings yet/)
+assert.match(retry.html('light'), /The example service timed out/)
+await capture('failure', retry)
+await retry.press('Retry connection')
+assert.match(retry.html('light'), /Studio planning/)
+
+await capture('offline', await createPreview(root, {
+  ...requests,
+  'tulsa.status': { ...connected, reachable: false, error: 'The example service is offline.' }
+}))
+
+let saves = 0
+const setupRetry = await createPreview(root, {
+  ...requests,
+  'tulsa.status': { url: '', hasToken: false, reachable: false },
+  'tulsa.configure': (input) => {
+    saves += 1
+    assert.deepEqual(input, { url: 'https://tulsa.example', token: 'synthetic-preview-token' })
+    if (saves === 1) throw new Error('The example service rejected the token.')
+    return connected
+  }
+})
+await setupRetry.change('Service URL', 'https://tulsa.example')
+await setupRetry.change('API token', 'synthetic-preview-token')
+await setupRetry.press('Save and connect')
+assert.match(setupRetry.html('light'), /The example service rejected the token/)
+await setupRetry.press('Save and connect')
+assert.match(setupRetry.html('light'), /Studio planning/)
+
+let created = 0
+const createRetry = await createPreview(root, {
+  ...requests,
+  'meeting.create': (input) => {
+    created += 1
+    assert.equal(input.title, 'Synthetic meeting')
+    assert.equal(input.settings.cloudProcessing, false)
+    return { meeting: { ...rows[0], ...input } }
+  },
+  'meeting.get': () => { throw new Error('The example meeting could not be opened.') }
+})
+await createRetry.press('New meeting')
+await createRetry.change('Title', 'Synthetic meeting')
+await createRetry.change('Cloud processing (required)', 'no')
+await createRetry.press('Create meeting')
+assert.match(createRetry.html('light'), /The example meeting could not be opened/)
+assert.match(createRetry.html('light'), /Synthetic meeting/)
+assert.equal(created, 1)
