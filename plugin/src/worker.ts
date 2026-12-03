@@ -11,6 +11,7 @@ import { LiveCapture, LiveConnection, type LiveServerMessage } from './live-clie
 import { buildScreenFfmpegArgs, parseRegion, ScreenCapture, type ScreenTarget } from './screen-capture'
 import { findMeetingWindow, MEETING_APPS, type MeetingApp } from './window-finder'
 import type { LiveStatus } from './protocol'
+import { captureStatusBar } from './capture-status-bar'
 
 const recorder = new Recorder()
 const capture = new LiveCapture()
@@ -18,7 +19,7 @@ const screen = new ScreenCapture()
 let lastWatched = ''
 const faceFrames = new ScreenCapture(undefined, 9000)
 let live: { conn: LiveConnection; meetingId: string; startedAt: number } | null = null
-let liveState: LiveStatus = { live: false, pills: [], lines: [] }
+let liveState: LiveStatus = { live: false, pills: [] }
 
 function platform(): Platform {
   return process.platform === 'darwin' || process.platform === 'win32' ? process.platform : 'linux'
@@ -30,28 +31,8 @@ function platform(): Platform {
  * long, quiet recording (deactivate() stops ffmpeg).
  */
 async function updateStatusBar(orca: OrcaWorkerApi): Promise<void> {
-  const recording = recorder.state
-  const active = Boolean(recording) || liveState.live
-  const source = (recording?.mode ?? liveState.mode) === 'room' ? 'room microphone' : 'microphone and system audio'
-  const pill = liveState.live ? [...liveState.pills].reverse().find((item) => !item.dismissed) : undefined
-  const prefix = 'Tulsa live: '
-  const captureLabel = `${liveState.live ? 'Live listening' : 'Recording'}: ${source}.`
-  const suggestion = pill?.text.replace(/\s+/g, ' ').trim() ?? ''
-  const reason = pill?.why.replace(/\s+/g, ' ').trim()
-  const tooltip = [captureLabel, suggestion, reason].filter(Boolean).join(' ').slice(0, 256)
-  const maxLength = 64 - prefix.length
-  const short = suggestion.length > maxLength
-    ? suggestion.slice(0, maxLength - 3).replace(/[\uD800-\uDBFF]$/, '').trimEnd() + '...'
-    : suggestion
-
   try {
-    await orca.host.call('statusBar.update', {
-      id: 'tulsa',
-      text: short ? prefix + short : liveState.live ? 'Tulsa: live' : recording ? 'Tulsa: recording' : 'Tulsa',
-      icon: short ? 'lightbulb' : active ? 'activity' : 'calendar',
-      tone: short ? 'accent' : active ? 'danger' : 'neutral',
-      tooltip: active ? tooltip : 'Tulsa: status'
-    })
+    await orca.host.call('statusBar.update', captureStatusBar(liveState, recorder.state?.mode))
   } catch {
     // Capture also works on hosts without a status bar.
   }
@@ -361,8 +342,6 @@ export default function activate(orca: OrcaWorkerApi): void {
       pushLive({ pills: [...liveState.pills, m.pill].slice(-20) })
       await updateStatusBar(orca)
       // No OS notifications (the user, 2026-11-30): they would also show on a shared screen.
-    } else if (m.type === 'utterance') {
-      pushLive({ lines: [...liveState.lines, `${m.name ?? m.speaker}: ${m.text}`].slice(-6) })
     } else if (m.type === 'ended') {
       pushLive({ note: `Ended: ${m.segments} segments, ${m.pills} pill(s), ${Math.round(m.seconds / 60)} min.` })
     } else if (m.type === 'error' || m.type === 'status') {
@@ -393,6 +372,8 @@ export default function activate(orca: OrcaWorkerApi): void {
         layout: mode === 'room' ? 'room' : 'mic-system',
         handlers: {
           onMessage: (m) => {
+            // Live utterances carry no verified participant exclusion state.
+            if (m.type === 'utterance') return
             if (pending) pending.push(m)
             else void onLiveMessage(m)
           },
@@ -434,7 +415,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         throw err
       }
       live = { conn, meetingId, startedAt: Date.now() }
-      liveState = { live: true, meetingId, startedAt: live.startedAt, mode: mode ?? 'laptop', pills: [], lines: [] }
+      liveState = { live: true, meetingId, startedAt: live.startedAt, mode: mode ?? 'laptop', pills: [] }
       const initialMessages = pending
       pending = null
       for (const message of initialMessages) void onLiveMessage(message)

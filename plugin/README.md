@@ -35,8 +35,9 @@ Tulsa transcribes the audio live and sends **pills** back. Each pill shows:
 
 The status bar shows that Tulsa is live and previews the latest undismissed
 pill. Dismiss a pill from the panel to clear it without interrupting capture.
-Tulsa never shows OS notifications, because they would also appear on a shared
-screen.
+The tooltip shows the capture source and state. Tulsa never shows OS
+notifications, because they would also appear on a shared screen. The panel
+withholds live utterances until Tulsa can verify participant exclusions.
 
 If the audio capture stops on its own (a device unplugged, ffmpeg crashing),
 the panel says so and the live session ends cleanly, so Tulsa keeps what it
@@ -47,7 +48,7 @@ so the meeting continues as a normal Mode A meeting (report, memory note,
 action items).
 
 Live mode needs:
-- cloud processing on for the meeting;
+- permission for the configured speech-to-text and suggestion providers. Local-only meetings can start with local providers;
 - Node's built-in `WebSocket` in Orca's plugin worker (current Orca has it).
 
 You can't record and run live at the same time.

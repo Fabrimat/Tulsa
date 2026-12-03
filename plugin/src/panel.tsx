@@ -41,7 +41,7 @@ const error = atom<string | null>(null)
 const notice = atom<string | null>(null)
 const recording = atom<RecordingStatus>({ recording: false })
 const people = atom<PersonRow[]>([])
-const liveState = atom<LiveStatus>({ live: false, pills: [], lines: [] })
+const liveState = atom<LiveStatus>({ live: false, pills: [] })
 const newPerson = atom('newPerson', '')
 const enrollKind = atom<'voice' | 'face'>('enrollKind', 'voice')
 const enrollLabel = atom('enrollLabel', '')
@@ -539,7 +539,6 @@ function LiveCard(props: { detail: MeetingDetail }) {
   const here = l.live && l.meetingId === d.meeting.id
   if (!here && (d.transcript || l.live)) return null
 
-  const cloudAllowed = d.meeting.settings.cloudProcessing
   const pills = l.pills.filter((pill) => !pill.dismissed).reverse()
   return (
     <Card>
@@ -563,12 +562,10 @@ function LiveCard(props: { detail: MeetingDetail }) {
         ) : (
           <Stack gap="sm">
             <AudioModePicker />
-            {!cloudAllowed ? (
-              <Callout tone="warning" title="Cloud processing is off">
-                Enable cloud processing for this meeting to start live listening.
-              </Callout>
+            {!d.meeting.settings.cloudProcessing ? (
+              <Text muted size="sm">Local only. Tulsa checks whether the configured speech and suggestion providers can run locally.</Text>
             ) : null}
-            <Button tone="accent" icon="play" disabled={!cloudAllowed} onPress={() => run('Starting live', async () => {
+            <Button tone="accent" icon="play" disabled={Boolean(read(busy))} onPress={() => run('Starting live', async () => {
               set(liveState, await plugin.request('live.start', { meetingId: d.meeting.id, mode: read(audioMode) }, { timeoutMs: 30000 }))
             })}>Start live</Button>
           </Stack>
@@ -582,11 +579,11 @@ function LiveCard(props: { detail: MeetingDetail }) {
             )}
           </Stack>
         ) : null}
-        {here && l.mode !== 'room' && l.lines.length ? (
-          <Stack gap="xs">
-            <ScoreSection title="Recent transcript" />
-            {l.lines.slice(-3).map((line, index) => <Text key={index} size="sm">{line}</Text>)}
-          </Stack>
+        {here ? (
+          <ScoreSection
+            title="Live transcript"
+            context="Live transcript access requires verified participant exclusions. Tulsa saves the transcript when you stop."
+          />
         ) : null}
       </Stack>
     </Card>

@@ -175,11 +175,12 @@ describe('plugin worker', () => {
     const before = o.posts.length
     const started = await o.call('live.start', { meetingId: m.id, mode: 'room' })
     expect(started).toMatchObject({ live: true, mode: 'room' })
-    expect(o.statusBar.at(-1)?.tooltip).toMatch(/^Live listening: room microphone\./)
+    expect(o.statusBar.at(-1)?.tooltip).toBe('Live listening: room microphone.')
     await expect(o.call('live.start', { meetingId: m.id })).rejects.toMatchObject({ code: 'busy' })
     await expect(o.call('recording.start', { meetingId: m.id })).rejects.toMatchObject({ code: 'busy' })
     await until(() => String(o.statusBar.at(-1)?.text).startsWith('Tulsa live: Decision:'))
     expect(String(o.statusBar.at(-1)?.text).length).toBeLessThanOrEqual(64)
+    expect(o.statusBar.at(-1)?.tooltip).toBe('Live listening: room microphone.')
     const { pills: [pill] } = await o.call<{ pills: { id: string }[] }>('live.status')
     expect(await o.call('live.feedback', { pillId: pill!.id, useful: true }))
       .toMatchObject({ live: true, pills: [{ useful: true }] })
@@ -191,6 +192,24 @@ describe('plugin worker', () => {
     await new Promise((r) => setTimeout(r, 100))
     const notes = o.posts.slice(before).filter((p) => p.topic === 'live.changed').map((p) => String(p.payload.note ?? ''))
     expect(notes.some((n) => /capture stopped/.test(n))).toBe(false)
+    expect(o.posts.slice(before).filter((p) => p.topic === 'live.changed').some((p) => 'lines' in p.payload)).toBe(false)
+    expect(app.store.getTranscript(m.id)?.segments).toHaveLength(1)
+  })
+})
+
+it('uses the previous suggestion after dismissal and keeps suggestion details out of the tooltip', async () => {
+  const statusBarPath = '../plugin/src/capture-status-bar.ts'
+  const { captureStatusBar } = await import(statusBarPath)
+  const first = { id: 'a', kind: 'action', text: 'Bring the synthetic sample.', why: 'Private rationale', sources: [], at: 0, latencyMs: 0 }
+  const latest = { ...first, id: 'b', text: 'A new synthetic sample '.repeat(5) }
+  const live = { live: true, mode: 'room' as const, pills: [first, latest] }
+  const item = captureStatusBar(live)
+  expect(item.text).toMatch(/^Tulsa live: A new synthetic sample .*\.\.\.$/)
+  expect(item.text.length).toBeLessThanOrEqual(64)
+  expect(item.tooltip).toBe('Live listening: room microphone.')
+  expect(captureStatusBar({ ...live, pills: [first, { ...latest, dismissed: true }] })).toMatchObject({
+    text: 'Tulsa live: Bring the synthetic sample.',
+    tooltip: item.tooltip
   })
 })
 
