@@ -393,7 +393,13 @@ class LiveSession {
       )
     }
     // Switches can change during the session: if cloud processing is turned off, stop at once.
-    this.#policyTimer = setInterval(() => this.#recheck(), this.o.policyCheckMs ?? 5000)
+    this.#policyTimer = setInterval(() => {
+      if (this.#started) {
+        if (this.#roomRoster) this.#announceRoom()
+        else this.#allowsPills()
+      }
+      this.#recheck()
+    }, this.o.policyCheckMs ?? 5000)
     this.#durationTimer = setTimeout(() => this.ws.close(4008, 'maximum duration reached'), this.o.maxDurationMs ?? 4 * 3_600_000)
     this.ws.on('message', (data, isBinary) => this.#message(data, isBinary))
     if (this.#ended) throw new Error('closed during start')
@@ -749,7 +755,6 @@ class LiveSession {
     if (this.#abortedStt) return false
     try {
       this.#authorizeProviders()
-      if (this.#started && this.#roomRoster) this.#announceRoom()
       return !this.#ended
     } catch {
       this.#abortStt()
@@ -809,7 +814,10 @@ class LiveSession {
           log('warn', 'live.status_restore_failed', { meetingId: this.meeting.id, error: (restoreError as Error).name })
         }
       })
-      .finally(this.#release)
+      .finally(() => {
+        if (this.#policyTimer) clearInterval(this.#policyTimer)
+        this.#release()
+      })
     return this.#ending
   }
 
@@ -831,7 +839,6 @@ class LiveSession {
     // Start the provider close before waiting for biometric work. Keep policy polling until
     // normal drain finishes so revocation can interrupt a pending final transcript.
     await (this.#abortedStt ?? this.#stt?.close(true).catch(() => undefined))
-    if (this.#policyTimer) clearInterval(this.#policyTimer)
     const started = this.#started
     this.#stt = null
     while (this.#identifyBusy) await new Promise((r) => setTimeout(r, 20))

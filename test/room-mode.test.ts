@@ -16,6 +16,7 @@ import { parseWav } from '../src/biometrics/wav.ts'
 import { FakePillModel } from '../src/live/pill-model.ts'
 import { FRAME_AUDIO } from '../src/live/protocol.ts'
 import { LiveSessions } from '../src/live/session.ts'
+import { WavWriter } from '../src/live/wav-writer.ts'
 import { DeepgramStreaming, FakeStreamingStt, firstChannel, UtteranceBuilder, type LiveUtterance } from '../src/live/streaming-stt.ts'
 import { TemplateCipher } from '../src/privacy/template-cipher.ts'
 import { Store } from '../src/store/store.ts'
@@ -179,21 +180,7 @@ describe('room live session', () => {
     expect(second.msgs.some((x) => x.type === 'error' && /same audio mode/.test(x.message ?? ''))).toBe(true)
   })
 
-  it('sends a structured roster and redacts a match after withdrawal without waiting for another turn', async () => {
-    const open = stt.open.bind(stt)
-    let finishDrain = () => {}
-    let markDraining = () => {}
-    const drain = new Promise<void>((resolve) => { finishDrain = resolve })
-    const draining = new Promise<void>((resolve) => { markDraining = resolve })
-    let holdDrain = false
-    vi.spyOn(stt, 'open').mockImplementationOnce(async (...args) => {
-      const session = await open(...args)
-      return { ...session, close: async () => {
-        if (!holdDrain) return
-        markDraining()
-        await drain
-      } }
-    })
+  it('redacts a roster after an external withdrawal while the recording is being finalized', async () => {
     const person = store.createPerson('Ada Example')
     const tone = new Float32Array(5 * RATE).map((_, i) => 0.3 * Math.sin((2 * Math.PI * 800 * i) / RATE))
     store.saveTemplate({ personId: person.id, kind: 'voiceprint', model: embedder.model, data: toBytes(await embedder.embed(tone, RATE)) })
@@ -221,17 +208,29 @@ describe('room live session', () => {
     expect(observer.msgs[0]).toMatchObject({ type: 'room-state', names: {}, onCamera: [] })
     expect(observer.msgs[1]?.voices).toEqual(projected())
 
-    holdDrain = true
+    let finishWrite = () => {}
+    let markWriting = () => {}
+    const writing = new Promise<void>((resolve) => { markWriting = resolve })
+    const write = new Promise<void>((resolve) => { finishWrite = resolve })
+    const close = WavWriter.prototype.close
+    const writer = vi.spyOn(WavWriter.prototype, 'close').mockImplementationOnce(async function (this: WavWriter) {
+      markWriting()
+      await write
+      await close.call(this)
+    })
     ws.send(JSON.stringify({ type: 'stop' }))
+    const otherStore = new Store({ dataDir: dir })
     try {
-      await draining
-      store.recordConsent(meeting.id, person.id, 'withdrawn')
+      await writing
+      otherStore.recordConsent(meeting.id, person.id, 'withdrawn')
       await until(() => JSON.stringify(projected()).includes('excluded'))
       expect(projected()).toEqual([{ label: 'Voice 1', state: 'excluded' }])
       await until(() => JSON.stringify(observer.msgs.at(-1)?.voices).includes('excluded'))
       expect(observer.msgs.at(-1)?.voices).toEqual(projected())
     } finally {
-      finishDrain()
+      otherStore.close()
+      finishWrite()
+      writer.mockRestore()
     }
     await closed
     expect(msgs.map((message) => message.type)).not.toContain('utterance')
