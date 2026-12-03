@@ -13,6 +13,9 @@ import { findMeetingWindow, MEETING_APPS, type MeetingApp } from './window-finde
 import type { LiveStatus } from './protocol'
 
 const recorder = new Recorder()
+const pendingRecordings = new Map<string, Awaited<ReturnType<Recorder['stop']>>>()
+const uploadingRecordings = new Set<string>()
+let stoppingRecording = false
 const capture = new LiveCapture()
 const screen = new ScreenCapture()
 let lastWatched = ''
@@ -113,7 +116,9 @@ async function devicesFor(
 
 function recordingStatus(): RecordingStatus {
   const s = recorder.state
-  return s ? { recording: true, meetingId: s.meetingId, startedAt: s.startedAt, mode: s.mode } : { recording: false }
+  const recoveries = [...pendingRecordings.values()].map(({ meetingId, path }) => ({ meetingId, path }))
+  const active = s ? { recording: true, meetingId: s.meetingId, startedAt: s.startedAt, mode: s.mode } : { recording: false }
+  return recoveries.length ? { ...active, recoveries } : active
 }
 
 const TOKEN = 'apiToken'
@@ -290,6 +295,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     'recording.start',
     guard(async ({ meetingId, mode }) => {
       if (live) throw codeError('busy', 'Stop the live session first')
+      if (pendingRecordings.has(meetingId)) throw codeError('busy', 'Retry the saved recording first')
       // Fail before recording if Tulsa or the meeting is not there.
       await (await client(orca)).getMeeting(meetingId)
       const defaults = defaultDevices(platform())
@@ -318,24 +324,45 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   )
 
-  orca.panels.handle(
-    'recording.stop',
-    guard(async () => {
-      const done = await recorder.stop()
-      await showRecording(orca, false)
-      // Upload first; delete the local copy only once Tulsa has it. On failure the file stays
-      // in the temp folder and the error names it, so nothing is lost.
+  async function uploadRecording(meetingId: string) {
+    const done = pendingRecordings.get(meetingId)
+    if (!done) throw codeError('invalid', 'No saved recording for this meeting')
+    if (uploadingRecordings.has(meetingId)) throw codeError('busy', 'This recording is already uploading')
+    uploadingRecordings.add(meetingId)
+    try {
       let result
       try {
-        result = await (await client(orca)).upload(done.meetingId, done.path, { layout: done.mode === 'room' ? 'room' : 'mic-system' })
+        result = await (await client(orca)).upload(meetingId, done.path, { layout: done.mode === 'room' ? 'room' : 'mic-system' })
       } catch (err) {
         throw codeError('upload_failed', `${toPanelError(err).message}. The recording is kept at ${done.path}`)
       }
-      await rm(dirname(done.path), { recursive: true, force: true })
-      orca.panels.post('meetings.changed', { id: done.meetingId })
+      pendingRecordings.delete(meetingId)
+      await rm(dirname(done.path), { recursive: true, force: true }).catch(() => undefined)
+      orca.panels.post('meetings.changed', { id: meetingId })
       return { ...result, bytes: done.bytes }
+    } finally {
+      uploadingRecordings.delete(meetingId)
+    }
+  }
+
+  orca.panels.handle(
+    'recording.stop',
+    guard(async () => {
+      if (stoppingRecording) throw codeError('busy', 'A recording is already stopping')
+      stoppingRecording = true
+      let done
+      try {
+        done = await recorder.stop()
+        pendingRecordings.set(done.meetingId, done)
+      } finally {
+        stoppingRecording = false
+      }
+      await showRecording(orca, false)
+      return uploadRecording(done.meetingId)
     })
   )
+
+  orca.panels.handle('recording.retry', guard(async ({ meetingId }) => uploadRecording(meetingId)))
 
   const pushLive = (patch: Partial<LiveStatus>) => {
     liveState = { ...liveState, ...patch }

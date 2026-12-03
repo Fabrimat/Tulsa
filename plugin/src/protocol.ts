@@ -12,7 +12,14 @@ export interface LiveStatus {
   note?: string
 }
 
+export interface RecordingUpload {
+  producedBy: string
+  segments: number
+  bytes: number
+}
+
 export interface RecordingStatus {
+  recoveries?: { meetingId: string; path: string }[]
   recording: boolean
   mode?: 'laptop' | 'room'
   meetingId?: string
@@ -61,7 +68,8 @@ declare module 'orca' {
     'recording.status': { output: RecordingStatus }
     'recording.start': { input: { meetingId: string; mode?: 'laptop' | 'room' }; output: RecordingStatus }
     /** Stops, uploads to the meeting, and deletes the local file once Tulsa has it. */
-    'recording.stop': { output: { producedBy: string; segments: number; bytes: number } }
+    'recording.stop': { output: RecordingUpload }
+    'recording.retry': { input: { meetingId: string }; output: RecordingUpload }
   }
   interface PluginPanelEvents {
     /** Something changed in Tulsa through this plugin: panels reload their list. */
