@@ -1,0 +1,29 @@
+# Tulsa for Android
+
+## Nothing Phone (4a)
+
+The Phone (4a) ships with Android 16 and a rear Glyph Bar made of 63 mini LEDs.
+Nothing's Glyph Developer Kit exposes six addressable white zones, A1 through A6
+(top to bottom, SDK indexes 0 through 5), through `GlyphManager`. The Phone
+(4a) is detected by `Common.is25111()` and registered as `Glyph.DEVICE_25111`.
+The SDK has no documented control for the separate recording LED. The Phone (4a)
+Pro uses a 13 × 13 Glyph Matrix instead. Both SDKs are distributed in one AAR.
+
+- [Nothing Phone (4a) specifications](https://mt.nothing.tech/products/phone-4a)
+- [Glyph Developer Kit and Phone (4a) channel map](https://github.com/Nothing-Developer-Programme/Glyph-Developer-Kit/tree/8ee807a9312a640b0d43051450924e3446bc1d78)
+- [Glyph Matrix devices and capabilities](https://github.com/Nothing-Developer-Programme/GlyphMatrix-Developer-Kit#supported-devices)
+
+Declare `com.nothing.ketchum.permission.ENABLE` and application metadata named
+`NothingKey`. Nothing documents an API key exemption when targeting Android 16
+or later. Tulsa targets API 36, so no Nothing account or private key is planned.
+For the SDK's debug route, use `NothingKey=test` and enable debugging with
+`adb shell settings put global nt_glyph_interface_debug_enable 1`. The device
+disables this setting after 48 hours.
+
+The Glyph SDK requires Android 14 or newer and its documented debug flow is
+foreground-only. Bind to the system service, register once connected, open a
+session before writing frames, and close it when finished. Treat registration or
+service failure as unavailable. The SDK's built-in `displayProgress` documents
+other strips, so use successive frames of the six Phone (4a) zones for progress.
+The public SDK does not document a brightness scale or a maximum update rate
+for Phone (4a) toggles. Keep patterns short and avoid frequent updates.
