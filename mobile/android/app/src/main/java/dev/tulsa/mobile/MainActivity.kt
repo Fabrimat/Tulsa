@@ -11,7 +11,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
@@ -22,19 +21,23 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
-    private val source = DemoSource()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { OrbitTheme { TulsaApp(source) } }
+        val model = ViewModelProvider(this)[DemoModel::class.java]
+        setContent { OrbitTheme { TulsaApp(model.source) } }
     }
+}
+
+class DemoModel : ViewModel() {
+    val source = DemoSource()
 }
 
 @Composable
@@ -43,8 +46,6 @@ private fun TulsaApp(source: MeetingSource, initialScreen: String = "") {
     var screen by rememberSaveable { mutableStateOf(initialScreen) }
     var approval by remember { mutableStateOf<Action?>(null) }
     var error by remember { mutableStateOf(false) }
-    var server by rememberSaveable { mutableStateOf("") }
-    var token by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val meeting = meetings.firstOrNull { it.id == screen }
     LaunchedEffect(source) { meetings = source.meetings() }
@@ -64,14 +65,7 @@ private fun TulsaApp(source: MeetingSource, initialScreen: String = "") {
             when {
                 screen == "settings" -> Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Connection", style = MaterialTheme.typography.headlineMedium)
-                    Text("Demo data")
-                    OutlinedTextField(server, { server = it }, label = { Text("Tailscale server URL") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), singleLine = true,
-                        modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(token, { token = it }, label = { Text("Access token") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        visualTransformation = PasswordVisualTransformation(), singleLine = true,
-                        modifier = Modifier.fillMaxWidth())
+                    Text("Demo data is active.")
                 }
                 meeting != null -> MeetingScreen(meeting, { approval = it })
                 else -> MeetingsScreen(meetings, { screen = it })

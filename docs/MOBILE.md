@@ -1,6 +1,16 @@
 # Tulsa for Android
 
-## Nothing Phone (4a)
+The Compose demo uses synthetic meetings. To build it locally with JDK 21
+and Android SDK 36, enter `mobile/android` and run
+`./gradlew lintDebug testDebugUnitTest assembleDebug`. Install the debug APK
+from the Android workflow artifact or run
+`adb install -r app/build/outputs/apk/debug/app-debug.apk` over USB.
+
+Run `./gradlew recordPaparazziDebug` to render light and dark screenshots
+without an emulator. These are rendering smoke tests and review previews.
+The Android workflow uploads both PNGs.
+
+## Nothing Phone (4a) integration research
 
 The Phone (4a) ships with Android 16 and a rear Glyph Bar made of 63 mini LEDs.
 Nothing's Glyph Developer Kit exposes six addressable white zones, A1 through A6

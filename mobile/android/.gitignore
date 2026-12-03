@@ -2,3 +2,4 @@
 .kotlin/
 **/build/
 local.properties
+app/src/test/snapshots/
