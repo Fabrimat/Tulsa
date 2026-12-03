@@ -140,6 +140,9 @@ export async function createPreview(root, requests) {
     modules.set(path, exports)
     const importLocal = (id) => {
       if (id === 'orca') return ui
+      if (id === 'orca/jsx-runtime') {
+        return { jsx: (type, props) => typeof type === 'function' ? type(props) : { type, props } }
+      }
       if (!id.startsWith('.')) return require(id)
       const base = resolve(dirname(path), id)
       const source = [base, base + '.ts', base + '.tsx'].find(existsSync)

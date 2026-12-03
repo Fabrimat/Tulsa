@@ -1,7 +1,6 @@
 import type { LiveStatus } from './protocol'
 
 export function captureStatusBar(live: LiveStatus, recordingMode?: LiveStatus['mode']) {
-  const active = Boolean(recordingMode) || live.live
   const source = (recordingMode ?? live.mode) === 'room' ? 'room microphone' : 'microphone and system audio'
   const pill = live.live && live.mode === 'laptop' && live.pillPrivacy === 'allowed'
     ? [...live.pills].reverse().find((item) => !item.dismissed)
@@ -16,9 +15,9 @@ export function captureStatusBar(live: LiveStatus, recordingMode?: LiveStatus['m
   return {
     id: 'tulsa',
     text: short ? prefix + short : live.live ? 'Tulsa: live' : recordingMode ? 'Tulsa: recording' : 'Tulsa',
-    icon: short ? 'lightbulb' as const : active ? 'activity' as const : 'calendar' as const,
-    tone: short ? 'accent' as const : active ? 'danger' as const : 'neutral' as const,
-    tooltip: active
+    icon: short ? 'lightbulb' as const : 'activity' as const,
+    tone: short ? 'accent' as const : live.live ? 'success' as const : recordingMode ? 'danger' as const : 'neutral' as const,
+    tooltip: live.live || recordingMode
       ? `${live.live ? 'Live listening' : 'Recording'}: ${source}.`
       : 'Tulsa: status'
   }

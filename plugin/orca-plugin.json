@@ -16,6 +16,13 @@
       {
         "id": "meetings",
         "title": "Tulsa meetings",
+        "icon": "activity",
+        "entry": "src/orbit.html",
+        "ui": "html"
+      },
+      {
+        "id": "meetings-native",
+        "title": "Tulsa meetings (native)",
         "icon": "calendar",
         "entry": "src/panel.tsx",
         "ui": "components"
@@ -120,7 +127,7 @@
       {
         "id": "tulsa",
         "text": "Tulsa",
-        "icon": "calendar",
+        "icon": "activity",
         "tooltip": "Tulsa: status",
         "command": "tulsa.status"
       }

@@ -14,12 +14,15 @@ A thin Orca plugin on top of the Tulsa service. It gives you:
     per speaker), and **what was processed and where**;
 - a **Tulsa: Status** palette command.
 
+The **Tulsa meetings (native)** panel provides the same views using Orca controls.
+
 Panels have no network access, so all calls to Tulsa go through the plugin's
 worker. The worker runs on the computer with Orca's desktop app (your laptop),
 reads the file you pick (or records the meeting) and streams it to Tulsa on tulsa.
 
-Action items aren't approved here. Each one becomes an item of the Orca
-`your-bot` bot, and you answer there (see `../docs/MCP.md`).
+Review and decide surfaced proposals in the Orca `your-bot` bot, then use
+**Refresh approvals** in the meeting to see the recorded decision. See
+[`docs/MCP.md`](../docs/MCP.md).
 
 ## Live copilot (Mode B)
 

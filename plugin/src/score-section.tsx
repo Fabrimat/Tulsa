@@ -1,4 +1,4 @@
-import { Heading, Stack, Text } from 'orca'
+import { Heading, Stack, Text } from './panel-renderer'
 
 /** A section heading and its relevant context, in the same reading order everywhere. */
 export function ScoreSection(props: { title: string; context?: string }) {
