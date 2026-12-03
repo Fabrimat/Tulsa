@@ -22,6 +22,7 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
           log-accepted-android-sdk-licenses: false
+      - run: bash fetch-glyph-sdk.sh
       - run: ./gradlew lintDebug testDebugUnitTest assembleDebug
       - run: ./gradlew recordPaparazziDebug
       - uses: actions/upload-artifact@v4

@@ -45,17 +45,24 @@ import kotlinx.coroutines.flow.*
 class MainActivity : ComponentActivity() {
     private val foreground = MutableStateFlow(false)
     private var liveJob: Job? = null
+    private lateinit var glyph: NothingGlyph
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val demo = ViewModelProvider(this)[DemoModel::class.java].source
         val store = ConnectionStore(applicationContext)
+        val preferences = getSharedPreferences("appearance", MODE_PRIVATE)
+        glyph = NothingGlyph(applicationContext)
+        val useGlyph = preferences.getBoolean("glyph", false)
+        glyph.setEnabled(useGlyph)
         setContent {
             val active by foreground.collectAsState()
             var source: MeetingSource by remember { mutableStateOf(demo) }
             var connection by remember { mutableStateOf<Connection?>(null) }
             var loaded by remember { mutableStateOf(false) }
             var storageError by remember { mutableStateOf(false) }
+            var glyphEnabled by remember { mutableStateOf(useGlyph) }
             LaunchedEffect(Unit) {
                 try {
                     connection = withContext(Dispatchers.IO) { store.load() }
@@ -74,6 +81,13 @@ class MainActivity : ComponentActivity() {
                     TulsaApp(source, foreground = active, connection = connection, storageError = storageError,
                         registerLiveJob = ::claimForegroundJob,
                         releaseLiveJob = { job -> if (liveJob == job) liveJob = null },
+                        glyphEnabled = glyphEnabled.takeIf { glyph.supported },
+                        setGlyphEnabled = {
+                            glyphEnabled = it
+                            glyph.setEnabled(it)
+                            preferences.edit().putBoolean("glyph", it).apply()
+                        },
+                        lightGlyph = glyph::show,
                         saveConnection = {
                             withContext(Dispatchers.IO) { store.save(it) }
                             connection = it
@@ -85,7 +99,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onResume() { super.onResume(); foreground.value = true }
+    override fun onResume() {
+        super.onResume()
+        foreground.value = true
+        glyph.start()
+    }
 
     private fun claimForegroundJob(job: Job): Boolean {
         if (!foreground.value || liveJob?.isCompleted == false) return false
@@ -95,6 +113,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         foreground.value = false
+        glyph.stop()
         liveJob?.cancel()
         super.onPause()
     }
@@ -116,6 +135,9 @@ private fun TulsaApp(
     saveConnection: suspend (Connection?) -> Unit = {},
     registerLiveJob: (Job) -> Boolean = { true },
     releaseLiveJob: (Job) -> Unit = {},
+    glyphEnabled: Boolean? = null,
+    setGlyphEnabled: (Boolean) -> Unit = {},
+    lightGlyph: (GlyphSignal, Int) -> Unit = { _, _ -> },
 ) {
     var meetings by remember(source) { mutableStateOf(if (source is DemoSource) demoMeetings else emptyList()) }
     var screen by rememberSaveable { mutableStateOf(initialScreen) }
@@ -179,7 +201,14 @@ private fun TulsaApp(
             recordingMeetingId = target.id
             val events = if (source is TulsaServer) source.live(target.id, request.captures, stop.receiveAsFlow())
                 else demoLive(stop.receiveAsFlow())
-            events.collect { room = room.apply(it) }
+            events.collect { event ->
+                when (event) {
+                    is RoomEvent.Pill -> lightGlyph(if (event.action) GlyphSignal.Action else GlyphSignal.Pill, 0)
+                    is RoomEvent.Turn -> if (event.speaker != room.speaker) lightGlyph(GlyphSignal.Speaker, 0)
+                    else -> Unit
+                }
+                room = room.apply(event)
+            }
             if (request.captures && source is DemoSource) source.finishRehearsal(target.id)
             screen = target.id
             refresh(target.id)
@@ -194,6 +223,14 @@ private fun TulsaApp(
             releaseLiveJob(job)
             recordingMeetingId = null
             session = null
+        }
+    }
+    LaunchedEffect(session, room.ready, finishing, glyphEnabled) {
+        if (session?.captures == true && room.ready && !finishing && glyphEnabled == true) {
+            while (isActive) {
+                lightGlyph(GlyphSignal.Recording, 0)
+                delay(8_000)
+            }
         }
     }
     fun leaveRoom() {
@@ -221,7 +258,8 @@ private fun TulsaApp(
             }
             when {
                 session != null -> LiveScreen(session!!, room, finishing, ::leaveRoom)
-                screen == "settings" -> ConnectionScreen(connection, storageError, savingConnection) { value ->
+                screen == "settings" -> ConnectionScreen(connection, storageError, savingConnection,
+                    glyphEnabled, setGlyphEnabled) { value ->
                     savingConnection = true
                     scope.launch {
                         try {
@@ -243,7 +281,18 @@ private fun TulsaApp(
                         busy = true
                         scope.launch {
                             try {
-                                source.generateReport(meeting.id)
+                                val status = launch {
+                                    while (isActive) {
+                                        lightGlyph(GlyphSignal.Report, 1)
+                                        delay(8_000)
+                                    }
+                                }
+                                try {
+                                    source.generateReport(meeting.id)
+                                } finally {
+                                    status.cancel()
+                                }
+                                lightGlyph(GlyphSignal.Report, 100)
                                 refresh(meeting.id)
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
@@ -405,7 +454,8 @@ private fun LiveLabel(label: String) {
 }
 
 @Composable
-private fun ConnectionScreen(connection: Connection?, storageError: Boolean, saving: Boolean, save: (Connection?) -> Unit) {
+private fun ConnectionScreen(connection: Connection?, storageError: Boolean, saving: Boolean,
+    glyphEnabled: Boolean?, setGlyphEnabled: (Boolean) -> Unit, save: (Connection?) -> Unit) {
     var url by remember { mutableStateOf(connection?.url?.toString().orEmpty()) }
     var apiToken by remember { mutableStateOf(connection?.apiToken.orEmpty()) }
     var liveToken by remember { mutableStateOf(connection?.liveToken.orEmpty()) }
@@ -414,6 +464,13 @@ private fun ConnectionScreen(connection: Connection?, storageError: Boolean, sav
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Connection", style = MaterialTheme.typography.headlineMedium)
+        if (glyphEnabled != null) {
+            Row(Modifier.fillMaxWidth().toggleable(glyphEnabled, role = Role.Switch, onValueChange = setGlyphEnabled),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("Rear Glyph signals", Modifier.weight(1f))
+                Switch(checked = glyphEnabled, onCheckedChange = null)
+            }
+        }
         if (storageError) Text("Saved credentials could not be opened.", color = MaterialTheme.colorScheme.error)
         OutlinedTextField(url, {
             if (url != it) {

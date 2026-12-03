@@ -1,7 +1,7 @@
 # Tulsa for Android
 
 The Compose app starts in demo mode with synthetic meetings. To build it locally with JDK 21
-and Android SDK 36, enter `mobile/android` and run
+and Android SDK 36, enter `mobile/android`, run `bash fetch-glyph-sdk.sh`, then run
 `./gradlew lintDebug testDebugUnitTest assembleDebug`. Install the debug APK
 from the Android workflow artifact or run
 `adb install -r app/build/outputs/apk/debug/app-debug.apk` over USB.
@@ -31,7 +31,7 @@ The highlighted voice is the latest completed turn. The talk-share rings use
 the measured duration of the turns received since joining. Demo rehearsals use
 synthetic turn events and do not access the microphone.
 
-## Nothing Phone (4a) integration research
+## Nothing Phone (4a) Glyph Bar
 
 The Phone (4a) ships with Android 16 and a rear Glyph Bar made of 63 mini LEDs.
 Nothing's Glyph Developer Kit exposes six addressable white zones, A1 through A6
@@ -58,3 +58,34 @@ service failure as unavailable. The SDK's built-in `displayProgress` documents
 other strips, so use successive frames of the six Phone (4a) zones for progress.
 The public SDK does not document a brightness scale or a maximum update rate
 for Phone (4a) toggles. Keep patterns short and avoid frequent updates.
+
+On the Phone (4a), enable **Rear Glyph signals** in Tulsa Settings. The
+signals are optional and available while Tulsa is in the foreground, with
+Do Not Disturb and Battery Saver off and at least 20% battery.
+
+| Tulsa activity | Glyph Bar |
+| --- | --- |
+| Recording | Bottom zone (A6) for 550 ms about every eight seconds |
+| New live note | Top two zones (A1–A2) for 650 ms |
+| New action item in the live room | Top three zones (A1–A3) for 650 ms |
+| Waiting for a report | Top zone (A1) flashes at most every eight seconds |
+| Report completes | All six zones for 1.5 seconds |
+| Latest completed turn changes speaker | A4 for 300 ms, at most once every five seconds |
+
+Report generation is an HTTP request with an indeterminate duration, so
+the two report signals show waiting and completion. Busy live signals share
+a short cooldown. Other Android devices use the on-screen feedback.
+
+For a debug hardware check, enable USB debugging in Android developer
+options, authorize your computer, then run:
+
+```sh
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell settings put global nt_glyph_interface_debug_enable 1
+```
+
+Enable the phone's Glyph Interface, open Tulsa, enable **Rear Glyph signals**
+and start a demo rehearsal. It produces the recording, speaker, note and
+action signals without microphone access. Stop the rehearsal and choose
+**Generate report** to check the report signal. A physical phone and its
+Glyph service are still required to verify the light output.
