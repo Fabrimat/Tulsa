@@ -25,7 +25,8 @@ import {
   FRAME_FACE,
   LIVE_CHANNELS,
   LIVE_SAMPLE_RATE,
-  type ServerMessage
+  type ServerMessage,
+  type RoomVoice
 } from './protocol.ts'
 import { firstChannel, type LiveLayout, type LiveUtterance, type StreamingSession, type StreamingStt } from './streaming-stt.ts'
 import type { LiveEvent, Pill } from './types.ts'
@@ -191,7 +192,7 @@ export class LiveSessions {
       const max = this.#o.maxSessions ?? 0
       if (max > 0 && this.#active.size >= max) return fail(`too many live sessions (limit ${max})`, 4029)
       if (this.#o.quota?.enabled && this.#o.quota.remaining(meeting.id) <= 0) return fail('disk quota for meeting media is used up', 4029)
-      const session = new LiveSession(this.#o, meeting, ws, send, msg.layout ?? 'mic-system')
+      const session = new LiveSession(this.#o, meeting, ws, send, msg.layout ?? 'mic-system', msg.layout === 'room' && msg.roomRoster === true)
       this.#active.set(meeting.id, session)
       session.starting = session
         .start()
@@ -264,13 +265,18 @@ class LiveSession {
   readonly send: (m: ServerMessage) => void
   /** mic-system: laptop (mic, system audio). room: one room microphone, everyone diarized. */
   readonly layout: LiveLayout
+  readonly #roomRoster: boolean
+  readonly #roomLabels = new Set<string>()
+  #lastRoomSpeaker?: string
+  #sentRoomRoster?: string
 
-  constructor(o: LiveOptions, meeting: Meeting, ws: WebSocket, send: (m: ServerMessage) => void, layout: LiveLayout = 'mic-system') {
+  constructor(o: LiveOptions, meeting: Meeting, ws: WebSocket, send: (m: ServerMessage) => void, layout: LiveLayout = 'mic-system', roomRoster = false) {
     this.o = o
     this.meeting = meeting
     this.ws = ws
     this.send = send
     this.layout = layout
+    this.#roomRoster = roomRoster
   }
 
   async start(): Promise<void> {
@@ -278,7 +284,7 @@ class LiveSession {
     const m = this.meeting
     // Every live step is authorized up front; the ledger gets one row per step per session.
     const sttAuth = authorize({ meeting: m, step: 'stt', location: stt.location })
-    authorize({ meeting: m, step: 'live-pills', location: pillModel.location })
+    if (!this.#roomRoster) authorize({ meeting: m, step: 'live-pills', location: pillModel.location })
 
     if (this.o.screen && m.settings.screenCapture) {
       try {
@@ -306,25 +312,7 @@ class LiveSession {
     await this.#wav.open()
     this.#offset = this.#wav.existingSeconds
 
-    const memory = this.o.memoryRoot ? await MemoryIndex.load(this.o.memoryRoot, m.clientTag, { excludeMeetingId: m.id }) : MemoryIndex.empty()
-    const names = store.getTranscript(m.id)?.speakerNames ?? {}
-    this.#engine = new PillEngine({
-      model: pillModel,
-      memory,
-      header: `Meeting: ${m.title}. Client: ${m.clientTag}.${m.projectTag ? ` Project: ${m.projectTag}.` : ''} ${this.layout === 'room' ? 'Audio: one room microphone, speakers S1, S2... by diarization.' : `Organizer (M1): ${this.o.ownerName ?? 'the organizer'}.`} Known names: ${Object.entries(names).map(([k, v]) => `${k}=${v}`).join(', ') || 'none'}.`,
-      ...this.o.engine,
-      onPill: (p) => {
-        this.#pills.push(p)
-        try {
-          // Stored on the meeting's time base: after a reconnect, earlier audio comes first.
-          store.saveLivePill(m.id, { ...p, at: p.at + this.#offset * 1000 })
-        } catch (err) {
-          // e.g. the meeting was deleted mid-session: the pill is still shown, not stored.
-          log('warn', 'live.pill_not_saved', { meetingId: m.id, error: (err as Error).name })
-        }
-        this.send({ type: 'pill', pill: p })
-      }
-    })
+    if (!this.#roomRoster) await this.#startPillEngine()
     this.#startedAt = Date.now()
     if (this.#ended) throw new Error('closed during start')
     this.#stt = await stt.open(
@@ -358,7 +346,32 @@ class LiveSession {
     if (this.#ended) throw new Error('closed during start')
     this.#started = true
     this.send({ type: 'ready', meetingId: m.id, startedAt: this.#startedAt })
+    if (this.#roomRoster) this.#announceRoom()
     log('info', 'live.started', { meetingId: m.id, stt: stt.name, model: pillModel.name })
+  }
+
+  async #startPillEngine(): Promise<void> {
+    const { store, pillModel } = this.o
+    const m = this.meeting
+    const memory = this.o.memoryRoot ? await MemoryIndex.load(this.o.memoryRoot, m.clientTag, { excludeMeetingId: m.id }) : MemoryIndex.empty()
+    const names = store.getTranscript(m.id)?.speakerNames ?? {}
+    this.#engine = new PillEngine({
+      model: pillModel,
+      memory,
+      header: `Meeting: ${m.title}. Client: ${m.clientTag}.${m.projectTag ? ` Project: ${m.projectTag}.` : ''} ${this.layout === 'room' ? 'Audio: one room microphone, speakers S1, S2... by diarization.' : `Organizer (M1): ${this.o.ownerName ?? 'the organizer'}.`} Known names: ${Object.entries(names).map(([k, v]) => `${k}=${v}`).join(', ') || 'none'}.`,
+      ...this.o.engine,
+      onPill: (p) => {
+        this.#pills.push(p)
+        try {
+          // Stored on the meeting's time base: after a reconnect, earlier audio comes first.
+          store.saveLivePill(m.id, { ...p, at: p.at + this.#offset * 1000 })
+        } catch (err) {
+          // e.g. the meeting was deleted mid-session: the pill is still shown, not stored.
+          log('warn', 'live.pill_not_saved', { meetingId: m.id, error: (err as Error).name })
+        }
+        this.send({ type: 'pill', pill: p })
+      }
+    })
   }
 
   #message(data: RawData, isBinary: boolean): void {
@@ -556,7 +569,32 @@ class LiveSession {
   }
 
   #announce(): void {
+    if (this.#roomRoster) {
+      this.#announceRoom()
+      return
+    }
     this.send({ type: 'names', names: this.#voiceNames(), onCamera: this.#onCameraNames() })
+  }
+
+  #announceRoom(): void {
+    const store = this.o.store
+    const out = new Set(store.biometricOptOuts())
+    for (const notice of store.listNotices(this.meeting.id)) {
+      if (notice.biometricConsent === 'refused' || notice.biometricConsent === 'withdrawn') out.add(notice.personId)
+    }
+    const matches = this.#voiceMatches()
+    const voices: RoomVoice[] = [...this.#roomLabels].map((speaker, index) => {
+      const label = `Voice ${index + 1}`
+      const previousMatch = this.#voice.get(speaker)
+      if (previousMatch && out.has(previousMatch.personId)) return { label, state: 'excluded' }
+      const match = matches.get(speaker)
+      if (!match) return { label, state: 'unverified' }
+      return { label, state: 'matched', name: match.name, latest: speaker === this.#lastRoomSpeaker }
+    })
+    const snapshot = JSON.stringify(voices)
+    if (snapshot === this.#sentRoomRoster) return
+    this.#sentRoomRoster = snapshot
+    this.send({ type: 'room-roster', voices })
   }
 
   #recheck(): void {
@@ -565,7 +603,8 @@ class LiveSession {
     try {
       if (!current) throw new Error('meeting deleted')
       authorize({ meeting: current, step: 'stt', location: this.o.stt.location })
-      authorize({ meeting: current, step: 'live-pills', location: this.o.pillModel.location })
+      if (!this.#roomRoster) authorize({ meeting: current, step: 'live-pills', location: this.o.pillModel.location })
+      if (this.#roomRoster) this.#announceRoom()
     } catch {
       this.send({ type: 'error', message: 'the meeting settings no longer allow the live session' })
       void this.end().finally(() => this.ws.close(4005, 'settings changed'))
@@ -590,9 +629,15 @@ class LiveSession {
 
   #utterance(u: LiveUtterance): void {
     if (this.#ended) return
+    this.#segments.push({ speaker: u.speaker, start: u.start + this.#offset, end: u.end + this.#offset, text: u.text })
+    if (this.#roomRoster) {
+      if (this.#roomLabels.size < 64) this.#roomLabels.add(u.speaker)
+      this.#lastRoomSpeaker = u.speaker
+      this.#announceRoom()
+      return
+    }
     const names = { ...(this.o.store.getTranscript(this.meeting.id)?.speakerNames ?? {}), ...this.#voiceNames() }
     const name = u.speaker === MIC_LABEL && this.layout === 'mic-system' ? (this.o.ownerName ?? names[MIC_LABEL]) : names[u.speaker]
-    this.#segments.push({ speaker: u.speaker, start: u.start + this.#offset, end: u.end + this.#offset, text: u.text })
     const at = Date.now() - this.#startedAt
     this.send({ type: 'utterance', at, speaker: u.speaker, name, text: u.text })
     this.#pushEvent({ type: 'utterance', at, speaker: u.speaker, name, text: u.text })

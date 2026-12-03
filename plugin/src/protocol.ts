@@ -1,6 +1,6 @@
 // The panel <-> worker contract, declared once: src/panel.tsx and src/worker.ts both read it.
 import type { MeetingDetail, MeetingRow, MeetingSettings, PersonRow } from './client'
-import type { LivePill } from './live-client'
+import type { LivePill, LiveRoomVoice } from './live-client'
 
 export interface LiveStatus {
   live: boolean
@@ -8,6 +8,8 @@ export interface LiveStatus {
   startedAt?: number
   mode?: 'laptop' | 'room'
   pills: (LivePill & { dismissed?: boolean; useful?: boolean })[]
+  /** Present only after the server sends a privacy-filtered room snapshot. */
+  roomVoices?: LiveRoomVoice[]
   note?: string
 }
 

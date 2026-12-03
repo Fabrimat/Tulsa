@@ -18,10 +18,15 @@ export interface LivePill {
   latencyMs: number
 }
 
+export type LiveRoomVoice =
+  | { label: string; state: 'unverified' | 'excluded' }
+  | { label: string; state: 'matched'; name: string; latest: boolean }
+
 export type LiveServerMessage =
   | { type: 'ready'; meetingId: string; startedAt: number }
   | { type: 'pill'; pill: LivePill }
   | { type: 'utterance'; at: number; speaker: string; name?: string; text: string }
+  | { type: 'room-roster'; voices: LiveRoomVoice[] }
   | { type: 'status'; message: string }
   | { type: 'error'; message: string }
   | { type: 'ended'; segments: number; pills: number; seconds: number }
@@ -76,7 +81,11 @@ export class LiveConnection {
         reject(new Error('Tulsa did not answer in time'))
         ws.close()
       }, opts.timeoutMs ?? 10_000)
-      ws.addEventListener('open', () => ws.send(JSON.stringify({ type: 'hello', token: opts.token, meetingId: opts.meetingId, ...(opts.layout ? { layout: opts.layout } : {}) })))
+      ws.addEventListener('open', () => ws.send(JSON.stringify({
+        type: 'hello', token: opts.token, meetingId: opts.meetingId,
+        ...(opts.layout ? { layout: opts.layout } : {}),
+        ...(opts.layout === 'room' ? { roomRoster: true } : {})
+      })))
       ws.addEventListener('message', (ev) => {
         if (typeof ev.data !== 'string') return
         let msg: LiveServerMessage

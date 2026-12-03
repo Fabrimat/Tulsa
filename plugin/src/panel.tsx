@@ -665,13 +665,14 @@ function LiveCard(props: { detail: MeetingDetail }) {
   const here = l.live && l.meetingId === d.meeting.id
   if (!here && (d.transcript || l.live)) return null
 
+  const roomSelected = read(audioMode) === 'room'
   const pills = l.pills.filter((pill) => !pill.dismissed).reverse()
   return (
     <Card>
       <Stack gap="md">
         <ScoreSection
           title="Live copilot"
-          context={here ? undefined : 'Listen for suggestions during the meeting. Stopping saves the transcript to this meeting.'}
+          context={here ? undefined : 'Stopping saves the transcript to this meeting.'}
         />
         {here ? (
           <Stack gap="sm">
@@ -688,7 +689,9 @@ function LiveCard(props: { detail: MeetingDetail }) {
         ) : (
           <Stack gap="sm">
             <AudioModePicker />
-            {!d.meeting.settings.cloudProcessing ? (
+            {roomSelected ? (
+              <Text muted size="sm">Room mode shows a privacy-filtered roster. With cloud processing off, room mode requires local live transcription on Tulsa.</Text>
+            ) : !d.meeting.settings.cloudProcessing ? (
               <Text muted size="sm">Local only. Tulsa checks whether the configured speech and suggestion providers can run locally.</Text>
             ) : null}
             <Button tone="accent" icon="play" disabled={Boolean(read(busy))} onPress={() => run('Starting live', async () => {
@@ -697,7 +700,7 @@ function LiveCard(props: { detail: MeetingDetail }) {
           </Stack>
         )}
         {l.note && l.meetingId === d.meeting.id ? <Text size="sm">{l.note}</Text> : null}
-        {here ? (
+        {here && l.mode !== 'room' ? (
           <Stack gap="sm">
             <ScoreSection title="Live suggestions" />
             {pills.length ? pills.map((pill) => <LiveSuggestion key={pill.id} pill={pill} />) : (
@@ -705,8 +708,8 @@ function LiveCard(props: { detail: MeetingDetail }) {
             )}
           </Stack>
         ) : null}
-        {here && l.mode === 'room' ? <RoomLiveContext /> : null}
-        {here ? (
+        {here && l.mode === 'room' ? <RoomLiveContext voices={l.roomVoices} /> : null}
+        {here && l.mode !== 'room' ? (
           <ScoreSection
             title="Live transcript"
             context="Live transcript access requires verified participant exclusions. Tulsa saves the transcript when you stop."

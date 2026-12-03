@@ -24,7 +24,9 @@ export const ClientMessage = z.discriminatedUnion('type', [
     token: z.string().min(16).max(512),
     meetingId: z.string().uuid(),
     /** Default mic-system (laptop: mic plus system audio). */
-    layout: z.enum(['mic-system', 'room']).optional()
+    layout: z.enum(['mic-system', 'room']).optional(),
+    /** Request a privacy-filtered roster instead of room utterances and pills. */
+    roomRoster: z.boolean().optional()
   }),
   z.object({ type: z.literal('stop') }),
   z.object({ type: z.literal('dismiss'), pillId: z.string().uuid() }),
@@ -32,10 +34,15 @@ export const ClientMessage = z.discriminatedUnion('type', [
 ])
 export type ClientMessage = z.infer<typeof ClientMessage>
 
+export type RoomVoice =
+  | { label: string; state: 'unverified' | 'excluded' }
+  | { label: string; state: 'matched'; name: string; latest: boolean }
+
 export type ServerMessage =
   | { type: 'ready'; meetingId: string; startedAt: number }
   | { type: 'pill'; pill: Pill }
   | { type: 'utterance'; at: number; speaker: string; name?: string; text: string }
+  | { type: 'room-roster'; voices: RoomVoice[] }
   | { type: 'status'; message: string }
   /** Speaker labels identified so far (voice), and people seen on camera (faces). */
   | { type: 'names'; names: Record<string, string>; onCamera: string[] }

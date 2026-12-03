@@ -48,6 +48,7 @@ const fields = find<HTMLDivElement>('#edit-fields')
 const editTitle = find<HTMLHeadingElement>('#edit-title')
 const save = find<HTMLButtonElement>('#save')
 const confirmation = find<HTMLParagraphElement>('#confirmation')
+const announcement = find<HTMLParagraphElement>('#current-announcement')
 
 for (let size = 2; size <= 32; size++) count.add(new Option(String(size), String(size)))
 count.value = '8'
@@ -181,6 +182,7 @@ function render(): void {
   const status = overlap ? 'Overlapping speech' : 'Speaking'
   const currentText = active.length ? `${status} · ${currentLabel}` : 'No current speaker'
   current.replaceChildren(element('strong', currentText, active.length ? 'signal' : ''))
+  if (announcement.textContent !== currentText) announcement.textContent = currentText
 
   transcript.replaceChildren(...[...recent].reverse().map((turn) => {
     const voice = byId.get(turn.voiceId)

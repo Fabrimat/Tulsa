@@ -188,18 +188,18 @@ describe('plugin worker', () => {
     expect(o.statusBar.at(-1)).toMatchObject({ text: 'Tulsa' })
   })
 
-  it.skipIf(process.platform === 'win32')('dismisses the live suggestion without stopping room capture or reporting a failure on normal stop', async () => {
+  it.skipIf(process.platform === 'win32')('dismisses the live suggestion without stopping laptop capture or reporting a failure on normal stop', async () => {
     const m = app.store.createMeeting({ title: 'Live worker 2', clientTag: 'internal', settings: { cloudProcessing: false } })
     o.settings.set('ffmpegPath', fakeFfmpeg('fake-ffmpeg-pcm.mjs'))
     const before = o.posts.length
-    const started = await o.call('live.start', { meetingId: m.id, mode: 'room' })
-    expect(started).toMatchObject({ live: true, mode: 'room' })
-    expect(o.statusBar.at(-1)?.tooltip).toBe('Live listening: room microphone.')
+    const started = await o.call('live.start', { meetingId: m.id, mode: 'laptop' })
+    expect(started).toMatchObject({ live: true, mode: 'laptop' })
+    expect(o.statusBar.at(-1)?.tooltip).toMatch(/^Live listening: microphone and system audio\./)
     await expect(o.call('live.start', { meetingId: m.id })).rejects.toMatchObject({ code: 'busy' })
     await expect(o.call('recording.start', { meetingId: m.id })).rejects.toMatchObject({ code: 'busy' })
     await until(() => String(o.statusBar.at(-1)?.text).startsWith('Tulsa live: Decision:'))
     expect(String(o.statusBar.at(-1)?.text).length).toBeLessThanOrEqual(64)
-    expect(o.statusBar.at(-1)?.tooltip).toBe('Live listening: room microphone.')
+    expect(o.statusBar.at(-1)?.tooltip).toBe('Live listening: microphone and system audio.')
     const { pills: [pill] } = await o.call<{ pills: { id: string }[] }>('live.status')
     expect(await o.call('live.feedback', { pillId: pill!.id, useful: true }))
       .toMatchObject({ live: true, pills: [{ useful: true }] })
@@ -213,6 +213,23 @@ describe('plugin worker', () => {
     expect(notes.some((n) => /capture stopped/.test(n))).toBe(false)
     expect(o.posts.slice(before).filter((p) => p.topic === 'live.changed').some((p) => 'lines' in p.payload)).toBe(false)
     expect(app.store.getTranscript(m.id)?.segments).toHaveLength(1)
+  })
+
+  it.skipIf(process.platform === 'win32')('shows anonymous room voices while keeping the transcript and suggestions out of Orca', async () => {
+    const meeting = app.store.createMeeting({ title: 'Room worker', clientTag: 'internal', settings: { cloudProcessing: false } })
+    o.settings.set('ffmpegPath', fakeFfmpeg('fake-ffmpeg-pcm.mjs'))
+    const before = o.posts.length
+    const started = await o.call('live.start', { meetingId: meeting.id, mode: 'room' })
+    expect(started).toMatchObject({ live: true, mode: 'room' })
+    await until(() => Boolean(o.posts.slice(before).find((post) => post.topic === 'live.changed' && Array.isArray(post.payload.roomVoices) && post.payload.roomVoices.length)))
+    expect(await o.call('live.status')).toMatchObject({
+      live: true, mode: 'room', pills: [],
+      roomVoices: [{ label: 'Voice 1', state: 'unverified' }]
+    })
+    expect(o.statusBar.at(-1)).toMatchObject({ text: 'Tulsa: live', tooltip: 'Live listening: room microphone.' })
+    expect(await o.call('live.stop')).toMatchObject({ live: false, pills: [] })
+    expect(await o.call('live.status')).not.toHaveProperty('roomVoices', expect.anything())
+    expect(app.store.getTranscript(meeting.id)?.segments).toHaveLength(1)
   })
 })
 
@@ -230,6 +247,8 @@ it('uses the previous suggestion after dismissal and keeps suggestion details ou
     text: 'Tulsa live: Bring the synthetic sample.',
     tooltip: item.tooltip
   })
+
+
 })
 
 describe('Linux window capture', () => {

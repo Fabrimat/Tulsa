@@ -212,7 +212,11 @@ recorded as notified.
 ## Room microphone and room demo
 
 Choose **In the room** in a meeting to capture a single microphone. The
-**Tulsa room demo** panel runs independently with 2–32 synthetic voices. Use
+live roster shows anonymous voice labels and authorized voice matches. It
+withholds transcript excerpts and suggestions while the microphone is live.
+An older Tulsa service can still capture audio without providing the roster.
+
+The **Tulsa room demo** panel runs independently with 2–32 synthetic voices. Use
 **Play stream** to see how turns appear and **Rename** or **Merge** to correct
 the demo roster. Corrections last until you change the voice count or reopen
 the panel. The demo uses no microphone, credentials or meeting records.

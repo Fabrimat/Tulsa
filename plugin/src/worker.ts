@@ -369,8 +369,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       pushLive({ pills: [...liveState.pills, m.pill].slice(-20) })
       await updateStatusBar(orca)
       // No OS notifications (the user, 2026-11-30): they would also show on a shared screen.
+    } else if (m.type === 'room-roster' && liveState.mode === 'room') {
+      pushLive({ roomVoices: m.voices.map((voice) => voice.state === 'matched'
+        ? { label: voice.label, state: voice.state, name: voice.name, latest: voice.latest === true }
+        : { label: voice.label, state: voice.state === 'excluded' ? 'excluded' : 'unverified' }) })
     } else if (m.type === 'ended') {
-      pushLive({ note: `Ended: ${m.segments} segments, ${m.pills} pill(s), ${Math.round(m.seconds / 60)} min.` })
+      pushLive({ note: liveState.mode === 'room' ? 'Room session ended.' : `Ended: ${m.segments} segments, ${m.pills} pill(s), ${Math.round(m.seconds / 60)} min.` })
     } else if (m.type === 'error' || m.type === 'status') {
       pushLive({ note: m.message })
     }
@@ -400,7 +404,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         handlers: {
           onMessage: (m) => {
             // Live utterances carry no verified participant exclusion state.
-            if (m.type === 'utterance') return
+            if (m.type === 'utterance' || (mode === 'room' && m.type === 'pill')) return
             if (pending) pending.push(m)
             else void onLiveMessage(m)
           },
@@ -409,7 +413,7 @@ export default function activate(orca: OrcaWorkerApi): void {
             screen.abort()
             faceFrames.abort()
             live = null
-            pushLive({ live: false })
+            pushLive({ live: false, roomVoices: undefined })
             void updateStatusBar(orca)
             orca.panels.post('meetings.changed', { id: meetingId })
           }
