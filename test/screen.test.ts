@@ -130,7 +130,9 @@ describe('switch changes during a live session', () => {
       await new Promise((r) => ws.once('close', r))
       expect(other.listScreenDescriptions(m.id)).toEqual([])
       expect(push).not.toHaveBeenCalled()
-      expect(other.listProcessing(m.id).map((e) => e.step)).not.toContain('screen-describe')
+      const screen = other.listProcessing(m.id).filter((event) => event.step === 'screen-describe')
+      expect(screen).toHaveLength(1)
+      expect(screen[0]).toMatchObject({ location: 'cloud:openai', detail: 'screen description requested (synthetic), image not kept' })
     } finally {
       push.mockRestore()
       other.close()

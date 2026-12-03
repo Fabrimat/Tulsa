@@ -255,7 +255,6 @@ class LiveSession {
   #screenAuth: Authorization | null = null
   #screenBusy = false
   #screenLastAt = -Infinity
-  #screenCount = 0
   /** Live voice matches: label -> person. Re-checked against current eligibility before every use. */
   readonly #voice = new Map<string, { personId: Id; name: string }>()
   /** People seen on camera: personId -> name. Filtered by current eligibility on every use. */
@@ -463,15 +462,29 @@ class LiveSession {
   #screen(jpeg: Buffer): void {
     const describer = this.o.screen
     if (!describer || !this.#screenAuth || !isJpeg(jpeg)) return
-    // Re-check the switches for every frame: turning screen capture off takes effect at once.
-    const auth = this.#authorizeScreen(describer)
+    const at = Date.now() - this.#startedAt
+    if (this.#screenBusy || at - this.#screenLastAt < SCREEN_MIN_INTERVAL_MS) return
+    let auth: Authorization | null
+    try {
+      auth = this.o.store.withWriteTransaction(() => {
+        const allowed = this.#authorizeScreen(describer)
+        if (allowed) {
+          this.o.store.recordProcessing({
+            meetingId: this.meeting.id, step: 'screen-describe', location: describer.location,
+            detail: `screen description requested (${describer.name}), image not kept`
+          })
+        }
+        return allowed
+      })
+    } catch (err) {
+      log('warn', 'live.screen_start_failed', { meetingId: this.meeting.id, error: (err as Error).name })
+      return
+    }
     if (!auth) {
       this.#screenAuth = null
       this.send({ type: 'status', message: 'screen capture was turned off for this meeting' })
       return
     }
-    const at = Date.now() - this.#startedAt
-    if (this.#screenBusy || at - this.#screenLastAt < SCREEN_MIN_INTERVAL_MS) return
     this.#screenBusy = true
     this.#screenLastAt = at
     const ctrl = new AbortController()
@@ -486,7 +499,6 @@ class LiveSession {
           return true
         })
         if (!saved) return
-        this.#screenCount++
         this.#pushEvent({ type: 'screen', at: Date.now() - this.#startedAt, description: text })
       })
       .catch(() => this.send({ type: 'status', message: 'a screen description failed' }))
@@ -771,9 +783,6 @@ class LiveSession {
     }
     if (this.#faceRuns > 0) {
       store.recordProcessing({ meetingId: m.id, step: 'face-track', location: 'local', detail: `live: ${this.#faceRuns} batch(es) analyzed, frames deleted` })
-    }
-    if (this.#screenCount > 0 && this.o.screen) {
-      store.recordProcessing({ meetingId: m.id, step: 'screen-describe', location: this.o.screen.location, detail: `${this.#screenCount} screen(s) described (${this.o.screen.name}), images not kept` })
     }
     const seconds = Math.round(this.#audioBytes / AUDIO_BYTES_PER_SEC)
     this.send({ type: 'ended', segments: this.#segments.length, pills: this.#pills.length, seconds })

@@ -534,18 +534,12 @@ export class Store {
 
   /** Replaces the meeting's appearances (re-running identification starts over). */
   saveFaceAppearances(meetingId: Id, rows: FaceAppearance[]): void {
-    this.db.exec('BEGIN')
-    try {
+    const replace = () => {
       this.db.prepare('DELETE FROM face_appearances WHERE meeting_id = ?').run(meetingId)
-      const ins = this.db.prepare(
-        'INSERT INTO face_appearances (meeting_id, person_id, track, start_sec, end_sec, score) VALUES (?, ?, ?, ?, ?, ?)'
-      )
-      for (const r of rows) ins.run(meetingId, r.personId, r.track, r.start, r.end, r.score)
-      this.db.exec('COMMIT')
-    } catch (err) {
-      this.db.exec('ROLLBACK')
-      throw err
+      this.addFaceAppearances(meetingId, rows)
     }
+    if (this.db.isTransaction) replace()
+    else this.withWriteTransaction(replace)
   }
 
   /** Live mode: appends a batch's appearances (identified, eligible people only). */
