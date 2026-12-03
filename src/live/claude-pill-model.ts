@@ -58,9 +58,10 @@ export class ClaudePillModel implements PillModel {
     this.name = `claude:${opts.model}`
   }
 
-  async decide(req: PillRequest, signal: AbortSignal): Promise<PillModelResult> {
+  async decide(req: PillRequest, signal: AbortSignal, canDispatch?: () => boolean): Promise<PillModelResult> {
     const { default: SDK } = await import('@anthropic-ai/sdk')
     const { betaZodOutputFormat } = await import('@anthropic-ai/sdk/helpers/beta/zod')
+    if (canDispatch && !canDispatch()) return { decision: { show: false }, latencyMs: 0 }
     const client = this.#client ??= new SDK({ apiKey: this.#apiKey?.reveal(), maxRetries: 0 })
     const started = Date.now()
     const memory = req.memory.map((m) => `- (${untrusted(m.path)}) ${untrusted(m.snippet)}`).join('\n') || '(none)'

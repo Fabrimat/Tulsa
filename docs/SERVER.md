@@ -1,87 +1,108 @@
 # Tulsa server mode on server
 
-`serve-server` runs the API, live audio and streamable HTTP MCP in one Node
-process with one SQLite store. It keeps capture and display on the Orca
-desktop or native mobile client. Tulsa continues to use the same storage,
-meeting switches, processing ledger and adapters. See the [API](API.md).
+The Rust listener keeps the HTTP API, WebSocket admission and routing, role
+authentication, SQLite access, and stateless MCP transport available on one
+Tailscale address. The [client contract](API.md), including the audio framing,
+room observers and admin approval endpoint, is also implemented by the Node
+`serve-server` command.
+
+## Runtime split
+
+- **Rust** handles health and RSS, the role-token and throttling boundary,
+  native meeting lists, creation, partial settings updates and approval
+  transactions. It reserves live rooms and excludes deletion until the live
+  worker drains. It handles MCP lifecycle requests directly.
+- **Node request worker** runs over a private Unix socket for work that needs
+  Tulsa's existing domain logic, including detailed meeting views, media
+  upload and processing, privacy cleanup, report generation, and MCP tool
+  requests. The parent streams uploads and responses. One request worker has
+  the processing slot at a time, including cancellation cleanup.
+- **Node live worker** runs for an active recorder, including finalization.
+  It keeps the existing credentialed provider connections, policy checks,
+  WAV writing, transcript handling, and pill model. The Rust listener gates
+  client connections and observes the worker's events over its private socket.
+- **Native inference and faces** keep their existing process boundaries. Local
+  STT uses a sherpa-onnx child, voice embeddings run serially in short-lived
+  children, and the face analyzer uses its per-job Docker container. The
+  parent listener has no resident speech or model runtime.
+
+SQLite uses the existing file, tables, WAL and foreign keys. A one-shot
+TypeScript initializer applies the existing migrations before Rust listens.
+There is no store import or conversion. The Rust approval updates only the
+proposed item in the requested meeting, clears any approval reference and
+uses the existing note renderer in a separate worker. It never delivers the
+item outside Tulsa.
+
+The live and request workers are intentionally durable only for their own
+jobs. Keeping provider and privacy logic in the established code avoids
+independent policy, ledger and report implementations on the two paths. Local
+batch STT still defaults to 60-second windows in server mode, with independent
+diarized labels across windows.
 
 ## Memory on server
 
-Synthetic five-second room session (alternating sine wave and silence),
-16 kHz PCM at capture pace, sherpa-onnx Whisper Small, fake LLM. No production
-state, credentials, or meeting data. Read process RSS from Linux
-`/proc/<pid>/status`. Figures are snapshots in MiB, rounded. The local model
-was in the API process on the baseline, so its worker thread cannot be
-measured as a separate process.
+The benchmark streams five seconds of synthetic room PCM at capture pace,
+uses local Whisper Small and the fake pill model, and runs an MCP tools/list
+request before capture. It samples Linux process RSS, walking the entire active
+process tree. Shared pages may appear in more than one process's RSS. These
+are snapshots with a short input, rather than a bound on peak memory.
 
-| Phase | Baseline API | Baseline MCP | Server API + MCP | Server local STT child |
-| --- | ---: | ---: | ---: | ---: |
-| Idle after startup | 98 | 100 | 83 | 0 |
-| During live capture | 693 | 100 | 100 | 481 |
-| Immediately after stop | 905 | 100 | 100 | 857 |
-| 17 seconds after stop | 905 | 100 | 85 | 0 |
+| Phase | Node listener (MiB) | Node STT child (MiB) | Rust listener (MiB) | Rust's Node worker (MiB) | Rust's STT child (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Idle after startup | 83 | 0 | 7 | 0 | 0 |
+| During live capture | 101 | 729 | 8 | 86 | 844 |
+| Immediately after stop | 101 | 870 | 7 | 0 | 0 |
+| 17 seconds after stop | 85 | 0 | 7 | 0 | 0 |
 
-Baseline was branch `feat/default-providers` at `15ebaf0`, using separate API
-and HTTP MCP processes. The combined run includes a successful MCP tool list
-before capture (93 MiB RSS after that request). The synthetic input exercises model inference and audio
-persistence. An empty transcript is expected from this input.
+The Rust run observed 92 MiB in the transient MCP tool-list worker and 83 MiB
+in the fake report worker. One second after the report, only the roughly
+7 MiB Rust listener remained. During capture, observed total RSS was about
+830 MiB for Node and 938 MiB for Rust, with differences in when Whisper
+allocated its working memory. Keeping a separate live Node process costs
+additional RSS while the meeting is active and releases it on finalization.
 
-Keep Node 24. Sharing the API and MCP saves the second process at rest,
-while moving native inference out of the parent releases the large
-post-meeting allocation. Node still has roughly an 83 MiB floor with the Tulsa
-routes and store. A few tens of MiB is below the measured footprint of this
-implementation. Changing runtimes would require porting the store, live
-protocol and authorization paths to save part of that remaining fixed cost.
-We use SQLite's existing WAL mode and default page cache. Upload bodies
-already stream to disk. Server mode reads local batch STT in 60-second windows
-by default. Local diarization resets its speaker labels between windows, so the same person
-can have multiple labels across a long recording. The organizer's mic
-retains its fixed label. Individual cloud providers may buffer recognition
-input. Claude and the MCP HTTP SDK load on first use. Voice embeddings run
-serially in a child per extraction with a 15-second deadline. The face
-analyzer continues to run per job.
+The unit uses `MemoryMax=2304M` for the listener and its children. The limit
+leaves room for an active live model and an independent request worker.
+Docker-managed face containers have their own limits outside this cgroup.
+The benchmark does not establish a cgroup memory peak or cover concurrent
+native inference, other model sizes, real devices, or production cloud calls.
 
-The unit uses a 96 MiB V8 old-generation limit and a 1,536 MiB cgroup
-`MemoryMax` for the process and its children. The sum of observed RSS at
-the most memory-intensive sampled point was about 957 MiB with Whisper Small.
-RSS can count shared pages more than once, while cgroup accounting also
-includes other memory such as file cache. Docker-managed face containers
-have their own limit outside the unit cgroup. The sample did not exercise
-long recordings, larger models, concurrent workloads, face tracking, voice
-accuracy, or production cloud calls. A separate synthetic tone smoke test returned a
-512-dimensional voice embedding from the disposable process.
-
-Reproduce the server sample after `pnpm build` on Linux. Ports 18787 and
-18788 are reserved for this local benchmark run.
+Run the shared contract and benchmark from the repository root. The contract
+seeds an existing SQLite file with the Node CLI and uses synthetic data and a
+loopback STT double for both server implementations.
 
 ```sh
-mise exec -- node --max-old-space-size=96 scripts/server-bench.mjs server \
-  ~/.cache/tulsa-models/sherpa-onnx-whisper-small
+mise exec -- pnpm build
+cargo build --manifest-path server-rust/Cargo.toml --release --locked
+mise exec -- node scripts/server-contract.mjs node dist/cli/main.js serve-server
+mise exec -- node scripts/server-contract.mjs server-rust/target/release/tulsa-server
+mise exec -- node scripts/server-bench.mjs rust ~/.cache/tulsa-models/sherpa-onnx-whisper-small
 ```
 
 ## Switch an existing installation
 
-1. During a maintenance window, stop and disable the old `tulsa.service`
-   and `tulsa-mcp.service` before updating the checkout or rebuilding its
-   files. Stop any stdio clients before updating their shared executable.
-   Build the new revision in the normal Tulsa checkout using
-   `mise exec -- pnpm install --frozen-lockfile` and `mise exec -- pnpm build`.
-2. Configure all four distinct role tokens described in [server](DEPLOYMENT.md)
-   in the existing environment file. Keep the current data and memory roots.
-   Without `TULSA_BIND`, server mode resolves the local address with
-   `tailscale ip -4` and binds that address on port 8787. It fails to start if
-   address discovery fails. An explicit `TULSA_BIND` can specify a tailnet or
-   loopback address, with the latter for local testing or a local proxy.
-3. Copy [tulsa-server.service](../packaging/systemd/tulsa-server.service) to
-   `~/.config/systemd/user/`, then reload user units and enable and start
-   `tulsa-server.service`. Run only one Tulsa service with
-   access to the live media directory. Inspect `GET /health` and
-   `systemctl --user show tulsa-server.service -p MemoryCurrent -p MemoryPeak`.
-4. Keep the Orca plugin's API URL pointed to the tailnet port and configure
-   its API and live role tokens. Use the same endpoint for mobile. If a
-   gateway previously connected to port 8788, update it to use the server
-   mode URL ending in `/mcp`, with the MCP role token. Existing stdio MCP
+1. During a maintenance window, stop the old `tulsa-server.service` or the
+   separate `tulsa.service` and `tulsa-mcp.service`. Stop any stdio clients
+   using the same build before replacing it. Back up the current Tulsa data
+   directory using the existing [backup procedure](DEPLOYMENT.md).
+2. In the normal Tulsa checkout, install the pinned Node dependencies, run
+   `mise exec -- pnpm build`, and build the release binary with the Cargo
+   command above. Keep the existing data and memory roots and the four
+   distinct role tokens described in [server](DEPLOYMENT.md). The Rust listener
+   runs Node 24 from PATH supplied by mise. `TULSA_NODE` can select an
+   explicit Node binary.
+3. Disable the old units and copy
+   [tulsa-server-rust.service](../packaging/systemd/tulsa-server-rust.service) to
+   `~/.config/systemd/user/`. Reload user units, then enable and start
+   `tulsa-server-rust.service`. Run only one Tulsa listener against the
+   live media directory. Inspect `GET /health` for main-process RSS and
+   `systemctl --user show tulsa-server-rust.service -p MemoryCurrent -p MemoryPeak`
+   for unit memory.
+4. Keep clients on the same Tailscale address and role tokens. Without
+   `TULSA_BIND`, startup resolves `tailscale ip -4` and uses port 8787. An
+   explicit bind can select a Tailscale IP or loopback for a local proxy or
+   testing. MCP HTTP uses `/mcp` and the MCP token. Existing stdio MCP
    commands remain available.
 
-The unit defaults to one file STT job, one face job and one live session at
-a time. Values in the environment file override the unit's defaults.
+For rollback, stop the Rust unit before starting the Node unit that
+implements the same client contract against the same SQLite file.

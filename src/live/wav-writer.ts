@@ -7,7 +7,9 @@ import { open, stat, type FileHandle } from 'node:fs/promises'
 export class WavWriter {
   #fh: FileHandle | null = null
   #bytes = 0
-  #queue: Promise<unknown> = Promise.resolve()
+  #pendingBytes = 0
+  #pendingWrites = 0
+  #queue: Promise<void> = Promise.resolve()
   /** First write error (disk full, I/O): further writes are skipped, close() still finalizes. */
   error: Error | null = null
 
@@ -46,16 +48,30 @@ export class WavWriter {
 
   write(pcm: Buffer): void {
     const fh = this.#fh
-    if (!fh) return
-    if (this.error) return
-    const at = 44 + this.#bytes
-    this.#bytes += pcm.length
-    // Never leave a rejected promise unhandled: a write error is recorded, not thrown.
-    this.#queue = this.#queue.then(() =>
-      fh.write(pcm, 0, pcm.length, at).catch((err: unknown) => {
-        this.error ??= err as Error
-      })
-    )
+    if (!fh || this.error) throw new Error('WAV writer unavailable')
+    if (!pcm.length) return
+    if (this.#pendingBytes + pcm.length > 1024 * 1024 || this.#pendingWrites >= 256) {
+      throw new Error('WAV write queue full')
+    }
+    this.#pendingBytes += pcm.length
+    this.#pendingWrites++
+    this.#queue = this.#queue.then(async () => {
+      try {
+        if (this.error) return
+        let offset = 0
+        while (offset < pcm.length) {
+          const { bytesWritten } = await fh.write(pcm, offset, pcm.length - offset, 44 + this.#bytes)
+          if (!bytesWritten) throw new Error('WAV write made no progress')
+          this.#bytes += bytesWritten
+          offset += bytesWritten
+        }
+      } catch (err) {
+        this.error = err as Error
+      } finally {
+        this.#pendingBytes -= pcm.length
+        this.#pendingWrites--
+      }
+    })
   }
 
   async close(): Promise<void> {

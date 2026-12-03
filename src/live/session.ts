@@ -29,6 +29,7 @@ import {
 } from './protocol.ts'
 import { firstChannel, type LiveLayout, type LiveUtterance, type StreamingSession, type StreamingStt } from './streaming-stt.ts'
 import type { LiveEvent, Pill } from './types.ts'
+import { sendBounded } from './socket-buffer.ts'
 import { WavWriter } from './wav-writer.ts'
 import type { DiskQuota } from '../util/limits.ts'
 import { AuthThrottle } from '../util/throttle.ts'
@@ -68,7 +69,7 @@ const MAX_FRAME = 64 * 1024
 /** Sockets one address may have open before sending the hello (F16). */
 const MAX_PENDING_PER_ADDRESS = 10
 const MAX_OBSERVERS = 8
-const MAX_OBSERVER_BUFFER = 256 * 1024
+const MAX_CLIENT_BUFFER = 256 * 1024
 /** Screenshots are bigger than audio frames. */
 const MAX_SCREEN_FRAME = 1024 * 1024
 /** At most one screen description per this interval. */
@@ -153,7 +154,7 @@ export class LiveSessions {
       log('warn', 'live.socket_error', { error: err.name })
       ws.terminate()
     })
-    const send = (m: ServerMessage) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(m))
+    const send = (m: ServerMessage) => sendBounded(ws, JSON.stringify(m), MAX_CLIENT_BUFFER)
     const fail = (message: string, code = 4000) => {
       send({ type: 'error', message })
       ws.close(code, message.slice(0, 120))
@@ -236,6 +237,7 @@ export class LiveSessions {
 class LiveSession {
   readonly #observers = new Set<WebSocket>()
   #stt: StreamingSession | null = null
+  #abortedStt: Promise<void> | null = null
   #wav: WavWriter | null = null
   #engine: PillEngine | null = null
   #startedAt = 0
@@ -296,7 +298,7 @@ class LiveSession {
     this.#observers.add(ws)
     ws.once('close', () => this.#observers.delete(ws))
     ws.once('message', () => ws.close(4001, 'observer is read-only'))
-    ws.send(JSON.stringify(state))
+    sendBounded(ws, JSON.stringify(state), MAX_CLIENT_BUFFER)
     return true
   }
 
@@ -306,9 +308,7 @@ class LiveSession {
 
   sendToObservers(message: ServerMessage): void {
     for (const ws of this.#observers) {
-      if (ws.readyState !== ws.OPEN) continue
-      if (ws.bufferedAmount > MAX_OBSERVER_BUFFER) ws.terminate()
-      else ws.send(JSON.stringify(message))
+      sendBounded(ws, JSON.stringify(message), MAX_CLIENT_BUFFER)
     }
   }
 
@@ -324,8 +324,7 @@ class LiveSession {
     const { store, stt, pillModel } = this.o
     const m = this.meeting
     // Every live step is authorized up front; the ledger gets one row per step per session.
-    const sttAuth = authorize({ meeting: m, step: 'stt', location: stt.location })
-    authorize({ meeting: m, step: 'live-pills', location: pillModel.location })
+    this.#authorizeProviders()
 
     if (this.o.screen && m.settings.screenCapture) {
       try {
@@ -360,7 +359,9 @@ class LiveSession {
       memory,
       header: `Meeting: ${m.title}. Client: ${m.clientTag}.${m.projectTag ? ` Project: ${m.projectTag}.` : ''} ${this.layout === 'room' ? 'Audio: one room microphone, speakers S1, S2... by diarization.' : `Organizer (M1): ${this.o.ownerName ?? 'the organizer'}.`} Known names: ${Object.entries(names).map(([k, v]) => `${k}=${v}`).join(', ') || 'none'}.`,
       ...this.o.engine,
+      canDispatch: () => this.#recheck(),
       onPill: (p) => {
+        if (this.#ended) return
         this.#pills.push(p)
         try {
           // Stored on the meeting's time base: after a reconnect, earlier audio comes first.
@@ -375,7 +376,7 @@ class LiveSession {
     this.#startedAt = Date.now()
     if (this.#ended) throw new Error('closed during start')
     this.#stt = await stt.open(
-      sttAuth,
+      this.#authorizeProviders(),
       {
         onUtterance: (u) => this.#utterance(u),
         onError: () => this.send({ type: 'status', message: 'speech-to-text reported an error' })
@@ -383,6 +384,7 @@ class LiveSession {
       { layout: this.layout }
     )
     if (this.#ended) throw new Error('closed during start')
+    this.#authorizeProviders()
     store.recordProcessing({ meetingId: m.id, step: 'stt', location: stt.location, detail: `${stt.name}, live session` })
     this.#statusBefore = store.getMeeting(m.id)?.status ?? null
     store.setMeetingStatus(m.id, 'ingesting')
@@ -403,6 +405,7 @@ class LiveSession {
     this.#durationTimer = setTimeout(() => this.ws.close(4008, 'maximum duration reached'), this.o.maxDurationMs ?? 4 * 3_600_000)
     this.ws.on('message', (data, isBinary) => this.#message(data, isBinary))
     if (this.#ended) throw new Error('closed during start')
+    this.#authorizeProviders()
     this.#started = true
     this.send({ type: 'ready', meetingId: m.id, startedAt: this.#startedAt })
     log('info', 'live.started', { meetingId: m.id, stt: stt.name, model: pillModel.name })
@@ -417,6 +420,7 @@ class LiveSession {
       if (buf[0] === FRAME_FACE) return this.#faceFrame(buf.subarray(1))
       if (buf.length > MAX_FRAME) return void this.ws.close(4013, 'frame too large')
       if (buf[0] !== FRAME_AUDIO) return
+      if (!this.#recheck()) return
       const pcm = buf.subarray(1)
       this.#audioBytes += pcm.length
       // Audio may not outrun real time by much (2x plus a 10 s allowance).
@@ -424,8 +428,14 @@ class LiveSession {
       if (this.#audioBytes > (elapsed * 2 + 10) * AUDIO_BYTES_PER_SEC) return void this.ws.close(4029, 'audio faster than real time')
       // Room: channel 0 is the room microphone; the laptop's second channel is silence.
       const audio = this.layout === 'room' ? firstChannel(pcm) : pcm
-      this.#wav?.write(audio)
-      this.#stt?.send(audio)
+      if (audio.length === 0) return
+      try {
+        this.#wav?.write(audio)
+        this.#stt?.send(audio)
+      } catch {
+        this.send({ type: 'error', message: 'audio sink unavailable or overloaded' })
+        void this.end().finally(() => this.ws.close(4029, 'audio sink unavailable'))
+      }
       return
     }
     let msg: ClientMessage
@@ -606,16 +616,32 @@ class LiveSession {
     this.send({ type: 'names', names: this.#voiceNames(), onCamera: this.#onCameraNames() })
   }
 
-  #recheck(): void {
-    if (this.#ended) return
-    const current = this.o.store.getMeeting(this.meeting.id)
+  #authorizeProviders(): Authorization {
+    const meeting = this.o.store.getMeeting(this.meeting.id)
+    if (!meeting) throw new Error('meeting deleted')
+    authorize({ meeting, step: 'live-pills', location: this.o.pillModel.location })
+    return authorize({ meeting, step: 'stt', location: this.o.stt.location })
+  }
+
+  #abortStt(): void {
+    // close(false) terminates cloud sockets synchronously, discarding queued audio.
+    const stt = this.#stt
+    if (!stt) return
+    this.#stt = null
+    this.#abortedStt = stt.close(false).catch(() => undefined)
+  }
+
+  #recheck(): boolean {
+    if (this.#abortedStt) return false
     try {
-      if (!current) throw new Error('meeting deleted')
-      authorize({ meeting: current, step: 'stt', location: this.o.stt.location })
-      authorize({ meeting: current, step: 'live-pills', location: this.o.pillModel.location })
+      this.#authorizeProviders()
+      return !this.#ended
     } catch {
+      this.#abortStt()
+      if (this.#ended) return false
       this.send({ type: 'error', message: 'the meeting settings no longer allow the live session' })
       void this.end().finally(() => this.ws.close(4005, 'settings changed'))
+      return false
     }
   }
 
@@ -624,7 +650,7 @@ class LiveSession {
    * pills for this session (the transcript keeps going); any other error is logged by name only.
    */
   #pushEvent(e: LiveEvent): void {
-    if (!this.#engine || this.#pillsPaused) return
+    if (this.#ended || !this.#engine || this.#pillsPaused) return
     this.#engine.push(e).catch((err: unknown) => {
       if ((err as Error).name === 'BudgetExceededError') {
         this.#pillsPaused = true
@@ -636,7 +662,7 @@ class LiveSession {
   }
 
   #utterance(u: LiveUtterance): void {
-    if (this.#ended) return
+    if (!this.#started || !this.#stt) return
     const names = { ...(this.o.store.getTranscript(this.meeting.id)?.speakerNames ?? {}), ...this.#voiceNames() }
     const name = u.speaker === MIC_LABEL && this.layout === 'mic-system' ? (this.o.ownerName ?? names[MIC_LABEL]) : names[u.speaker]
     this.#segments.push({ speaker: u.speaker, start: u.start + this.#offset, end: u.end + this.#offset, text: u.text })
@@ -667,20 +693,24 @@ class LiveSession {
     await this.starting.catch(() => undefined)
     if (this.#durationTimer) clearTimeout(this.#durationTimer)
     if (this.#identifyTimer) clearInterval(this.#identifyTimer)
+    if (!this.#started) this.#abortStt()
+    else this.#recheck()
+    // Start the provider close before waiting for biometric work. Keep policy polling until
+    // normal drain finishes so revocation can interrupt a pending final transcript.
+    await (this.#abortedStt ?? this.#stt?.close(true).catch(() => undefined))
+    if (this.#policyTimer) clearInterval(this.#policyTimer)
+    const started = this.#started
+    this.#started = false
     while (this.#identifyBusy) await new Promise((r) => setTimeout(r, 20))
     await this.#dropFaceFrames()
-    if (this.#policyTimer) clearInterval(this.#policyTimer)
-    if (!this.#started) {
+    if (!started) {
       this.#restoreStatus()
-      // Refused or failed before any audio: nothing to finalize but the empty file.
-      await this.#stt?.close().catch(() => undefined)
       await this.#wav?.close().catch(() => undefined)
       if (this.#wav && this.#wav.bytes === 0) await rm(this.#wav.path, { force: true }).catch(() => undefined)
       return
     }
     const { store } = this.o
     const m = this.meeting
-    await this.#stt?.close().catch(() => undefined)
     await this.#wav?.close().catch(() => undefined)
     if (!store.getMeeting(m.id)) return // deleted during the session: nothing to attach to
     if (this.#wav && this.#wav.bytes === 0) await rm(this.#wav.path, { force: true }).catch(() => undefined)

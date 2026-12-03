@@ -74,7 +74,7 @@ export class Store {
     if (!opts.inMemory) mkdirSync(opts.dataDir, { recursive: true, mode: 0o700 })
     this.mediaDir = join(opts.dataDir, 'media')
     this.db = new DatabaseSync(opts.inMemory ? ':memory:' : join(opts.dataDir, 'tulsa.db'))
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
+    this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
     this.#cipher = opts.cipher
     this.#migrate()
   }
@@ -170,22 +170,31 @@ export class Store {
   }
 
   updateSettings(id: Id, settings: Partial<ProcessingSettings>): Meeting {
-    const m = this.getMeeting(id)
-    if (!m) throw new Error(`Meeting ${id} not found`)
-    const next = { ...m.settings, ...settings }
-    // Turning a switch off drops what it produced for this meeting.
-    if (m.settings.faceTracking && !next.faceTracking) {
-      this.db.prepare('DELETE FROM face_appearances WHERE meeting_id = ?').run(id)
-      this.#forgetBiometricIdentity({ meetingId: id, voice: false })
+    // A native client may update another switch through a separate SQLite connection.
+    // Hold the write lock from the read through the privacy cleanup and update.
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const m = this.getMeeting(id)
+      if (!m) throw new Error(`Meeting ${id} not found`)
+      const next = { ...m.settings, ...settings }
+      // Turning a switch off drops what it produced for this meeting.
+      if (m.settings.faceTracking && !next.faceTracking) {
+        this.db.prepare('DELETE FROM face_appearances WHERE meeting_id = ?').run(id)
+        this.#forgetBiometricIdentity({ meetingId: id, voice: false })
+      }
+      if (m.settings.voiceprints && !next.voiceprints) this.#forgetBiometricIdentity({ meetingId: id, face: false })
+      if (m.settings.screenCapture && !next.screenCapture) {
+        this.db.prepare('DELETE FROM screen_descriptions WHERE meeting_id = ?').run(id)
+      }
+      this.db
+        .prepare('UPDATE meetings SET cloud_processing = ?, voiceprints = ?, face_tracking = ?, screen_capture = ? WHERE id = ?')
+        .run(Number(next.cloudProcessing), Number(next.voiceprints), Number(next.faceTracking), Number(next.screenCapture), id)
+      this.db.exec('COMMIT')
+      return { ...m, settings: next }
+    } catch (err) {
+      this.db.exec('ROLLBACK')
+      throw err
     }
-    if (m.settings.voiceprints && !next.voiceprints) this.#forgetBiometricIdentity({ meetingId: id, face: false })
-    if (m.settings.screenCapture && !next.screenCapture) {
-      this.db.prepare('DELETE FROM screen_descriptions WHERE meeting_id = ?').run(id)
-    }
-    this.db
-      .prepare('UPDATE meetings SET cloud_processing = ?, voiceprints = ?, face_tracking = ?, screen_capture = ? WHERE id = ?')
-      .run(Number(next.cloudProcessing), Number(next.voiceprints), Number(next.faceTracking), Number(next.screenCapture), id)
-    return { ...m, settings: next }
   }
 
   /** Deletes a meeting and everything derived from it (transcript, report, items, ledger). */
@@ -483,9 +492,10 @@ export class Store {
     if (r.approval_ref_issued_at) throw new Error('Action item was already surfaced; its approval reference was issued then')
     const approvalRef = `tar_${randomBytes(24).toString('base64url')}`
     const at = nowIso()
-    this.db
-      .prepare('UPDATE action_items SET proposal_ref = ?, approval_ref_hash = ?, approval_ref_issued_at = ?, updated_at = ? WHERE id = ?')
+    const updated = this.db
+      .prepare("UPDATE action_items SET proposal_ref = ?, approval_ref_hash = ?, approval_ref_issued_at = ?, updated_at = ? WHERE id = ? AND status = 'proposed' AND approval_ref_issued_at IS NULL")
       .run(surfacedAt, hashRef(approvalRef), at, at, id)
+    if (Number(updated.changes) !== 1) throw new Error('Action item is no longer available to surface')
     return { item: { ...item, proposalRef: surfacedAt, updatedAt: at }, approvalRef }
   }
 

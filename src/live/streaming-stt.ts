@@ -1,4 +1,5 @@
 import WebSocket from 'ws'
+import { sendBounded, sendSttAudio } from './socket-buffer.ts'
 import { requireStep, type Authorization } from '../privacy/policy.ts'
 import { MIC_LABEL } from '../stt/provider.ts'
 import type { Secret } from '../util/secret.ts'
@@ -19,8 +20,8 @@ export interface StreamingSession {
    * 1 channel (the room microphone) with `room`.
    */
   send(pcm: Buffer): void
-  /** Flushes, waits for the last results, closes. */
-  close(): Promise<void>
+  /** By default flushes and waits for final results. Pass false when processing is revoked. */
+  close(flush?: boolean): Promise<void>
 }
 
 export interface StreamingStt {
@@ -78,11 +79,12 @@ export class UtteranceBuilder {
     if (msg.is_final) {
       const alt = msg.channel?.alternatives?.[0]
       const text = (alt?.transcript ?? '').trim()
-      if (text) {
+      if (text && (ch === 0 || ch === 1)) {
         const cur = this.#open.get(ch) ?? { words: [], text: [] }
-        cur.words.push(...(alt?.words ?? []))
+        for (const word of alt?.words ?? []) cur.words.push(word)
         cur.text.push(text)
         this.#open.set(ch, cur)
+        if (cur.words.length >= 1024 || cur.text.length >= 64) this.flush(ch)
       }
     }
     if (msg.speech_final) this.flush(ch)
@@ -188,7 +190,7 @@ export class DeepgramStreaming implements StreamingStt {
   ): Promise<StreamingSession> {
     requireStep(auth, 'stt')
     const layout = opts.layout ?? 'mic-system'
-    const ws = new WebSocket(this.url(layout), { headers: { Authorization: `Token ${this.#o.apiKey.reveal()}` } })
+    const ws = new WebSocket(this.url(layout), { maxPayload: 1024 * 1024, headers: { Authorization: `Token ${this.#o.apiKey.reveal()}` } })
     const builder = new UtteranceBuilder(handlers.onUtterance, { room: layout === 'room' })
     await new Promise<void>((resolve, reject) => {
       ws.once('open', () => resolve())
@@ -199,7 +201,7 @@ export class DeepgramStreaming implements StreamingStt {
     ws.on('error', () => handlers.onError(new Error('Deepgram live connection error')))
     let lastAudio = Date.now()
     const keepAlive = setInterval(() => {
-      if (Date.now() - lastAudio > 3000 && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'KeepAlive' }))
+      if (Date.now() - lastAudio > 3000 && ws.readyState === WebSocket.OPEN) sendBounded(ws, JSON.stringify({ type: 'KeepAlive' }), 1024 * 1024)
     }, 4000)
     const closed = new Promise<void>((resolve) => ws.once('close', () => resolve()))
     ws.on('message', (data, isBinary) => {
@@ -220,12 +222,12 @@ export class DeepgramStreaming implements StreamingStt {
     })
     return {
       send(pcm) {
-        if (ws.readyState !== WebSocket.OPEN) return
         lastAudio = Date.now()
-        ws.send(pcm, { binary: true })
+        sendSttAudio(ws, pcm)
       },
-      async close() {
-        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'CloseStream' }))
+      async close(flush = true) {
+        if (!flush) ws.terminate()
+        else sendBounded(ws, JSON.stringify({ type: 'CloseStream' }), 1024 * 1024)
         const timer = setTimeout(() => ws.terminate(), 5000)
         await closed
         clearTimeout(timer)

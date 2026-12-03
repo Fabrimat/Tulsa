@@ -97,8 +97,8 @@ describe('OpenAISttProvider (files)', () => {
 })
 
 describe('OpenAIStreaming (live) against a fake Realtime server', () => {
-  async function fakeRealtime() {
-    const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' })
+  async function fakeRealtime(completionDelay: number | null = 0, compress = false) {
+    const wss = new WebSocketServer({ port: 0, host: '127.0.0.1', perMessageDeflate: compress })
     const sessions: { auth?: string; update?: Record<string, unknown>; appended: number }[] = []
     wss.on('connection', (ws, req) => {
       const s: { auth?: string; update?: Record<string, unknown>; appended: number } = { auth: req.headers.authorization, appended: 0 }
@@ -111,7 +111,8 @@ describe('OpenAIStreaming (live) against a fake Realtime server', () => {
         if (msg.type === 'input_audio_buffer.commit') {
           const id = `item_${sessions.indexOf(s)}_${++item}`
           ws.send(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: id }))
-          ws.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed', item_id: id, content_index: 0, transcript: `turn ${item} on session ${sessions.indexOf(s)}` }))
+          const completed = JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed', item_id: id, content_index: 0, transcript: `turn ${item} on session ${sessions.indexOf(s)}` })
+          if (completionDelay !== null) setTimeout(() => ws.send(completed), completionDelay)
         }
       })
     })
@@ -151,8 +152,36 @@ describe('OpenAIStreaming (live) against a fake Realtime server', () => {
     expect(bySpeaker.S1!.start).toBeCloseTo(3, 1)
   })
 
-  it('room layout: one session, everyone S1 (no live diarization on OpenAI)', async () => {
-    const { wss, sessions, url } = await fakeRealtime()
+  it('releases a stalled final transcript by the drain deadline', async () => {
+    const { wss, url } = await fakeRealtime(null)
+    const s = await new OpenAIStreaming({ apiKey: new Secret('synthetic'), url })
+      .open(sttAuth(), { onUtterance: () => undefined, onError: () => undefined }, { layout: 'room' })
+    try {
+      s.send(Buffer.alloc(RATE * 2, 33))
+      const start = Date.now()
+      await s.close()
+      expect(Date.now() - start).toBeGreaterThanOrEqual(4500)
+      expect(Date.now() - start).toBeLessThan(7000)
+    } finally { wss.close() }
+  }, 8000)
+
+  it('discards audio queued for compression and refuses further sends on abort', async () => {
+    const { wss, url, sessions } = await fakeRealtime(null, true)
+    const s = await new OpenAIStreaming({ apiKey: new Secret('synthetic'), url })
+      .open(sttAuth(), { onUtterance: () => undefined, onError: () => undefined }, { layout: 'room' })
+    try {
+      // Compression runs asynchronously. Queue both messages in the same event-loop turn as abort.
+      s.send(Buffer.alloc(6400, 7))
+      s.send(Buffer.alloc(6400, 8))
+      const closed = s.close(false)
+      expect(() => s.send(Buffer.alloc(6400))).toThrow(/transport unavailable/)
+      await closed
+      expect(sessions[0]?.appended).toBe(0)
+    } finally { wss.close() }
+  })
+
+  it('drains a final room transcription arriving 1.8 seconds after commit', async () => {
+    const { wss, sessions, url } = await fakeRealtime(1800)
     const out: LiveUtterance[] = []
     const s = await new OpenAIStreaming({ apiKey: new Secret('k'), url }).open(sttAuth(), { onUtterance: (u) => out.push(u), onError: () => undefined }, { layout: 'room' })
     // The session sends mono in room mode.
