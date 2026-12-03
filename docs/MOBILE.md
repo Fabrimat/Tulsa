@@ -1,6 +1,6 @@
 # Tulsa for Android
 
-The Compose demo uses synthetic meetings. To build it locally with JDK 21
+The Compose app starts in demo mode with synthetic meetings. To build it locally with JDK 21
 and Android SDK 36, enter `mobile/android` and run
 `./gradlew lintDebug testDebugUnitTest assembleDebug`. Install the debug APK
 from the Android workflow artifact or run
@@ -9,6 +9,25 @@ from the Android workflow artifact or run
 Run `./gradlew recordPaparazziDebug` to render light and dark screenshots
 without an emulator. These are rendering smoke tests and review previews.
 The Android workflow uploads both PNGs.
+
+## Connect to Tulsa
+
+Open Settings and enter the server origin, API token and live token from the
+[Tulsa client API](SERVER.md). An HTTPS origin
+uses normal certificate validation. For an HTTP origin such as
+`http://100.64.0.10:8787`, connect the phone to your tailnet first. The client
+only accepts HTTP for numeric addresses in the Tailscale IPv4 range and
+disables HTTP redirects and proxies. Connection details are encrypted on-device
+using an Android Keystore key. Use **Use demo data** to remove them.
+
+The optional approval token is the server's admin token. It enables the
+confirmed approval of a single proposal in Tulsa. Recording starts after a
+notice confirmation and Android microphone permission, and ends when Tulsa
+leaves the foreground. Session audio is streamed directly as 16 kHz PCM and is
+never saved on the handset. **View live room** starts a read-only subscription.
+The highlighted voice is the latest completed turn. The talk-share rings use
+the measured duration of the turns received since joining. Demo rehearsals use
+synthetic turn events and do not access the microphone.
 
 ## Nothing Phone (4a) integration research
 
