@@ -1,3 +1,4 @@
+import { RoomLiveContext } from './room/live-context'
 // Tulsa sidebar panel: meetings list, details (switches, report, what was processed where),
 // create, upload and report. Every call goes through the worker (panels have no network).
 import {
@@ -582,6 +583,7 @@ function LiveCard(props: { detail: MeetingDetail }) {
             )}
           </Stack>
         ) : null}
+        {here && l.mode === 'room' ? <RoomLiveContext /> : null}
         {here && l.mode !== 'room' && l.lines.length ? (
           <Stack gap="xs">
             <ScoreSection title="Recent transcript" />
