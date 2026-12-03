@@ -55,14 +55,21 @@ export function createDemo(count: number) {
   }
 
   function advance(): void {
-    const first = step % included.length
-    const primary = included[first]!
-    emit(step % 5 === 2 ? [primary, included[(first + 1) % included.length]!] : [primary])
+    const available = room.voices.filter(voice => !voice.excluded)
+    const first = step % available.length
+    const primary = available[first]
+    const next = available[(first + 1) % available.length]
+    if (!primary) return emit([])
+    emit(step % 5 === 2 && next && next !== primary ? [primary, next] : [primary])
   }
 
   // Open mid-meeting with history for every included voice.
   for (const voice of included) emit([voice])
-  for (let index = 0; index < included.length; index += 2) emit([included[index]!])
-  emit([included[0]!, included[Math.min(2, included.length - 1)]!])
+  included.forEach((voice, index) => {
+    if (index % 2 === 0) emit([voice])
+  })
+  const first = included[0]
+  const other = included[Math.min(2, included.length - 1)]
+  if (first && other && first !== other) emit([first, other])
   return { room, advance }
 }
