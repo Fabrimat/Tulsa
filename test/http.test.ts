@@ -9,6 +9,8 @@ import { IngestService } from '../src/ingest/service.ts'
 import { Store } from '../src/store/store.ts'
 import { FakeSttProvider } from '../src/stt/fake.ts'
 import { Secret } from '../src/util/secret.ts'
+import { FakeLlmProvider } from '../src/report/fake.ts'
+import { ReportService } from '../src/report/service.ts'
 
 const TOKEN = 't'.repeat(32)
 let dir: string
@@ -20,7 +22,8 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'tulsa-http-'))
   store = new Store({ dataDir: dir })
   const ingest = new IngestService({ store, stt: new FakeSttProvider() })
-  server = createHttpServer({ store, ingest, token: new Secret(TOKEN) })
+  const report = new ReportService({ store, llm: new FakeLlmProvider() })
+  server = createHttpServer({ store, ingest, report, token: new Secret(TOKEN) })
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 })
@@ -146,7 +149,21 @@ describe('HTTP API', () => {
       createdAt: new Date().toISOString()
     }
     store.saveTranscript(transcript)
-    expect((await get()).participation).toMatchObject({ talkSeconds: 45 })
+    store.saveReport({
+      meetingId: recorded.id,
+      summary: 'Excluded contribution from the saved report.',
+      decisions: [],
+      producedBy: 'fake',
+      createdAt: transcript.createdAt
+    })
+    store.addActionItem({ meetingId: recorded.id, text: 'Excluded contribution from the saved action.' })
+    const unrestricted = await get()
+    expect(unrestricted.participation).toMatchObject({ talkSeconds: 45 })
+    expect(unrestricted).toMatchObject({
+      speakerExposureRestricted: false,
+      report: { summary: 'Excluded contribution from the saved report.' },
+      actionItems: [{ text: 'Excluded contribution from the saved action.' }]
+    })
     store.recordConsent(later.id, excluded.id, 'refused')
     expect(store.getTranscript(recorded.id)?.voiceMatches).toEqual({ S1: retained.id })
     const detail = await get()
@@ -154,12 +171,32 @@ describe('HTTP API', () => {
       speakerExposureRestricted: true,
       transcript: { segments: [transcript.segments[0]], speakerNames: { S1: 'Verified voice' } },
       participation: { durationSeconds: 5, talkSeconds: 5, speakers: [{ speaker: 'S1', share: 1, interruptions: 0 }] },
-      commitments: []
+      commitments: [],
+      report: null,
+      actionItems: []
     })
     expect(JSON.stringify(detail)).not.toMatch(/Excluded contribution|Unlinked contribution|Manual label/)
     store.saveTranscript({ ...transcript, voiceMatches: {} })
     expect(await get()).toMatchObject({ speakerExposureRestricted: true, participation: null, transcript: { segments: [], speakerNames: {} } })
     expect(store.getTranscript(recorded.id)?.segments).toHaveLength(3)
+
+    // The remaining transcript can be fully verified while saved results still quote
+    // the previous transcript. Redacting only when a segment is filtered leaks those results.
+    store.saveTranscript({ ...transcript, segments: [transcript.segments[0]!], voiceMatches: { S1: retained.id } })
+    expect(await get()).toMatchObject({
+      speakerExposureRestricted: true,
+      transcript: { segments: [transcript.segments[0]], speakerNames: { S1: 'Verified voice' } },
+      report: null,
+      actionItems: []
+    })
+    const rewrite = await fetch(`${base}/meetings/${recorded.id}/report`, { method: 'POST', headers: auth })
+    expect(rewrite.status).toBe(409)
+    expect(store.getReport(recorded.id)?.summary).toBe('Excluded contribution from the saved report.')
+    expect(store.listActionItems({ meetingId: recorded.id })).toHaveLength(1)
+
+    const upcoming = store.createMeeting({ title: 'Upcoming', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const upcomingDetail = await fetch(`${base}/meetings/${upcoming.id}`, { headers: auth })
+    expect(await upcomingDetail.json()).toMatchObject({ speakerExposureRestricted: true, brief: null })
   })
 
   it('requires an explicit cloud choice', async () => {

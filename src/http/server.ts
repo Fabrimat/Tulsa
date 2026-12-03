@@ -147,6 +147,14 @@ export function createHttpServer(deps: HttpDeps): Server {
   if (!deps.token || deps.token.reveal().length < 16) throw new Error('The HTTP API needs TULSA_API_TOKEN (16+ chars)')
   const throttle = deps.throttle ?? new AuthThrottle()
 
+  function excludedPeople(notices: ReturnType<Store['listNotices']>): Set<string> {
+    const excluded = new Set(store.biometricOptOuts())
+    for (const notice of notices) {
+      if (notice.biometricConsent === 'refused' || notice.biometricConsent === 'withdrawn') excluded.add(notice.personId)
+    }
+    return excluded
+  }
+
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost')
     const parts = url.pathname.split('/').filter(Boolean)
@@ -189,10 +197,10 @@ export function createHttpServer(deps: HttpDeps): Server {
       if (method === 'GET') {
         const storedTranscript = store.getTranscript(id) ?? null
         const notices = store.listNotices(id)
-        const excluded = new Set(store.biometricOptOuts())
-        for (const notice of notices) {
-          if (notice.biometricConsent === 'refused' || notice.biometricConsent === 'withdrawn') excluded.add(notice.personId)
-        }
+        const excluded = excludedPeople(notices)
+        // Saved results and meeting history have no speaker-level provenance. Even when
+        // every remaining segment is verified, an older report may quote replaced speech.
+        const speakerExposureRestricted = excluded.size > 0
         // Opt-out cleanup erases voice links. Once there is an exclusion, an unlinked
         // label cannot be shown safely, even if it still has a manually supplied name.
         const segments = excluded.size && storedTranscript
@@ -202,7 +210,6 @@ export function createHttpServer(deps: HttpDeps): Server {
             return person && !excluded.has(person)
           })
           : storedTranscript?.segments
-        const speakerExposureRestricted = Boolean(storedTranscript && segments?.length !== storedTranscript.segments.length)
         let transcript = storedTranscript
         if (storedTranscript && segments && excluded.size) {
           const labels = new Set(segments.map(({ speaker }) => speaker))
@@ -222,9 +229,9 @@ export function createHttpServer(deps: HttpDeps): Server {
           // Open items of earlier meetings with this client that this one talks about (proposals only).
           commitments: transcript && !speakerExposureRestricted ? commitmentUpdates(store, id) : [],
           // Before the meeting has a transcript: what's open with this client (store only).
-          brief: transcript ? null : meetingBrief(store, { clientTag: meeting.clientTag, projectTag: meeting.projectTag, excludeMeetingId: id }),
-          report: store.getReport(id) ?? null,
-          actionItems: store.listActionItems({ meetingId: id }),
+          brief: transcript || speakerExposureRestricted ? null : meetingBrief(store, { clientTag: meeting.clientTag, projectTag: meeting.projectTag, excludeMeetingId: id }),
+          report: speakerExposureRestricted ? null : store.getReport(id) ?? null,
+          actionItems: speakerExposureRestricted ? [] : store.listActionItems({ meetingId: id }),
           processing: store.listProcessing(id),
           faceAppearances: store.listFaceAppearances(id),
           notices
@@ -257,7 +264,9 @@ export function createHttpServer(deps: HttpDeps): Server {
       })
     }
     if (sub === 'report' && method === 'POST' && deps.report) {
+      if (excludedPeople(store.listNotices(id)).size) throw new HttpError(409, 'Report unavailable while Tulsa cannot verify participant exclusions')
       const r = await deps.report.generate(id)
+      if (excludedPeople(store.listNotices(id)).size) throw new HttpError(409, 'Report unavailable while Tulsa cannot verify participant exclusions')
       return send(res, 201, { report: r.report, actionItems: r.actionItems, notePath: r.notePath ?? null })
     }
     if (sub === 'voiceprints/identify' && method === 'POST' && deps.voiceprints) {
