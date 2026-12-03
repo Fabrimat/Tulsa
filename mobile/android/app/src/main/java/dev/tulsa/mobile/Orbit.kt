@@ -48,9 +48,11 @@ fun VoiceGlyph(voice: Voice, modifier: Modifier = Modifier) {
             drawCircle(signal, width * .46f, style = Stroke(1.5.dp.toPx()))
         }
         drawCircle(rule, width * .38f, style = Stroke(1.dp.toPx()))
-        drawArc(signal, -90f, voice.share.coerceIn(0, 100) * 3.6f, false,
-            Offset(width * .12f, width * .12f), Size(width * .76f, width * .76f),
-            style = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round))
+        voice.share?.let { share ->
+            drawArc(signal, -90f, share.coerceIn(0, 100) * 3.6f, false,
+                Offset(width * .12f, width * .12f), Size(width * .76f, width * .76f),
+                style = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round))
+        }
         val phase = Math.floorMod(voice.id.hashCode(), 120).toFloat()
         repeat(3) { index ->
             rotate(phase + index * 57f) {
