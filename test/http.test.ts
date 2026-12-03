@@ -167,6 +167,9 @@ describe('HTTP upload layout', () => {
     expect(bad.status).toBe(400)
     const ok = await fetch(`${base}/meetings/${m.id}/upload?filename=a.wav&layout=mic-system`, { method: 'POST', headers: auth, body: Buffer.alloc(16) })
     expect(ok.status).toBe(201)
+    const room = await fetch(`${base}/meetings/${m.id}/upload?filename=b.wav&layout=room`, { method: 'POST', headers: auth, body: Buffer.alloc(16) })
+    expect(room.status).toBe(201)
+    expect(store.getTranscript(m.id)?.layout).toBe('room')
   })
 })
 

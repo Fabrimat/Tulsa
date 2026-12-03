@@ -77,7 +77,12 @@ export function createApp(
   const live = {
     stt:
       config.stt.provider === 'deepgram' && config.stt.deepgramKey
-        ? new DeepgramStreaming({ apiKey: config.stt.deepgramKey, language: config.liveLanguage })
+        ? new DeepgramStreaming({
+            apiKey: config.stt.deepgramKey,
+            language: config.liveLanguage,
+            // Same region as file transcription: https://api.eu.deepgram.com -> wss://api.eu.deepgram.com
+            baseUrl: config.stt.deepgramBaseUrl.replace(/^http/, 'ws')
+          })
         : new FakeStreamingStt(),
     pillModel: createPillModel(config),
     screen: createScreenDescriber(config)

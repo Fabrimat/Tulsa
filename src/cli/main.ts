@@ -12,7 +12,9 @@ Commands:
   serve                                   Start the HTTP API (TULSA_BIND)
   create --title <t> --client <tag> --cloud yes|no [--project <tag>] [--at <iso>]
                                           Create a meeting; prints its id
-  ingest <meeting-id> <file>              Import a .vtt/.srt/.txt transcript or transcribe media
+  ingest <meeting-id> <file> [--layout mixed|mic-system|room]
+                                          Import a .vtt/.srt/.txt transcript or transcribe media
+                                          (room: one microphone in the room, everyone diarized)
   show <meeting-id>                       Print a meeting as JSON
   list [--client <tag>]                   List meetings
   report <meeting-id>                     Write report, action items and memory note
@@ -69,6 +71,7 @@ async function main(argv: string[]): Promise<number> {
       'budget-usd': { type: 'string' },
       repeat: { type: 'string' },
       filter: { type: 'string' },
+      layout: { type: 'string' },
       effort: { type: 'string' },
       'min-interval-sec': { type: 'string' },
       'max-per-hour': { type: 'string' },
@@ -150,8 +153,11 @@ async function main(argv: string[]): Promise<number> {
       }
       case 'ingest': {
         const [id, file] = positionals
-        if (!id || !file) throw new Error('usage: tulsa ingest <meeting-id> <file>')
-        const t = await app.ingest.ingestUpload(id, basename(file), createReadStream(file))
+        if (!id || !file) throw new Error('usage: tulsa ingest <meeting-id> <file> [--layout mixed|mic-system|room]')
+        const { CHANNEL_LAYOUTS } = await import('../stt/provider.ts')
+        const layout = values.layout ?? 'mixed'
+        if (!(CHANNEL_LAYOUTS as readonly string[]).includes(layout)) throw new Error('--layout must be mixed, mic-system or room')
+        const t = await app.ingest.ingestUpload(id, basename(file), createReadStream(file), { layout: layout as 'mixed' | 'mic-system' | 'room' })
         console.log(JSON.stringify({ producedBy: t.producedBy, segments: t.segments.length, speakerNames: t.speakerNames }))
         return 0
       }

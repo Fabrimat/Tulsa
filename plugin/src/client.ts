@@ -175,7 +175,7 @@ export class TulsaClient {
   async upload(
     id: string,
     path: string,
-    opts: { layout?: 'mic-system' } = {}
+    opts: { layout?: 'mixed' | 'mic-system' | 'room' } = {}
   ): Promise<{ producedBy: string; segments: number }> {
     const info = await stat(path)
     if (!info.isFile()) throw new Error('Not a file')

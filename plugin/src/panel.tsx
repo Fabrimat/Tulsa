@@ -49,6 +49,8 @@ const enrollPerson = atom('enrollPerson', '')
 const urlDraft = atom('urlDraft', '')
 const tokenDraft = atom('tokenDraft', '')
 const liveTokenDraft = atom('liveTokenDraft', '')
+/** laptop: online call (mic + system audio). room: in-person meeting, one microphone. */
+const audioMode = atom<'laptop' | 'room'>('audioMode', 'laptop')
 const titleDraft = atom('titleDraft', '')
 const clientDraft = atom('clientDraft', 'internal')
 /** Cloud processing has no default: the person must pick one. */
@@ -445,8 +447,9 @@ function LiveCard(props: { detail: MeetingDetail }) {
   if (!here && (d.transcript || l.live)) return null
   const s = d.meeting.settings
   return (
-    <Card title="Live copilot" description="Listens to this meeting (your mic and the system audio), transcribes it on Tulsa and shows short pills here. The session becomes this meeting's transcript when you stop.">
+    <Card title="Live copilot" description="Listens to this meeting (your mic and the system audio, or one room microphone), transcribes it on Tulsa and shows short pills here. The session becomes this meeting's transcript when you stop.">
       <Stack gap="sm">
+        <AudioModePicker />
         {!s.cloudProcessing ? (
           <Callout tone="warning" title="Cloud processing is off">Live listening uses cloud speech-to-text and Claude: turn cloud processing on for this meeting first.</Callout>
         ) : null}
@@ -467,7 +470,7 @@ function LiveCard(props: { detail: MeetingDetail }) {
           </Button>
         ) : (
           <Button tone="accent" icon="play" disabled={!s.cloudProcessing} onPress={() => run('Starting live', async () => {
-            set(liveState, await plugin.request('live.start', { meetingId: d.meeting.id }, { timeoutMs: 30000 }))
+            set(liveState, await plugin.request('live.start', { meetingId: d.meeting.id, mode: read(audioMode) }, { timeoutMs: 30000 }))
           })}>
             Start live
           </Button>
@@ -508,8 +511,9 @@ function RecordCard(props: { detail: MeetingDetail }) {
   const elsewhere = r.recording && !here
   const notified = (d.notices ?? []).filter((n) => n.notifiedAt).length
   return (
-    <Card title="Record on this computer" description="Your microphone and the system audio (the other participants) as two channels. Uploaded to Tulsa when you stop.">
+    <Card title="Record on this computer" description="Online call: your microphone and the system audio (the other participants) as two channels. In person: one room microphone, voices told apart by Tulsa. Uploaded when you stop.">
       <Stack gap="sm">
+        <AudioModePicker />
         {notified === 0 ? (
           <Callout tone="warning" title="Nobody is recorded as notified">
             Tell participants first: the notice text is available from Tulsa (participant_notice).
@@ -546,7 +550,7 @@ function RecordCard(props: { detail: MeetingDetail }) {
             disabled={elsewhere}
             onPress={() =>
               run('Starting the recording', async () => {
-                set(recording, await plugin.request('recording.start', { meetingId: d.meeting.id }))
+                set(recording, await plugin.request('recording.start', { meetingId: d.meeting.id, mode: read(audioMode) }))
               })
             }
           >
@@ -558,6 +562,21 @@ function RecordCard(props: { detail: MeetingDetail }) {
         </Text>
       </Stack>
     </Card>
+  )
+}
+
+/** Online call (mic + system audio) or in-person meeting (one room microphone). */
+function AudioModePicker() {
+  return (
+    <Select
+      label="Audio"
+      value={read(audioMode)}
+      options={[
+        { value: 'laptop', label: 'Online call: my mic + system audio' },
+        { value: 'room', label: 'In the room: one microphone for everyone' }
+      ]}
+      onChange={(v) => set(audioMode, v === 'room' ? 'room' : 'laptop')}
+    />
   )
 }
 
