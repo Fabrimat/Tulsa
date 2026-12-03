@@ -113,6 +113,7 @@ function editVoice(voice: Voice, operation: 'rename' | 'merge'): void {
 function labeledIcon(kind: Parameters<typeof icon>[0], label: string) {
   const item = element('span', '', 'badge')
   item.append(icon(kind))
+  item.setAttribute('role', 'img')
   item.title = label
   item.setAttribute('aria-label', label)
   return item
@@ -137,6 +138,7 @@ function createRow(voice: Voice) {
   const metrics = element('div', '', 'metrics')
   const share = element('span', '', 'ring')
   const pct = element('b')
+  share.setAttribute('role', 'img')
   share.append(pct)
   const turns = labeledIcon('turn', 'Turns')
   const overlaps = labeledIcon('overlap', 'Overlapping turns')
@@ -201,7 +203,7 @@ function render(): void {
     const part = demo.room.part(voice.id)
     const percent = duration ? Math.round((part?.seconds ?? 0) * 100 / duration) : 0
     nodes.status.textContent = speaking ? 'Speaking' : ''
-    nodes.note.textContent = `${voice.confidence}% ID confidence${voice.uncertain ? ' · uncertain' : ''}`
+    nodes.note.textContent = voice.manualName ? 'Named manually' : `${voice.confidence}% ID confidence${voice.uncertain ? ' · uncertain' : ''}`
     nodes.pct.textContent = `${percent}%`
     nodes.share.style.setProperty('--share', `${percent}%`)
     nodes.share.title = nodes.share.ariaLabel = `${percent}% talk share`

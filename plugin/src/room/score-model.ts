@@ -2,6 +2,7 @@ export interface Voice {
   id: string
   name: string
   confidence?: number
+  manualName?: boolean
   uncertain?: boolean
   excluded?: boolean
 }
@@ -32,13 +33,18 @@ function emptyPart(): VoicePart {
 export class RoomScore {
   readonly voices: Voice[]
   readonly #aliases = new Map<string, string>()
+  readonly #overlapGroups = new Map<string, number>()
+  readonly #anonymous = new Map<string, string>()
   #parts = new Map<string, VoicePart>()
   #recent: Turn[] = []
   #latest = new Map<string, Turn>()
   #active: string[] = []
 
   constructor(voices: Voice[]) {
-    this.voices = voices.map((voice) => ({ ...voice }))
+    this.voices = voices.map((voice, index) => {
+      this.#anonymous.set(voice.id, `Voice ${index + 1}`)
+      return { ...voice }
+    })
   }
 
   get recent(): readonly Turn[] {
@@ -71,6 +77,10 @@ export class RoomScore {
       .filter((turn) => this.#included(turn.voiceId))
     if (turns.length && !accepted.length) return
     const overlapping = new Set(accepted.map(turn => turn.voiceId)).size > 1
+    if (overlapping) {
+      const group = JSON.stringify(accepted.map(turn => turn.voiceId).sort())
+      this.#overlapGroups.set(group, (this.#overlapGroups.get(group) ?? 0) + 1)
+    }
     for (const turn of accepted) {
       this.#latest.set(turn.voiceId, turn)
       const part = this.#parts.get(turn.voiceId) ?? emptyPart()
@@ -85,14 +95,36 @@ export class RoomScore {
     this.#active = [...new Set(accepted.map((turn) => turn.voiceId))]
   }
 
+  // Corrections can make an apparent overlap a single voice or a private turn.
+  #rebuildOverlaps(): void {
+    for (const part of this.#parts.values()) part.overlaps = 0
+    const groups = [...this.#overlapGroups]
+    this.#overlapGroups.clear()
+    for (const [encoded, count] of groups) {
+      const ids: string[] = JSON.parse(encoded)
+      const visible = ids.map(id => this.#resolve(id)).filter(id => this.#included(id))
+      if (new Set(visible).size < 2) continue
+      const group = JSON.stringify(visible.sort())
+      this.#overlapGroups.set(group, (this.#overlapGroups.get(group) ?? 0) + count)
+      for (const id of visible) {
+        const part = this.#parts.get(id)
+        if (part) part.overlaps += count
+      }
+    }
+  }
+
   exclude(id: string): void {
     const voice = this.#included(id)
     if (!voice) return
     voice.excluded = true
-    voice.name = `Voice ${Number(id) + 1}`
+    voice.name = this.#anonymous.get(id) ?? 'Excluded voice'
+    delete voice.confidence
+    delete voice.manualName
+    delete voice.uncertain
     this.#recent = this.#recent.filter(turn => turn.voiceId !== id)
     this.#active = this.#active.filter(active => active !== id)
     this.#parts.delete(id)
+    this.#rebuildOverlaps()
     this.#latest.delete(id)
   }
 
@@ -102,6 +134,8 @@ export class RoomScore {
     if (!voice || !name) return false
     voice.name = name
     voice.uncertain = false
+    voice.manualName = true
+    delete voice.confidence
     return true
   }
 
@@ -134,6 +168,7 @@ export class RoomScore {
       this.#parts.set(targetId, into)
       this.#parts.delete(sourceId)
     }
+    this.#rebuildOverlaps()
     this.#latest.delete(sourceId)
     return true
   }

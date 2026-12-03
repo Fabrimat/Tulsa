@@ -59,5 +59,17 @@ it('withholds excluded metrics and annotations after playback and label correcti
   room.receive([{ id: 'next', voiceId: 'v', seconds: 5, text: 'Hidden' }])
   expect(room.part('m')).toBeUndefined()
   expect(room.latest('m')).toBeUndefined()
+  expect(room.voices.find(voice => voice.id === 'm')?.name).toBe('Voice 1')
   expect(room.recent).toEqual([])
+})
+
+it('removes overlap evidence from remaining voices after an alias is excluded', () => {
+  const room = fixture()
+  room.receive([
+    { id: 'm', voiceId: 'm', seconds: 1, text: 'Public' },
+    { id: 'v', voiceId: 'v', seconds: 1, text: 'Private' }
+  ])
+  room.merge('v', 'n')
+  room.exclude('n')
+  expect(room.part('m')?.overlaps).toBe(0)
 })
