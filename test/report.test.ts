@@ -116,6 +116,25 @@ describe('ReportService', () => {
     expect(readdirSync(memRoot)).toEqual([])
   })
 
+  it('withholds the generated result after withdrawal during the final proposal', async () => {
+    const { store, m } = setup()
+    const person = store.createPerson('Synthetic participant')
+    const fake = new FakeActionItemSink()
+    const sink = {
+      name: fake.name,
+      propose: async (...args: Parameters<FakeActionItemSink['propose']>) => {
+        const ref = await fake.propose(...args)
+        if (fake.proposed.length === store.listActionItems({ meetingId: m.id }).length) {
+          store.recordConsent(m.id, person.id, 'withdrawn')
+        }
+        return ref
+      }
+    }
+    const svc = new ReportService({ store, llm: new FakeLlmProvider(), sink })
+    await expect(svc.generate(m.id)).rejects.toMatchObject({ status: 409 })
+    expect(fake.proposed.length).toBeGreaterThan(0)
+  })
+
   it('refuses a cloud LLM when cloud processing is off, before calling it', async () => {
     const { store, m } = setup(false)
     let called = false

@@ -113,6 +113,7 @@ export class ReportService {
       note: Boolean(notePath),
       ms: Date.now() - started
     })
+    this.#requireOutputAllowed(meetingId)
     return { report, actionItems: store.listActionItems({ meetingId }), notePath, proposed }
   }
 
