@@ -33,7 +33,7 @@ export interface ActionItemRow {
   text: string
   owner?: string
   due?: string
-  status: string
+  status: 'proposed' | 'approved' | 'rejected' | 'delivered'
   proposalRef?: string
 }
 
@@ -52,7 +52,7 @@ export interface MeetingDetail {
   report: { summary: string; decisions: { text: string }[] } | null
   actionItems: ActionItemRow[]
   processing: ProcessingRow[]
-  transcript: { segments: { speaker: string }[]; speakerNames?: Record<string, string>; producedBy: string } | null
+  transcript: { segments: { speaker: string; start: number; end: number; text: string }[]; speakerNames?: Record<string, string>; producedBy: string } | null
   /** Before the meeting has a transcript: what's open with this client. */
   brief?: {
     recentMeetings: { id: string; title: string; date: string }[]

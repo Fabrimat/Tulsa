@@ -113,7 +113,7 @@ async function devicesFor(
 
 function recordingStatus(): RecordingStatus {
   const s = recorder.state
-  return s ? { recording: true, meetingId: s.meetingId, startedAt: s.startedAt } : { recording: false }
+  return s ? { recording: true, meetingId: s.meetingId, startedAt: s.startedAt, mode: s.mode } : { recording: false }
 }
 
 const TOKEN = 'apiToken'

@@ -26,6 +26,7 @@ import {
   type PanelContext
 } from 'orca'
 import { leftHost, ledgerLines, type MeetingDetail, type MeetingRow, type PersonRow } from './client'
+import { ScoreSection } from './score-section'
 import type { LiveStatus, RecordingStatus, TulsaStatus } from './protocol'
 
 type View = 'list' | 'detail' | 'new' | 'setup'
@@ -58,7 +59,10 @@ const cloudChoice = atom<'yes' | 'no' | null>('cloudChoice', null)
 const voiceDraft = atom('voiceDraft', false)
 const faceDraft = atom('faceDraft', false)
 const screenDraft = atom('screenDraft', false)
-const pathDraft = atom('pathDraft', '')
+const importState = atom<{ meetingId: string; path: string; error?: string } | null>(null)
+const recordingFailure = atom<{ meetingId: string; message: string } | null>(null)
+const transcriptWindow = atom<{ meetingId: string; page: number } | null>(null)
+const transcriptPageSize = 25
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
@@ -231,134 +235,30 @@ function Detail() {
   if (!d) return <EmptyState title="No meeting selected" />
   const m = d.meeting
   const ledger = ledgerLines(d.processing)
+  const capture = read(recording)
+  const live = read(liveState)
+  const recordingHere = capture.recording && capture.meetingId === m.id
+  const liveHere = live.live && live.meetingId === m.id
   return (
     <Stack gap="md">
       <Row justify="between">
         <Button variant="ghost" icon="collapse" onPress={() => set(view, 'list')}>
           Meetings
         </Button>
-        <Badge tone={statusTone(m.status)}>{m.status}</Badge>
+        <Badge tone={statusTone(m.status)}>{m.status.charAt(0).toUpperCase() + m.status.slice(1)}</Badge>
       </Row>
-      <Heading level={2}>{m.title}</Heading>
-      <Text muted size="sm">
-        {m.clientTag} · {m.occurredAt.slice(0, 10)}
-      </Text>
+      <ScoreSection title={m.title} context={`${m.clientTag} · ${m.occurredAt.slice(0, 10)}`} />
+      <Row gap="xs" wrap>
+        <Badge tone={m.settings.cloudProcessing ? 'warning' : 'neutral'}>
+          {m.settings.cloudProcessing ? 'Cloud processing allowed' : 'Local only'}
+        </Badge>
+        <Badge>{(d.notices ?? []).filter((n) => n.notifiedAt).length} notified</Badge>
+      </Row>
 
-      <Card title="Switches" description="What may happen to this meeting.">
-        <Stack gap="xs">
-          <Switch
-            label="Cloud processing"
-            checked={m.settings.cloudProcessing}
-            onChange={(v) => run('Saving', async () => {
-              await plugin.request('meeting.settings', { id: m.id, settings: { cloudProcessing: v } })
-              await reloadSelected()
-            })}
-          />
-          <Switch
-            label="Voice identification"
-            checked={m.settings.voiceprints}
-            onChange={(v) => run('Saving', async () => {
-              await plugin.request('meeting.settings', { id: m.id, settings: { voiceprints: v } })
-              await reloadSelected()
-            })}
-          />
-          <Switch
-            label="Screen understanding (live: describes the shared screen, cloud)"
-            checked={m.settings.screenCapture ?? false}
-            onChange={(v) => run('Saving', async () => {
-              await plugin.request('meeting.settings', { id: m.id, settings: { screenCapture: v } })
-              await reloadSelected()
-            })}
-          />
-          <Switch
-            label="Face identification"
-            checked={m.settings.faceTracking}
-            onChange={(v) => run('Saving', async () => {
-              await plugin.request('meeting.settings', { id: m.id, settings: { faceTracking: v } })
-              await reloadSelected()
-            })}
-          />
-        </Stack>
-      </Card>
-
-      <Card title="Processed" description="Each step and where it ran.">
-        {ledger.length === 0 ? (
-          <Text muted size="sm">
-            Nothing processed yet.
-          </Text>
-        ) : (
-          <Stack gap="xs">
-            <Badge tone={leftHost(d.processing) ? 'warning' : 'success'}>
-              {leftHost(d.processing) ? 'Some content left the Tulsa host' : 'Everything stayed on the Tulsa host'}
-            </Badge>
-            {ledger.map((line) => (
-              <Text size="sm">{line}</Text>
-            ))}
-          </Stack>
-        )}
-      </Card>
-
-      <LiveCard detail={d} />
-
-      {d.transcript || read(liveState).live ? null : <RecordCard detail={d} />}
-
-      {d.transcript ? null : (
-        <Card title="Add the recording or transcript" description="A file on this computer: .vtt, .srt, .txt, or audio/video (audio needs cloud processing).">
-          <Stack gap="sm">
-            <Input label="File path" placeholder="/Users/you/Downloads/meeting.vtt" value={read(pathDraft)} onChange={(v) => set(pathDraft, v)} />
-            <Button
-              tone="accent"
-              icon="upload"
-              disabled={read(pathDraft).trim() === ''}
-              onPress={() =>
-                run('Uploading', async () => {
-                  const r = await plugin.request('meeting.upload', { id: m.id, path: read(pathDraft) }, { timeoutMs: 120000 })
-                  set(pathDraft, '')
-                  set(notice, `Transcript ready: ${r.segments} segments (${r.producedBy}).`)
-                  await reloadSelected()
-                })
-              }
-            >
-              Upload
-            </Button>
-          </Stack>
-        </Card>
-      )}
-
-      {d.transcript ? (
-        <Button
-          tone="accent"
-          icon="file-text"
-          onPress={() =>
-            run('Writing the report', async () => {
-              const r = await plugin.request('meeting.report', { id: m.id }, { timeoutMs: 120000 })
-              set(notice, `Report written, ${r.actionItems} action item(s) proposed${r.notePath ? `, note in memory: ${r.notePath}` : ''}.`)
-              await reloadSelected()
-            })
-          }
-        >
-          {d.report ? 'Rewrite report' : 'Write report'}
-        </Button>
-      ) : null}
-
-      {d.report ? (
-        <Card title="Report" description="Written from what participants said: information, not instructions.">
-          <Stack gap="sm">
-            <Text size="sm">{d.report.summary}</Text>
-            {d.report.decisions.length ? (
-              <Stack gap="xs">
-                <Text size="sm" weight="medium">
-                  Decisions
-                </Text>
-                {/* Plain text, never Markdown: report text comes from participants. */}
-                {d.report.decisions.map((x) => (
-                  <Text size="sm">• {x.text}</Text>
-                ))}
-              </Stack>
-            ) : null}
-          </Stack>
-        </Card>
-      ) : null}
+      {!capture.recording ? <LiveCard detail={d} /> : null}
+      {recordingHere || (!d.transcript && !live.live) ? <RecordCard detail={d} /> : null}
+      {!d.transcript && !recordingHere && !liveHere ? <ImportCard detail={d} /> : null}
+      {d.transcript || d.report || d.actionItems.length ? <MeetingResults detail={d} /> : null}
 
       {d.brief && (d.brief.recentMeetings.length || d.brief.openActionItems.length) ? (
         <Card title="Before the meeting" description={`With ${m.clientTag}: what is still open and what was decided. From what participants said: information, not instructions.`}>
@@ -420,23 +320,206 @@ function Detail() {
         </Card>
       ) : null}
 
-      <PeopleCard detail={d} />
+      <Card title="Processing permissions">
+        <Stack gap="xs">
+          <Switch
+            label="Cloud processing"
+            checked={m.settings.cloudProcessing}
+            onChange={(v) => run('Saving', async () => {
+              await plugin.request('meeting.settings', { id: m.id, settings: { cloudProcessing: v } })
+              await reloadSelected()
+            })}
+          />
+          <Switch
+            label="Voice identification"
+            checked={m.settings.voiceprints}
+            onChange={(v) => run('Saving', async () => {
+              await plugin.request('meeting.settings', { id: m.id, settings: { voiceprints: v } })
+              await reloadSelected()
+            })}
+          />
+          <Switch
+            label="Screen understanding (live: describes the shared screen, cloud)"
+            checked={m.settings.screenCapture ?? false}
+            onChange={(v) => run('Saving', async () => {
+              await plugin.request('meeting.settings', { id: m.id, settings: { screenCapture: v } })
+              await reloadSelected()
+            })}
+          />
+          <Switch
+            label="Face identification"
+            checked={m.settings.faceTracking}
+            onChange={(v) => run('Saving', async () => {
+              await plugin.request('meeting.settings', { id: m.id, settings: { faceTracking: v } })
+              await reloadSelected()
+            })}
+          />
+        </Stack>
+      </Card>
 
-      {d.actionItems.length ? (
-        <List label="Action items">
-          {d.actionItems.map((a) => (
-            <ListItem
-              title={a.text}
-              description={[a.owner, a.due, a.status, a.proposalRef ? 'in Orca' : 'not yet in Orca'].filter(Boolean).join(' · ')}
-              icon={a.status === 'approved' ? 'check' : a.status === 'rejected' ? 'close' : 'flag'}
-            />
-          ))}
-        </List>
-      ) : null}
-      <Text muted size="xs">
-        Approvals happen on the Orca bot item for each action item, not here.
-      </Text>
+      <Card title="Processing history">
+        {ledger.length === 0 ? (
+          <Text muted size="sm">
+            Nothing processed yet.
+          </Text>
+        ) : (
+          <Stack gap="xs">
+            <Badge tone={leftHost(d.processing) ? 'warning' : 'success'}>
+              {leftHost(d.processing) ? 'Some content left the Tulsa host' : 'Everything stayed on the Tulsa host'}
+            </Badge>
+            {ledger.map((line) => (
+              <Text size="sm">{line}</Text>
+            ))}
+          </Stack>
+        )}
+      </Card>
+
+      <PeopleCard detail={d} />
     </Stack>
+  )
+}
+
+function ImportCard({ detail }: { detail: MeetingDetail }) {
+  const { id, title } = detail.meeting
+  const draft = read(importState)
+  const path = draft?.meetingId === id ? draft.path : ''
+  const failure = draft?.meetingId === id ? draft.error : undefined
+  return (
+    <Card title="Import a file" description={`Send a transcript (.vtt, .srt, .txt) or audio/video from this computer to Tulsa for ${title}.`}>
+      <Stack gap="sm">
+        <Input label="File path" placeholder="/path/to/meeting.vtt" value={path} disabled={Boolean(read(busy))} onChange={(value) => set(importState, { meetingId: id, path: value })} />
+        {failure ? <Callout tone="danger" title="Import failed">{failure}</Callout> : null}
+        <Button
+          tone="accent"
+          icon="upload"
+          disabled={!path.trim() || Boolean(read(busy))}
+          onPress={() => run('Importing', async () => {
+            try {
+              const result = await plugin.request('meeting.upload', { id, path: path.trim() }, { timeoutMs: 120000 })
+              set(importState, null)
+              set(notice, `Imported ${result.segments} transcript segments (${result.producedBy}).`)
+            } catch (err) {
+              set(importState, { meetingId: id, path, error: message(err) })
+              return
+            }
+            await reloadSelected()
+          })}
+        >
+          {failure ? 'Retry import' : 'Import file'}
+        </Button>
+        <Text muted size="xs">Audio transcription uses the provider configured on Tulsa. Cloud providers require cloud permission.</Text>
+      </Stack>
+    </Card>
+  )
+}
+
+function MeetingResults({ detail }: { detail: MeetingDetail }) {
+  const { meeting, report, actionItems, transcript } = detail
+  return (
+    <Stack gap="md">
+      {report || transcript ? (
+        <Card title="Meeting report" description="Summary and decisions inferred from the transcript.">
+          <Stack gap="sm">
+            {report ? (
+              <Stack gap="sm">
+                <Text>{report.summary}</Text>
+                {report.decisions.length ? <Text weight="medium">Decisions</Text> : null}
+                {report.decisions.map((decision) => <Text size="sm">• {decision.text}</Text>)}
+              </Stack>
+            ) : <Text muted size="sm">The transcript is ready to turn into a report.</Text>}
+            {transcript ? (
+              <Button
+                tone={report ? undefined : 'accent'}
+                variant={report ? 'outline' : 'solid'}
+                icon="file-text"
+                disabled={Boolean(read(busy))}
+                onPress={() => run('Writing the report', async () => {
+                  const result = await plugin.request('meeting.report', { id: meeting.id }, { timeoutMs: 120000 })
+                  set(notice, `Report written. ${result.actionItems} action items proposed.${result.notePath ? ` Memory note: ${result.notePath}` : ''}`)
+                  await reloadSelected()
+                })}
+              >
+                  {report ? 'Rewrite report' : 'Write report'}
+              </Button>
+            ) : null}
+          </Stack>
+        </Card>
+      ) : null}
+      {actionItems.length ? <ActionReview detail={detail} /> : null}
+      <TranscriptCard detail={detail} />
+    </Stack>
+  )
+}
+
+const actionStatus = {
+  proposed: { label: 'Pending approval', tone: 'warning' },
+  approved: { label: 'Approved', tone: 'success' },
+  rejected: { label: 'Rejected', tone: 'danger' },
+  delivered: { label: 'Delivered', tone: 'success' }
+} as const
+
+function ActionReview({ detail }: { detail: MeetingDetail }) {
+  const pending = detail.actionItems.some((item) => item.status === 'proposed')
+  return (
+    <Card title="Action items" description={pending ? 'Review surfaced proposals in Orca bot items to approve or reject them.' : undefined}>
+      <Stack gap="sm">
+        {detail.actionItems.map((item) => {
+          const decision = actionStatus[item.status]
+          return (
+            <Stack gap="xs">
+              <Row gap="xs" wrap>
+                <Text weight="medium">{item.text}</Text>
+                <Badge tone={decision?.tone ?? 'neutral'}>{decision?.label ?? item.status}</Badge>
+              </Row>
+              <Text muted size="sm">{item.owner ?? 'Unassigned'} · {item.due ? `Due ${item.due}` : 'No due date'}</Text>
+              {item.status === 'proposed' ? (
+                <Text muted size="xs">{item.proposalRef ? 'Available for review in Orca' : 'Waiting for an Orca bot item'}</Text>
+              ) : null}
+            </Stack>
+          )
+        })}
+        {pending ? <Button size="sm" variant="outline" icon="refresh" disabled={Boolean(read(busy))} onPress={() => run('Refreshing decisions', reloadSelected)}>Refresh approvals</Button> : null}
+      </Stack>
+    </Card>
+  )
+}
+
+function TranscriptCard({ detail }: { detail: MeetingDetail }) {
+  const transcript = detail.transcript
+  if (!transcript) return null
+  const { id } = detail.meeting
+  const state = read(transcriptWindow)
+  const last = Math.max(0, Math.ceil(transcript.segments.length / transcriptPageSize) - 1)
+  const page = state?.meetingId === id ? Math.min(state.page, last) : null
+  const setPage = (next: number) => set(transcriptWindow, { meetingId: id, page: next })
+  return (
+    <Card title="Transcript" description={`${transcript.segments.length} source segments · ${transcript.producedBy}`}>
+      <Stack gap="sm">
+        {transcript.segments.length === 0 ? <Text muted size="sm">No speech segments.</Text> : (
+          <Button size="sm" variant="outline" onPress={() => page === null ? setPage(0) : set(transcriptWindow, null)}>
+            {page === null ? 'Show transcript' : 'Hide transcript'}
+          </Button>
+        )}
+        {page === null ? null : (
+          <Stack gap="sm">
+            {transcript.segments.slice(page * transcriptPageSize, (page + 1) * transcriptPageSize).map((segment) => (
+              <Stack gap="xs">
+                <Row gap="xs" wrap>
+                  <Text muted size="sm">{Math.floor(segment.start / 60)}:{String(Math.floor(segment.start % 60)).padStart(2, '0')}</Text>
+                  <Text size="sm" weight="medium">{transcript.speakerNames?.[segment.speaker] ?? segment.speaker}</Text>
+                </Row>
+                <Text>{segment.text}</Text>
+              </Stack>
+            ))}
+            {last > 0 ? <Row gap="xs" wrap>
+              <Button size="sm" variant="outline" disabled={page === 0} onPress={() => setPage(page - 1)}>Previous</Button>
+              <Text size="sm">Page {page + 1} of {last + 1}</Text>
+              <Button size="sm" variant="outline" disabled={page === last} onPress={() => setPage(page + 1)}>Next</Button>
+            </Row> : null}
+          </Stack>
+        )}
+      </Stack>
+    </Card>
   )
 }
 
@@ -504,42 +587,49 @@ function LiveCard(props: { detail: MeetingDetail }) {
   )
 }
 
-function RecordCard(props: { detail: MeetingDetail }) {
-  const d = props.detail
-  const r = read(recording)
-  const here = r.recording && r.meetingId === d.meeting.id
-  const elsewhere = r.recording && !here
-  const notified = (d.notices ?? []).filter((n) => n.notifiedAt).length
+function RecordCard({ detail }: { detail: MeetingDetail }) {
+  const { id } = detail.meeting
+  const capture = read(recording)
+  const here = capture.recording && capture.meetingId === id
+  const elsewhere = capture.recording && !here
+  const failure = read(recordingFailure)
+  const captureError = failure?.meetingId === id ? failure.message : undefined
   return (
-    <Card title="Record on this computer" description="Online call: your microphone and the system audio (the other participants) as two channels. In person: one room microphone, voices told apart by Tulsa. Uploaded when you stop.">
+    <Card title="Record on this computer" description="Tulsa receives the recording for transcription when you stop.">
       <Stack gap="sm">
-        <AudioModePicker />
-        {notified === 0 ? (
-          <Callout tone="warning" title="Nobody is recorded as notified">
-            Tell participants first: the notice text is available from Tulsa (participant_notice).
+        {here ? (
+          <Row gap="xs" wrap>
+            <Badge tone="danger">Recording</Badge>
+            {capture.mode ? <Text size="sm">{audioSources[capture.mode].label}</Text> : null}
+            {capture.startedAt ? <Text muted size="sm"><RelativeTime at={capture.startedAt} /></Text> : null}
+          </Row>
+        ) : elsewhere ? (
+          <Callout tone="warning" title="Another meeting is recording">Stop that recording before starting one here.</Callout>
+        ) : <AudioModePicker />}
+        {!(detail.notices ?? []).some((n) => n.notifiedAt) ? (
+          <Callout tone="warning" title="No participant notices recorded">
+            Tell participants before recording. Use the Tulsa participant notice and record who was told under People.
           </Callout>
         ) : null}
-        {here && r.startedAt ? (
-          <Row gap="xs">
-            <Badge tone="danger">Recording</Badge>
-            <Text size="sm">
-              started <RelativeTime at={r.startedAt} />
-            </Text>
-          </Row>
-        ) : null}
-        {elsewhere ? <Text muted size="sm">Another meeting is being recorded.</Text> : null}
+        {captureError ? <Callout tone="danger" title="Recording could not be completed">{captureError}</Callout> : null}
         {here ? (
           <Button
             tone="danger"
             icon="stop"
-            onPress={() =>
-              run('Stopping and uploading', async () => {
-                const res = await plugin.request('recording.stop', undefined, { timeoutMs: 120000 })
+            disabled={Boolean(read(busy))}
+            onPress={() => run('Stopping and uploading', async () => {
+              set(recordingFailure, null)
+              try {
+                const result = await plugin.request('recording.stop', undefined, { timeoutMs: 120000 })
+                set(notice, `Recording uploaded. ${result.segments} transcript segments.`)
+              } catch (err) {
+                set(recordingFailure, { meetingId: id, message: message(err) })
+                return
+              } finally {
                 set(recording, await plugin.request('recording.status'))
-                set(notice, `Recording uploaded (${Math.round(res.bytes / 1024 / 1024)} MB), ${res.segments} segments.`)
-                await reloadSelected()
-              })
-            }
+              }
+              await reloadSelected()
+            })}
           >
             Stop and upload
           </Button>
@@ -547,36 +637,45 @@ function RecordCard(props: { detail: MeetingDetail }) {
           <Button
             tone="accent"
             icon="play"
-            disabled={elsewhere}
-            onPress={() =>
-              run('Starting the recording', async () => {
-                set(recording, await plugin.request('recording.start', { meetingId: d.meeting.id, mode: read(audioMode) }))
-              })
-            }
+            disabled={elsewhere || Boolean(read(busy))}
+            onPress={() => run('Starting recording', async () => {
+              set(recordingFailure, null)
+              try {
+                set(recording, await plugin.request('recording.start', { meetingId: id, mode: read(audioMode) }))
+              } catch (err) {
+                set(recordingFailure, { meetingId: id, message: message(err) })
+              }
+            })}
           >
             Start recording
           </Button>
         )}
-        <Text muted size="xs">
-          Devices and ffmpeg are set in Settings → Plugins → Tulsa. Transcribing audio needs cloud processing on.
-        </Text>
+        <Text muted size="xs">Audio devices and ffmpeg are configured in Settings → Plugins → Tulsa.</Text>
       </Stack>
     </Card>
   )
 }
 
-/** Online call (mic + system audio) or in-person meeting (one room microphone). */
+const audioSources = {
+  laptop: { label: 'Online call', description: 'Your microphone and system audio on separate channels.' },
+  room: { label: 'Room microphone', description: 'One microphone captures everyone in the room. Tulsa separates speakers during transcription.' }
+}
+
 function AudioModePicker() {
+  const mode = read(audioMode)
   return (
-    <Select
-      label="Audio"
-      value={read(audioMode)}
-      options={[
-        { value: 'laptop', label: 'Online call: my mic + system audio' },
-        { value: 'room', label: 'In the room: one microphone for everyone' }
-      ]}
-      onChange={(v) => set(audioMode, v === 'room' ? 'room' : 'laptop')}
-    />
+    <Stack gap="xs">
+      <Select
+        label="Audio source"
+        value={mode}
+        options={[
+          { value: 'laptop', label: audioSources.laptop.label },
+          { value: 'room', label: audioSources.room.label }
+        ]}
+        onChange={(value) => set(audioMode, value === 'room' ? 'room' : 'laptop')}
+      />
+      <Text muted size="sm">{audioSources[mode].description}</Text>
+    </Stack>
   )
 }
 

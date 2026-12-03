@@ -14,6 +14,7 @@ export interface LiveStatus {
 
 export interface RecordingStatus {
   recording: boolean
+  mode?: 'laptop' | 'room'
   meetingId?: string
   startedAt?: number
 }
