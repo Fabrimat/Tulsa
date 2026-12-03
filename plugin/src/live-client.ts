@@ -40,7 +40,7 @@ export type LiveServerMessage =
   | { type: 'pills-paused' }
   | { type: 'pill'; pill: LivePill }
   | { type: 'utterance'; at: number; speaker: string; name?: string; text: string }
-  | { type: 'room-roster'; voices: LiveRoomVoice[] }
+  | { type: 'room-roster'; voices: LiveRoomVoice[]; privacyRevision?: string }
   | { type: 'status'; message: string }
   | { type: 'error'; message: string }
   | { type: 'ended'; segments: number; pills: number; seconds: number }
@@ -163,7 +163,7 @@ export class LiveConnection {
     this.#ws.send(frame)
   }
 
-  send(message: { type: 'stop' } | { type: 'dismiss'; pillId: string } | { type: 'feedback'; pillId: string; useful: boolean } | LiveRoomCorrection): void {
+  send(message: { type: 'stop' } | { type: 'dismiss'; pillId: string } | { type: 'feedback'; pillId: string; useful: boolean } | LiveRoomCorrection | { type: 'room-privacy-sync'; revision: string }): void {
     if (!this.#closed) this.#ws.send(JSON.stringify(message))
   }
 

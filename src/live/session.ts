@@ -432,6 +432,7 @@ class LiveSession {
     else if (msg.type === 'dismiss') {
       if (this.o.store.updateLivePill(this.meeting.id, msg.pillId, { dismissed: true })) this.#engine?.dismiss(msg.pillId, Date.now() - this.#startedAt)
     } else if (msg.type === 'feedback') this.o.store.updateLivePill(this.meeting.id, msg.pillId, { useful: msg.useful })
+    else if (msg.type === 'room-privacy-sync') this.#announceRoom(msg.revision)
     else if (this.#roomRoster && this.#publishRoomRoster && (msg.type === 'room-rename' || msg.type === 'room-merge')) {
       const matches = this.#voiceMatches()
       const updated = msg.type === 'room-rename'
@@ -615,7 +616,7 @@ class LiveSession {
     this.send({ type: 'names', names: this.#voiceNames(), onCamera: this.#onCameraNames() })
   }
 
-  #announceRoom(): void {
+  #announceRoom(privacyRevision?: string): void {
     if (!this.#roomRoster || !this.#publishRoomRoster) return
     const store = this.o.store
     const out = new Set(store.biometricOptOuts())
@@ -630,9 +631,9 @@ class LiveSession {
       store.listParticipants(this.meeting.id).every((participant) => participant.personId && matchedPeople.has(participant.personId))
     const voices = this.#roomRoster.snapshot(matches, this.#voice, out, allowExcerpts)
     const snapshot = JSON.stringify(voices)
-    if (snapshot === this.#sentRoomRoster) return
+    if (snapshot === this.#sentRoomRoster && privacyRevision === undefined) return
     this.#sentRoomRoster = snapshot
-    this.send({ type: 'room-roster', voices })
+    this.send({ type: 'room-roster', voices, privacyRevision })
   }
 
   #recheck(): void {

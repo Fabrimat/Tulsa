@@ -1,5 +1,6 @@
 // The plugin's worker: the only part that talks to Tulsa (panels have no network). It runs on the
 // computer with Orca's desktop app, so uploads read local files and stream them to Tulsa.
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -255,13 +256,33 @@ export default function activate(orca: OrcaWorkerApi): void {
     guard(async ({ displayName }) => ({ id: (await (await client(orca)).addPerson(displayName.trim())).id }))
   )
 
+  const pushLive = (patch: Partial<LiveStatus>) => {
+    liveState = { ...liveState, ...patch }
+    orca.panels.post('live.changed', liveState)
+  }
+
+  let pendingRoomPrivacy: string | undefined
+
   orca.panels.handle(
     'notice.record',
     guard(async ({ meetingId, personId, notified, consent }) => {
       const c = await client(orca)
       if (notified) await c.recordNotified(meetingId, personId, notified)
       if (consent) await c.recordConsent(meetingId, personId, consent)
-      return { ok: true as const }
+      if (consent !== 'refused' && consent !== 'withdrawn') return { ok: true as const }
+
+      const revision = randomUUID()
+      orca.panels.post('privacy.changed', { revision })
+      if (liveState.live) {
+        const room = liveState.mode === 'room'
+        pendingRoomPrivacy = room ? revision : undefined
+        pushLive({ pills: [], pillPrivacy: room ? undefined : 'paused', roomVoices: undefined })
+        // A roster already queued on the socket might predate the HTTP write.
+        // Only a snapshot produced in response to this fence can reopen the display.
+        if (room) live?.conn.send({ type: 'room-privacy-sync', revision })
+        await updateStatusBar(orca)
+      }
+      return { ok: true as const, privacyRevision: revision }
     })
   )
 
@@ -364,11 +385,6 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('recording.retry', guard(async ({ meetingId }) => uploadRecording(meetingId)))
 
-  const pushLive = (patch: Partial<LiveStatus>) => {
-    liveState = { ...liveState, ...patch }
-    orca.panels.post('live.changed', liveState)
-  }
-
   const onLiveMessage = async (m: LiveServerMessage) => {
     if (m.type === 'ready' && liveState.mode === 'laptop') {
       pushLive({ pillPrivacy: m.pillPrivacy ?? 'unverified' })
@@ -380,6 +396,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       await updateStatusBar(orca)
       // No OS notifications (the user, 2026-11-30): they would also show on a shared screen.
     } else if (m.type === 'room-roster' && liveState.mode === 'room' && Array.isArray(m.voices)) {
+      if (pendingRoomPrivacy !== undefined && m.privacyRevision !== pendingRoomPrivacy) return
+      pendingRoomPrivacy = undefined
       pushLive({ roomVoices: m.voices.slice(0, 64).filter((voice) => voice && /^Voice [1-9]\d?$/.test(voice.label)).map((voice) => voice.state === 'matched' && typeof voice.name === 'string'
         ? {
           label: voice.label, state: voice.state, name: voice.name.slice(0, 160), latest: voice.latest === true,
@@ -443,6 +461,7 @@ export default function activate(orca: OrcaWorkerApi): void {
             screen.abort()
             faceFrames.abort()
             live = null
+            pendingRoomPrivacy = undefined
             pushLive({ live: false, pills: [], pillPrivacy: undefined, roomVoices: undefined })
             void updateStatusBar(orca)
             orca.panels.post('meetings.changed', { id: meetingId })

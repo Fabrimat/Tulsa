@@ -32,6 +32,7 @@ export const ClientMessage = z.discriminatedUnion('type', [
   z.object({ type: z.literal('stop') }),
   z.object({ type: z.literal('dismiss'), pillId: z.string().uuid() }),
   z.object({ type: z.literal('feedback'), pillId: z.string().uuid(), useful: z.boolean() }),
+  z.object({ type: z.literal('room-privacy-sync'), revision: z.string().uuid() }),
   z.object({ type: z.literal('room-rename'), label: z.string().max(16), name: z.string().trim().min(1).max(80) }),
   z.object({ type: z.literal('room-merge'), from: z.string().max(16), into: z.string().max(16) })
 ])
@@ -42,7 +43,7 @@ export type ServerMessage =
   | { type: 'pills-paused' }
   | { type: 'pill'; pill: Pill }
   | { type: 'utterance'; at: number; speaker: string; name?: string; text: string }
-  | { type: 'room-roster'; voices: RoomVoice[] }
+  | { type: 'room-roster'; voices: RoomVoice[]; privacyRevision?: string }
   | { type: 'status'; message: string }
   /** Speaker labels identified so far (voice), and people seen on camera (faces). */
   | { type: 'names'; names: Record<string, string>; onCamera: string[] }

@@ -1,4 +1,4 @@
-import { RoomLiveContext } from './room/live-context'
+import { clearRoomEdit, RoomLiveContext } from './room/live-context'
 // Tulsa sidebar panel: meetings list, details (switches, report, what was processed where),
 // create, upload and report. Every call goes through the worker (panels have no network).
 import {
@@ -40,6 +40,12 @@ const meetings = atom<MeetingRow[] | null>(null)
 const listState = atom<{ phase: 'idle' | 'loading' | 'ready' | 'failed'; message?: string }>({ phase: 'idle' })
 let listRequest = 0
 const selected = atom<MeetingDetail | null>(null)
+const privacyRefresh = atom<'pending' | 'failed' | null>(null)
+let detailTarget: string | undefined
+let detailRead = 0
+let privacyEpoch = 0
+const observedPrivacyRevisions = new Set<string>()
+let liveRead = 0
 const view = atom<View>('list')
 const busy = atom<string | null>(null)
 const error = atom<string | null>(null)
@@ -119,19 +125,36 @@ async function refreshList(): Promise<void> {
 }
 
 async function loadPeople(): Promise<void> {
-  set(people, (await plugin.request('people.list')).people)
+  const epoch = privacyEpoch
+  const result = await plugin.request('people.list')
+  if (epoch === privacyEpoch) set(people, result.people)
+}
+
+async function readDetail(id: string, withPeople: boolean): Promise<void> {
+  const request = ++detailRead
+  const detail = plugin.request('meeting.get', { id })
+  const roster = withPeople ? plugin.request('people.list') : undefined
+  try {
+    const [result, refreshed] = await Promise.all([detail, roster])
+    if (request !== detailRead) return
+    if (refreshed) set(people, refreshed.people)
+    set(selected, result)
+    set(privacyRefresh, null)
+  } catch (err) {
+    if (request === detailRead) throw err
+  }
 }
 
 async function loadMeeting(id: string): Promise<void> {
-  const detail = await plugin.request('meeting.get', { id })
-  await loadPeople()
-  set(selected, detail)
+  detailTarget = id
+  set(selected, null)
   set(enrollLabel, '')
   set(enrollPerson, '')
   set(newPerson, '')
   set(pendingOptOut, null)
   set(meetingTab, 'overview')
-  set(view, 'detail')
+  await readDetail(id, true)
+  if (read(selected)?.meeting.id === id) set(view, 'detail')
 }
 
 function open(id: string): Promise<void> {
@@ -140,11 +163,55 @@ function open(id: string): Promise<void> {
 
 async function reloadSelected(): Promise<void> {
   const current = read(selected)
-  if (current) set(selected, await plugin.request('meeting.get', { id: current.meeting.id }))
+  if (current) await readDetail(current.meeting.id, false)
+}
+
+async function refreshAfterPrivacyChange(): Promise<void> {
+  const epoch = privacyEpoch
+  set(privacyRefresh, 'pending')
+  try {
+    if (detailTarget) await readDetail(detailTarget, true)
+    else {
+      await loadPeople()
+      if (epoch === privacyEpoch) set(privacyRefresh, null)
+    }
+  } catch {
+    if (epoch === privacyEpoch) set(privacyRefresh, 'failed')
+  }
+}
+
+function invalidatePrivacy(revision?: string): void {
+  if (revision !== undefined) {
+    if (observedPrivacyRevisions.has(revision)) return
+    observedPrivacyRevisions.add(revision)
+  }
+  privacyEpoch++
+  detailRead++
+  liveRead++
+  set(selected, null)
+  set(people, [])
+  set(transcriptWindow, null)
+  set(enrollLabel, '')
+  set(enrollPerson, '')
+  clearRoomEdit()
+  set(pendingOptOut, null)
+  const live = read(liveState)
+  set(liveState, { ...live, roomVoices: undefined, pills: [], pillPrivacy: live.live ? 'paused' : undefined })
+  void refreshAfterPrivacyChange()
+}
+
+async function receiveLive(request: () => Promise<LiveStatus>): Promise<void> {
+  const version = liveRead
+  const result = await request()
+  if (version === liveRead) set(liveState, result)
 }
 
 export function setup(ctx: Pick<PanelContext, 'subscriptions'>): void {
-  ctx.subscriptions.push(plugin.on('live.changed', (s) => set(liveState, s)))
+  ctx.subscriptions.push(plugin.on('live.changed', (s) => {
+    liveRead++
+    set(liveState, s)
+  }))
+  ctx.subscriptions.push(plugin.on('privacy.changed', ({ revision }) => invalidatePrivacy(revision)))
   ctx.subscriptions.push(
     plugin.on('meetings.changed', () => {
       void refreshList()
@@ -157,7 +224,7 @@ async function connect(): Promise<void> {
   await refreshStatus()
   await refreshList()
   set(recording, await plugin.request('recording.status'))
-  set(liveState, await plugin.request('live.status'))
+  await receiveLive(() => plugin.request('live.status'))
 }
 
 function statusTone(s: string): 'neutral' | 'accent' | 'success' | 'warning' | 'danger' {
@@ -311,7 +378,20 @@ function NewMeeting() {
 
 function Detail() {
   const d = read(selected)
-  if (!d) return <EmptyState title="No meeting selected" />
+  if (!d) return (
+    <Stack gap="sm">
+      <Button size="sm" variant="ghost" icon="collapse" onPress={() => navigate('list')}>Meetings</Button>
+      {read(liveState).live && read(liveState).meetingId === detailTarget ? (
+        <Button size="sm" tone="danger" icon="stop" onPress={() => run('Stopping', () =>
+          receiveLive(() => plugin.request('live.stop', undefined, { timeoutMs: 60000 }))
+        )}>Stop live</Button>
+      ) : null}
+      {read(privacyRefresh) === 'failed' ? <Stack gap="xs">
+        <Callout tone="warning" title="Meeting details unavailable">Refresh to load current privacy settings and results.</Callout>
+        <Button size="sm" icon="refresh" onPress={() => refreshAfterPrivacyChange()}>Retry details</Button>
+      </Stack> : <Spinner label="Loading meeting details" />}
+    </Stack>
+  )
   const m = d.meeting
   const ledger = ledgerLines(d.processing)
   const capture = read(recording)
@@ -696,7 +776,7 @@ function LiveCard(props: { detail: MeetingDetail }) {
   const roomSelected = read(audioMode) === 'room'
   const pills = l.pillPrivacy === 'allowed' ? l.pills.filter((pill) => !pill.dismissed).reverse() : []
   const stop = () => run('Stopping', async () => {
-    set(liveState, await plugin.request('live.stop', undefined, { timeoutMs: 60000 }))
+    await receiveLive(() => plugin.request('live.stop', undefined, { timeoutMs: 60000 }))
     await reloadSelected()
   })
   if (here && l.mode === 'room') return (
@@ -712,7 +792,7 @@ function LiveCard(props: { detail: MeetingDetail }) {
         {l.note ? <Text muted size="sm">{l.note}</Text> : null}
         <RoomLiveContext
           voices={l.roomVoices}
-          session={`${l.meetingId}:${l.startedAt}`}
+          session={`${l.meetingId}:${l.startedAt}:${privacyEpoch}`}
           working={Boolean(read(busy))}
           correct={(correction) => run('Correcting room roster', async () => {
             if (l.meetingId && l.startedAt !== undefined) {
@@ -748,7 +828,7 @@ function LiveCard(props: { detail: MeetingDetail }) {
               <Text muted size="sm">Local only. Tulsa checks whether the configured speech and suggestion providers can run locally.</Text>
             ) : null}
             <Button tone="accent" icon="play" disabled={Boolean(read(busy))} onPress={() => run('Starting live', async () => {
-              set(liveState, await plugin.request('live.start', { meetingId: d.meeting.id, mode: read(audioMode) }, { timeoutMs: 30000 }))
+              await receiveLive(() => plugin.request('live.start', { meetingId: d.meeting.id, mode: read(audioMode) }, { timeoutMs: 30000 }))
             })}>Start live</Button>
           </Stack>
         )}
@@ -778,7 +858,7 @@ function LiveCard(props: { detail: MeetingDetail }) {
 
 function LiveSuggestion({ pill }: { pill: LiveStatus['pills'][number] }) {
   const feedback = (useful: boolean) => run('Saving', async () => {
-    set(liveState, await plugin.request('live.feedback', { pillId: pill.id, useful }))
+    await receiveLive(() => plugin.request('live.feedback', { pillId: pill.id, useful }))
   })
   return (
     <Card>
@@ -799,7 +879,7 @@ function LiveSuggestion({ pill }: { pill: LiveStatus['pills'][number] }) {
           <Button size="sm" variant={pill.useful === true ? 'solid' : 'outline'} icon="check" onPress={() => feedback(true)}>Useful</Button>
           <Button size="sm" variant={pill.useful === false ? 'solid' : 'outline'} onPress={() => feedback(false)}>Not useful</Button>
           <Button size="sm" variant="ghost" icon="close" onPress={() => run('Dismissing', async () => {
-            set(liveState, await plugin.request('live.dismiss', { pillId: pill.id }))
+            await receiveLive(() => plugin.request('live.dismiss', { pillId: pill.id }))
           })}>Dismiss</Button>
         </Row>
       </Stack>
@@ -997,13 +1077,8 @@ function PeopleCard(props: { detail: MeetingDetail }) {
                     </Callout>
                     <Row gap="xs" wrap>
                       <Button size="sm" tone="danger" disabled={working} onPress={() => run('Recording opt-out', async () => {
-                        await plugin.request('notice.record', { meetingId: m.id, personId: p.id, consent: consentGiven ? 'withdrawn' : 'refused' })
-                        set(people, read(people).map((person) => person.id === p.id ? { ...person, biometricOptOut: true } : person))
-                        const current = read(selected)
-                        if (current) set(selected, { ...current, speakerExposureRestricted: undefined })
-                        await loadPeople()
-                        await reloadSelected()
-                        set(pendingOptOut, null)
+                        const result = await plugin.request('notice.record', { meetingId: m.id, personId: p.id, consent: consentGiven ? 'withdrawn' : 'refused' })
+                        invalidatePrivacy(result.privacyRevision)
                       })}>Confirm exclusion</Button>
                       <Button size="sm" variant="ghost" disabled={working} onPress={() => set(pendingOptOut, null)}>Cancel</Button>
                     </Row>

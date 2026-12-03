@@ -6,6 +6,10 @@ type MatchedVoice = Extract<LiveRoomVoice, { state: 'matched' }>
 type Correction = { session: string; label: string; kind: 'rename' | 'merge'; value: string }
 const edit = atom<Correction | null>(null)
 
+export function clearRoomEdit(): void {
+  set(edit, null)
+}
+
 function MatchedDetails({ voice }: { voice: MatchedVoice }) {
   return <Stack gap="sm">
     <Row gap="xs" wrap>

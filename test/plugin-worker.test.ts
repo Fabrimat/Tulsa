@@ -233,6 +233,30 @@ describe('plugin worker', () => {
     expect(app.store.getTranscript(meeting.id)?.segments).toHaveLength(1)
   })
 
+  it.skipIf(process.platform === 'win32')('fences the room roster after a cross-meeting refusal until Tulsa answers', async () => {
+    const settings = { cloudProcessing: false }
+    const meeting = app.store.createMeeting({ title: 'Synthetic room fence', clientTag: 'internal', settings })
+    const other = app.store.createMeeting({ title: 'Synthetic room refusal', clientTag: 'internal', settings })
+    const person = app.store.createPerson('Synthetic room participant')
+    o.settings.set('ffmpegPath', fakeFfmpeg('fake-ffmpeg-pcm.mjs'))
+    try {
+      await o.call('live.start', { meetingId: meeting.id, mode: 'room' })
+      await until(() => o.posts.some((post) => post.topic === 'live.changed' && post.payload.meetingId === meeting.id && Array.isArray(post.payload.roomVoices) && post.payload.roomVoices.length > 0))
+      const before = o.posts.length
+      const result = await o.call<{ privacyRevision: string }>('notice.record', {
+        meetingId: other.id, personId: person.id, consent: 'refused'
+      })
+      expect(o.posts[before]).toEqual({ topic: 'privacy.changed', payload: { revision: result.privacyRevision } })
+      expect(o.posts[before + 1]).toMatchObject({ topic: 'live.changed', payload: { live: true, pills: [] } })
+      expect(o.posts[before + 1]?.payload.roomVoices).toBeUndefined()
+      await until(() => o.posts.slice(before + 2).some((post) => post.topic === 'live.changed' && Array.isArray(post.payload.roomVoices)))
+      expect(await o.call('live.status')).toMatchObject({ live: true, roomVoices: [{ label: 'Voice 1', state: 'unverified' }] })
+    } finally {
+      if ((await o.call<{ live: boolean }>('live.status')).live) await o.call('live.stop')
+      app.store.liftBiometricOptOut(person.id)
+    }
+  })
+
   it.skipIf(process.platform === 'win32')('clears cached laptop suggestions after a cross-meeting withdrawal and starts restricted capture without pills', async () => {
     const settings = { cloudProcessing: false }
     const meeting = app.store.createMeeting({ title: 'Synthetic laptop', clientTag: 'internal', settings })

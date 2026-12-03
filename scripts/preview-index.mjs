@@ -218,6 +218,58 @@ assert.match(failedExclusionRefresh.html('light'), /Synthetic hidden summary/)
 await failedExclusionRefresh.press('Consent')
 await failedExclusionRefresh.press('Record withdrawal')
 await failedExclusionRefresh.press('Confirm exclusion')
-assert.match(failedExclusionRefresh.html('light'), /Synthetic roster refresh failure/)
-await failedExclusionRefresh.press('Overview')
+assert.match(failedExclusionRefresh.html('light'), /Meeting details unavailable/)
 assert.doesNotMatch(failedExclusionRefresh.html('light'), /Synthetic hidden|Show transcript|Rewrite report/)
+
+
+// Two mounts share the worker event bus but keep independent selected meetings.
+const revision = 'synthetic-privacy-revision'
+const privateRequest = Promise.withResolvers()
+let excludeAcrossPanels = false
+let failSecondRefresh = true
+let secondReads = 0
+const mounts = []
+const shared = {
+  ...requests,
+  'people.list': () => ({ people: [{ ...people[0], biometricOptOut: excludeAcrossPanels }] }),
+  'meeting.get': ({ id }) => {
+    const initial = {
+      ...requests['meeting.get'](),
+      meeting: rows.find((row) => row.id === id),
+      report: { summary: `Synthetic pre-withdrawal report for ${id}`, decisions: [] },
+      actionItems: [{ text: 'Synthetic pre-withdrawal action', status: 'proposed' }]
+    }
+    if (id === rows[1].id && ++secondReads === 2) return privateRequest.promise.then(() => initial)
+    if (id === rows[1].id && excludeAcrossPanels && failSecondRefresh) throw new Error('Second panel refresh failed')
+    return excludeAcrossPanels
+      ? { ...initial, speakerExposureRestricted: true, report: null, actionItems: [], transcript: null }
+      : initial
+  },
+  'notice.record': async () => {
+    excludeAcrossPanels = true
+    await Promise.all(mounts.map((panel) => panel.emit('privacy.changed', { revision })))
+    return { ok: true, privacyRevision: revision }
+  }
+}
+mounts.push(await createPreview(root, shared), await createPreview(root, shared))
+const [firstMount, secondMount] = mounts
+await firstMount.press(rows[0].title)
+await secondMount.press(rows[1].title)
+assert.match(firstMount.html('light'), new RegExp(`Synthetic pre-withdrawal report for ${rows[0].id}`))
+assert.match(secondMount.html('dark'), new RegExp(`Synthetic pre-withdrawal report for ${rows[1].id}`))
+await secondMount.press('Action items')
+const staleRead = secondMount.press('Refresh approvals')
+await firstMount.press('Consent')
+await firstMount.press('Record withdrawal')
+await firstMount.press('Confirm exclusion')
+await firstMount.press('Overview')
+assert.doesNotMatch(firstMount.html('light'), /Synthetic pre-withdrawal/)
+assert.match(secondMount.html('dark'), /Meeting details unavailable/)
+privateRequest.resolve()
+await staleRead
+assert.match(secondMount.html('dark'), /Meeting details unavailable/)
+assert.doesNotMatch(secondMount.html('dark'), /Synthetic pre-withdrawal/)
+failSecondRefresh = false
+await secondMount.press('Retry details')
+assert.match(secondMount.html('dark'), /Action items are unavailable/)
+assert.doesNotMatch(secondMount.html('dark'), /Synthetic pre-withdrawal/)

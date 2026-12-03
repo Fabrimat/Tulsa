@@ -55,7 +55,7 @@ declare module 'orca' {
     /** What the user did or heard: never sent to anyone by Tulsa. */
     'notice.record': {
       input: { meetingId: string; personId: string; notified?: string; consent?: 'given' | 'refused' | 'withdrawn' }
-      output: { ok: true }
+      output: { ok: true; privacyRevision?: string }
     }
     'biometrics.identify': { input: { meetingId: string; kind: 'voice' | 'face' }; output: { summary: string } }
     'biometrics.enroll': { input: { meetingId: string; kind: 'voice' | 'face'; label: string; personId: string }; output: { ok: true } }
@@ -75,6 +75,7 @@ declare module 'orca' {
     'recording.retry': { input: { meetingId: string }; output: RecordingUpload }
   }
   interface PluginPanelEvents {
+    'privacy.changed': { revision: string }
     /** Something changed in Tulsa through this plugin: panels reload their list. */
     'meetings.changed': { id?: string }
     /** Pills and state changes of the live session. */
