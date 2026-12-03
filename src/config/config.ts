@@ -12,7 +12,7 @@ import { checkBindHost, resolveTokens, type TokenSet } from './tokens.ts'
 /** The functions that call a language model, besides live pills (which have their own keys). */
 export type LlmFunction = 'report' | 'ask' | 'screen'
 
-export type SttProviderName = 'deepgram' | 'openai' | 'elevenlabs' | 'fake'
+export type SttProviderName = 'deepgram' | 'openai' | 'elevenlabs' | 'local' | 'fake'
 
 const EnvSchema = z.object({
   TULSA_DATA_DIR: z.string().optional(),
@@ -24,9 +24,16 @@ const EnvSchema = z.object({
   TULSA_MCP_TOKEN: z.string().optional(),
   TULSA_ADMIN_TOKEN: z.string().optional(),
   TULSA_TEMPLATE_KEY: z.string().optional(),
-  TULSA_STT_PROVIDER: z.enum(['deepgram', 'openai', 'elevenlabs', 'fake']).default('deepgram'),
+  TULSA_STT_PROVIDER: z.enum(['deepgram', 'openai', 'elevenlabs', 'local', 'fake']).default('deepgram'),
   // Live speech-to-text. Unset: the same provider as files.
-  TULSA_LIVE_STT_PROVIDER: z.enum(['deepgram', 'openai', 'elevenlabs', 'fake']).optional(),
+  TULSA_LIVE_STT_PROVIDER: z.enum(['deepgram', 'openai', 'elevenlabs', 'local', 'fake']).optional(),
+  // Local speech-to-text (sherpa-onnx): a Whisper folder, and optionally the diarization models.
+  TULSA_LOCAL_WHISPER_DIR: z.string().optional(),
+  TULSA_LOCAL_SEGMENTATION_MODEL: z.string().optional(),
+  TULSA_LOCAL_EMBEDDING_MODEL: z.string().optional(),
+  TULSA_LOCAL_STT_THREADS: z.coerce.number().int().min(1).max(64).default(4),
+  // Diarization clustering: higher finds fewer speakers. 0.9 found 2 of 2 on the bench (0.5: 6).
+  TULSA_LOCAL_CLUSTER_THRESHOLD: z.coerce.number().min(0.1).max(2).default(0.9),
   ELEVENLABS_API_KEY: z.string().optional(),
   // https://api.eu.residency.elevenlabs.io keeps storage in the EU (an ElevenLabs Enterprise feature).
   ELEVENLABS_BASE_URL: z.string().url().default('https://api.elevenlabs.io'),
@@ -90,6 +97,8 @@ export interface TulsaConfig {
     openaiModel?: string
     openaiLiveModel?: string
     elevenlabs: { apiKey?: Secret; baseUrl: string; zeroRetention: boolean; model?: string; liveModel?: string }
+    /** Local (sherpa-onnx). The embedding model defaults to the voiceprint model. */
+    local: { whisperDir?: string; segmentation?: string; embedding?: string; threads: number; clusterThreshold: number }
   }
   llm: { provider: 'anthropic' | 'openai' | 'fake'; anthropicKey?: Secret; model?: string }
   /** OpenAI: the user's choice for live pills (GPT-6 Luna) and an optional report provider. */
@@ -163,6 +172,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TulsaConfig {
         zeroRetention: e.ELEVENLABS_ZERO_RETENTION === '1',
         model: e.TULSA_ELEVENLABS_STT_MODEL,
         liveModel: e.TULSA_ELEVENLABS_LIVE_MODEL
+      },
+      local: {
+        whisperDir: e.TULSA_LOCAL_WHISPER_DIR ? expandHome(e.TULSA_LOCAL_WHISPER_DIR) : undefined,
+        segmentation: e.TULSA_LOCAL_SEGMENTATION_MODEL ? expandHome(e.TULSA_LOCAL_SEGMENTATION_MODEL) : undefined,
+        embedding: e.TULSA_LOCAL_EMBEDDING_MODEL ? expandHome(e.TULSA_LOCAL_EMBEDDING_MODEL) : e.TULSA_VOICE_MODEL && e.TULSA_VOICE_MODEL !== 'fake' ? expandHome(e.TULSA_VOICE_MODEL) : undefined,
+        threads: e.TULSA_LOCAL_STT_THREADS,
+        clusterThreshold: e.TULSA_LOCAL_CLUSTER_THRESHOLD
       },
       deepgramKey: secret(e.DEEPGRAM_API_KEY),
       deepgramBaseUrl: e.DEEPGRAM_BASE_URL

@@ -77,3 +77,109 @@ How Tulsa uses it:
 - **Room and uploads:** one diarized request (or session).
 - Settings: `ELEVENLABS_API_KEY`, `ELEVENLABS_BASE_URL` (EU residency) and
   `ELEVENLABS_ZERO_RETENTION=1`, the last two only with an Enterprise account.
+
+## Local (sherpa-onnx, no cloud)
+
+`TULSA_STT_PROVIDER=local` (and/or `TULSA_LIVE_STT_PROVIDER=local`): nothing
+leaves tulsa. The ledger says `local`, so meetings with **cloud processing
+off** can be transcribed too. Until now they could only import a transcript.
+
+**What it uses.** sherpa-onnx, already in Tulsa for voiceprints (Apache-2.0).
+- **Files:**
+  1. Speaker diarization: pyannote segmentation 3.0 (MIT, © CNRS) plus a
+     speaker-embedding model (by default the voiceprint one,
+     3D-Speaker ERes2Net).
+  2. Whisper on each speaker turn, in pieces of 28 s or less (Whisper reads
+     30 s at a time).
+- **Live:** an energy VAD cuts turns, and Whisper transcribes each turn when
+  it ends. There is no live diarization: laptop gives M1 and S1, room gives S1.
+- **Worker thread:** the engine runs in a worker thread, because diarization
+  is synchronous and can take minutes. sherpa-onnx's native addon loads only
+  once per process (measured), so a crashed engine says "restart Tulsa"
+  instead of retrying.
+
+**Why not Ollama or an "OpenAI-compatible local endpoint".**
+- Ollama's API docs list no transcription endpoint (read 2026-12-03). Its only
+  official speech model (`lfm3-audio`) has no documented transcription API.
+- whisper.cpp's server uses its own `/inference` API, not OpenAI's.
+- So a single "OpenAI-compatible local URL" setting wouldn't cover them today.
+  sherpa-onnx needs no new service.
+
+**Measured on server** (example benchmark). The audio is a 165 s synthetic meeting made of two
+public-domain LibriVox voices in Italian (Pirandello, "Candelora",
+Public Domain Mark 1.0), alternating every 20 s.
+
+| Whisper model | Disk | Files: real-time factor (with diarization) | 1 h meeting takes | Live: one 5 s turn | Italian quality (by eye) |
+| --- | --- | --- | --- | --- | --- |
+| tiny | 245 MB | 0.22 | ~13 min | 0.3 s | Poor ("LibreVolks", "domino pubblico") |
+| small | 1.3 GB | 0.51 | ~31 min | 1.7 s | Good |
+| turbo (large-v3-turbo) | 990 MB | 0.75 | ~45 min | 2.9 s | Good |
+
+- **Diarization, at threshold 0.9:** 2 speakers found out of 2, and 99.7% of
+  speech time attributed correctly. At 0.5 it found 6 speakers. This is an
+  easy case: two distinct voices, no overlap, studio audio. Real rooms are
+  harder.
+- **Live:** feasible with **small** for one speaker at a time (1.7 s per 5 s
+  turn). Turbo falls behind when both channels talk. Tiny is fast but poor in
+  Italian.
+
+**Not done: running the engine on the laptop**, in the plugin worker. Orca
+plugins have no install step for native addons like sherpa-onnx-node, so the
+plugin can't load it today. That needs Orca-side support, or a small
+companion process on the laptop, and is left for a later decision.
+
+Models are downloaded from the sherpa-onnx GitHub releases (`asr-models`,
+`speaker-segmentation-models`, `speaker-recongition-models`). The release
+archives' SHA-256 values as downloaded on 2026-12-03:
+
+```
+c46116994e539aa165266d96b325252728429c12535eb9d8b6a2b10f129e66b1  sherpa-onnx-whisper-tiny.tar.bz2
+486a46afbb7ba798507190ffe02fea2dd726049af212e774537efac6afb210a6  sherpa-onnx-whisper-small.tar.bz2
+b11acbbcd660b44a8e0df33724feb5aaa709cf65668f2823d59f656312544f22  sherpa-onnx-whisper-turbo.tar.bz2
+24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488  sherpa-onnx-pyannote-segmentation-3-0.tar.bz2
+f1ee61be04000b50392a63442e5dd9feaea7e81dddd494d3647cf1c3d88a1498  3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx
+```
+
+Licences:
+- Whisper weights: MIT (OpenAI).
+- pyannote segmentation 3.0: MIT (the LICENSE file in the archive).
+- sherpa-onnx: Apache-2.0.
+- The 3D-Speaker model's licence was not checked here; check it before
+  relying on it.
+
+The bench: `node scripts/local-stt-bench.ts <whisper-dir> <file.wav> [segmentation embedding] --threads 4 --language it --threshold 0.9`.
+
+## Comparison for Tulsa
+
+Prices and facts come from each provider's pages, read 2026-12-03. "Unknown"
+means the docs I read don't say.
+
+| | Deepgram (nova-3) | ElevenLabs (Scribe v3) | OpenAI | Local (sherpa-onnx Whisper small) |
+| --- | --- | --- | --- | --- |
+| Files: diarization | Yes, max speakers unknown | Yes, up to 32 | Yes, 4 anchored speakers across chunks; model **deprecated 2027-02-26** | Yes (pyannote), unknown on real rooms |
+| Live: diarization | Yes | Yes (v3 Live) | **No** | **No** |
+| Live latency | "sub-300 ms" | "~150 ms" (v2 Realtime) | Unknown; Tulsa commits after 0.7 s of silence | 1.7 s per 5 s turn on server |
+| Word timestamps | Yes | Yes | No (segments) | No (turns) |
+| Italian / English / Dutch | Yes, also mixed (`multi`) | Yes, "Excellent" band | Yes (no per-language data) | Yes; quality by model size |
+| Two-channel laptop recordings | Native multichannel (billed per channel) | Two requests (Tulsa splits) | Two requests (Tulsa splits) | Two tracks (Tulsa splits) |
+| Price, files | ~$0.31/h (multilingual) | $0.20/h | $0.36/h | $0 (CPU time on server) |
+| Price, live | ~$0.47/h (multilingual + diarization) | $0.22/h | $1.02/h | $0 |
+| EU | EU endpoint, any plan, same price | EU residency: Enterprise only | Not covered here | Never leaves server |
+| Retention | None with `mip_opt_out` (Tulsa sends it) | Zero retention: Enterprise only; default period unknown | OpenAI's API policy | None |
+
+### Recommendation (default unchanged until the user chooses)
+
+- **Uploaded files and room mic:** **ElevenLabs** if his plan's retention and
+  region are acceptable for client meetings: it is the cheapest cloud option,
+  sends a whole file in one request, and diarizes up to 32 speakers.
+  Otherwise **Deepgram (EU endpoint)** for the strongest privacy terms on a
+  normal plan. **Local** for meetings with cloud processing off, or when
+  nothing may leave server (about 30 minutes per hour of meeting with small).
+- **Laptop recordings (two channels):** any of them. The channel split
+  already separates "me" from "them". ElevenLabs or Deepgram for diarizing the
+  others.
+- **Live:** **Deepgram** or **ElevenLabs** (both diarize live, sub-second).
+  Not OpenAI live (no speakers, highest price). Local live only for small
+  meetings with cloud off.
+- **OpenAI only:** possible (`TULSA_STT_PROVIDER=openai`), but diarization
+  rests on a model that shuts down on 2027-02-26.

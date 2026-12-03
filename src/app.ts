@@ -18,9 +18,10 @@ import { OpenAIClient } from './llm/openai.ts'
 import { DeepgramStreaming, FakeStreamingStt, type StreamingStt } from './live/streaming-stt.ts'
 import { OpenAIStreaming } from './live/openai-streaming.ts'
 import { ElevenLabsStreaming } from './live/elevenlabs-streaming.ts'
+import { LocalStreaming } from './live/local-streaming.ts'
 import { type ScreenDescriber } from './live/screen-describer.ts'
 import { Store } from './store/store.ts'
-import { createSttProvider } from './stt/index.ts'
+import { createSttProvider, createLocalEngine } from './stt/index.ts'
 import type { SttProvider } from './stt/provider.ts'
 import { DiskQuota, limitFaceAnalyzer, limitStt, Semaphore } from './util/limits.ts'
 
@@ -93,6 +94,10 @@ export function createApp(
 
 /** Live speech-to-text on OpenAI when chosen; undefined leaves the Deepgram/fake choice. */
 function createLiveStt(config: TulsaConfig): StreamingStt | undefined {
+  if (config.stt.liveProvider === 'local') {
+    const engine = createLocalEngine(config)
+    return engine ? new LocalStreaming(engine) : undefined
+  }
   const el = config.stt.elevenlabs
   if (config.stt.liveProvider === 'elevenlabs' && el.apiKey) {
     return new ElevenLabsStreaming({ apiKey: el.apiKey, baseUrl: el.baseUrl, zeroRetention: el.zeroRetention, model: el.liveModel, language: config.liveLanguage })
