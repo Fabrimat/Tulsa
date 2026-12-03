@@ -40,6 +40,9 @@ export class DeepgramProvider implements SttProvider {
     url.searchParams.set('punctuate', 'true')
     url.searchParams.set('utterances', 'true')
     url.searchParams.set('detect_language', 'true')
+    // Deepgram keeps audio and transcripts for model improvement unless the request opts out.
+    // Opting out means they are kept only while the request is processed.
+    url.searchParams.set('mip_opt_out', 'true')
     if (input.layout === 'mic-system') url.searchParams.set('multichannel', 'true')
 
     const size = (await stat(input.path)).size

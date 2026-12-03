@@ -115,7 +115,7 @@ export class UtteranceBuilder {
 
 export interface DeepgramStreamingOptions {
   apiKey: Secret
-  /** wss://api.deepgram.com (no EU streaming endpoint is documented). */
+  /** wss://api.deepgram.com, or wss://api.eu.deepgram.com to stay in the EU (from DEEPGRAM_BASE_URL). */
   baseUrl?: string
   model?: string
   /**
@@ -131,11 +131,12 @@ export interface DeepgramStreamingOptions {
  */
 export class DeepgramStreaming implements StreamingStt {
   readonly name = 'deepgram-live'
-  readonly location = 'cloud:deepgram' as const
+  readonly location: 'cloud:deepgram' | 'cloud:deepgram-eu'
   readonly #o: DeepgramStreamingOptions
 
   constructor(opts: DeepgramStreamingOptions) {
     this.#o = opts
+    this.location = new URL(opts.baseUrl ?? 'wss://api.deepgram.com').host.includes('.eu.') ? 'cloud:deepgram-eu' : 'cloud:deepgram'
   }
 
   url(): string {
@@ -148,6 +149,8 @@ export class DeepgramStreaming implements StreamingStt {
     p.set('channels', '2')
     p.set('multichannel', 'true')
     p.set('diarize_model', 'latest')
+    // No retention for model improvement (Deepgram's default is to keep audio and transcripts).
+    p.set('mip_opt_out', 'true')
     p.set('smart_format', 'true')
     p.set('interim_results', 'true')
     p.set('endpointing', '300')
