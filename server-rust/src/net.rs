@@ -40,6 +40,10 @@ fn parse_origin(entry: &str) -> Result<String, String> {
     }
     let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
         let (address, after) = rest.split_once(']').ok_or_else(invalid)?;
+        // Embedded IPv4 forms serialize differently across implementations: refuse them.
+        if address.contains('.') {
+            return Err(invalid());
+        }
         let address = address.parse::<Ipv6Addr>().map_err(|_| invalid())?;
         let port = match after {
             "" => None,
@@ -61,10 +65,13 @@ fn parse_origin(entry: &str) -> Result<String, String> {
         if host.len() > 253 || !host.split('.').all(label_ok) {
             return Err(invalid());
         }
-        let host = match host.parse::<Ipv4Addr>() {
-            Ok(ip) => ip.to_string(),
-            Err(_) => host.to_owned(),
-        };
+        // All digits and dots: it must be a strict dotted-quad IPv4 address.
+        if host.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            && host.parse::<Ipv4Addr>().is_err()
+        {
+            return Err(invalid());
+        }
+        let host = host.to_owned();
         (host, port)
     };
     let port = match port {
@@ -252,6 +259,10 @@ mod tests {
         "ws://localhost:8080",
         "file:///etc",
         "https://[::1",
+        "https://1.2.3",
+        "https://256.1.1.1",
+        "https://010.0.0.1",
+        "https://[::ffff:1.2.3.4]",
     ];
 
     #[test]

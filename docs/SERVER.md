@@ -173,4 +173,7 @@ mise exec -- node scripts/server-bench.mjs rust ~/.cache/tulsa-models/sherpa-onn
    commands remain available.
 
 For rollback, stop the Rust unit before starting the Node unit that
-implements the same client contract against the same SQLite file.
+implements the same client contract against the same SQLite file. The Node
+unit takes a single `TULSA_BIND` address and ignores `TULSA_WEB_DIR` and
+`TULSA_TRUST_PROXY`: the browser client, the address list and proxy-aware
+throttling are Rust-only.

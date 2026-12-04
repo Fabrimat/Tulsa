@@ -32,7 +32,8 @@ export function parseAppOrigin(entry: string): string {
     const close = authority.indexOf(']')
     if (close < 0) throw invalid()
     const address = authority.slice(1, close)
-    if (!isIPv6(address)) throw invalid()
+    // Embedded IPv4 forms serialize differently across implementations: refuse them.
+    if (address.includes('.') || !isIPv6(address)) throw invalid()
     host = `[${new URL(`http://[${address}]`).hostname.slice(1, -1)}]`
     const after = authority.slice(close + 1)
     if (after !== '') {

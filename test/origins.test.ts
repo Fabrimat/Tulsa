@@ -32,7 +32,11 @@ const INVALID = [
   'https://bad_host.example',
   'ws://localhost:8080',
   'file:///etc',
-  'https://[::1'
+  'https://[::1',
+  'https://1.2.3',
+  'https://256.1.1.1',
+  'https://010.0.0.1',
+  'https://[::ffff:1.2.3.4]'
 ]
 
 describe('TULSA_APP_ORIGINS', () => {

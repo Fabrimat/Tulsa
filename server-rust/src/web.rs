@@ -184,9 +184,9 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
 
 pub(crate) fn router() -> Router<State> {
     Router::new()
-        .route("/app", get(redirect))
-        .route("/app/", get(index))
-        .route("/app/{*rest}", get(file))
+        .route("/app", get(redirect).fallback(not_allowed))
+        .route("/app/", get(index).fallback(not_allowed))
+        .route("/app/{*rest}", get(file).fallback(not_allowed))
 }
 
 async fn redirect(AppState(state): AppState<State>) -> Response {
@@ -198,6 +198,18 @@ async fn redirect(AppState(state): AppState<State>) -> Response {
     response
         .headers_mut()
         .insert(header::LOCATION, HeaderValue::from_static("/app/"));
+    response
+}
+
+async fn not_allowed(AppState(state): AppState<State>) -> Response {
+    let mut response = state.web.respond(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "text/plain; charset=utf-8",
+        Body::from("Method not allowed"),
+    );
+    response
+        .headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
     response
 }
 

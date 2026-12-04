@@ -301,7 +301,7 @@ mod tests {
             Decided::Missing
         ));
         assert!(matches!(
-            decide(&mut conn, "meeting", "item", Decision::Rejected).unwrap(),
+            decide(&mut conn, "meeting", "item", Decision::Approved).unwrap(),
             Decided::Restricted
         ));
 
