@@ -53,7 +53,7 @@
       {
         "key": "ffmpegPath",
         "title": "ffmpeg",
-        "description": "ffmpeg executable used to record meetings on this computer.",
+        "description": "ffmpeg executable used to record meetings on this computer. Empty uses ffmpeg on the PATH. On Windows, the full path to ffmpeg.exe also works with the quotes from Copy as path.",
         "type": "string",
         "default": "",
         "placeholder": "ffmpeg"
@@ -61,14 +61,14 @@
       {
         "key": "micDevice",
         "title": "Microphone device",
-        "description": "macOS: avfoundation audio device name or index. Linux: PulseAudio/PipeWire source. Windows: DirectShow device name. Empty uses a platform default.",
+        "description": "macOS: avfoundation audio device name or index. Linux: PulseAudio/PipeWire source. Windows: DirectShow device name, exactly as `ffmpeg -list_devices true -f dshow -i dummy` prints it. Empty uses a platform default.",
         "type": "string",
         "default": ""
       },
       {
         "key": "systemDevice",
         "title": "System audio device",
-        "description": "What the other participants say. macOS: a loopback device such as BlackHole 2ch. Linux: the output monitor source. Windows: Stereo Mix or a virtual capture device.",
+        "description": "What the other participants say. macOS: a loopback device such as BlackHole 2ch. Linux: the output monitor source. Windows: Stereo Mix or a virtual cable such as CABLE Output (VB-Audio Virtual Cable), exactly as ffmpeg lists it.",
         "type": "string",
         "default": ""
       },

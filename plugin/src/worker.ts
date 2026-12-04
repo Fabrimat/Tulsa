@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { checkTulsaUrl, TulsaApiError, TulsaClient } from './client'
 import type { RecordingStatus, TulsaStatus } from './protocol'
-import { buildLiveFfmpegArgs, defaultDevices, Recorder, type AudioMode, type Platform } from './recorder'
+import { buildLiveFfmpegArgs, cleanPath, defaultDevices, listDshowAudioDevices, Recorder, type AudioMode, type Platform } from './recorder'
 import { LiveCapture, LiveConnection, type LiveServerMessage } from './live-client'
 import { buildScreenFfmpegArgs, parseRegion, ScreenCapture, type ScreenTarget } from './screen-capture'
 import { findMeetingWindow, MEETING_APPS, type MeetingApp } from './window-finder'
@@ -113,6 +113,26 @@ async function devicesFor(
 ): Promise<{ mic: string; system: string }> {
   if (mode === 'room') return { mic: await setting('roomDevice', await setting('micDevice', defaults.mic)), system: '' }
   return { mic: await setting('micDevice', defaults.mic), system: await setting('systemDevice', defaults.system) }
+}
+
+/** The ffmpeg setting, without the quotes "Copy as path" adds on Windows; "ffmpeg" (on PATH) when empty. */
+async function ffmpegPath(orca: OrcaWorkerApi): Promise<string> {
+  const v = await orca.settings.get('ffmpegPath')
+  return (typeof v === 'string' && cleanPath(v)) || 'ffmpeg'
+}
+
+/**
+ * An ffmpeg start failure, shown to the person as is (code "capture_failed"), not as "Tulsa is not
+ * reachable". On Windows a wrong DirectShow device name is the usual first-run error (the defaults
+ * "Microphone" and "Stereo Mix" rarely match exactly): the message lists the names this PC has.
+ */
+async function captureError(err: unknown, ffmpeg: string): Promise<unknown> {
+  if (!(err instanceof Error) || (err as { code?: string }).code) return err
+  if (platform() === 'win32' && /^ffmpeg stopped right away/.test(err.message) && !/ffmpeg was not found/.test(err.message)) {
+    const names = await listDshowAudioDevices(ffmpeg)
+    if (names.length) err.message += `. Audio devices on this PC: ${names.map((n) => `"${n}"`).join(', ')}. Copy the exact names into the plugin's device settings`
+  }
+  return codeError('capture_failed', err.message)
 }
 
 function recordingStatus(): RecordingStatus {
@@ -234,7 +254,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle(
     'meeting.upload',
     guard(async ({ id, path }) => {
-      const result = await (await client(orca)).upload(id, path.trim())
+      const result = await (await client(orca)).upload(id, cleanPath(path))
       orca.panels.post('meetings.changed', { id })
       return result
     })
@@ -338,9 +358,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       // A fresh private directory per recording (mkdtemp creates it atomically, mode 0700).
       const dir = await mkdtemp(join(tmpdir(), 'tulsa-rec-'))
+      const ffmpeg = await ffmpegPath(orca)
       try {
         await recorder.start({
-          ffmpeg: await setting('ffmpegPath', 'ffmpeg'),
+          ffmpeg,
           platform: platform(),
           devices: await devicesFor(mode ?? 'laptop', setting, defaults),
           meetingId,
@@ -349,7 +370,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         })
       } catch (err) {
         await rm(dir, { recursive: true, force: true })
-        throw err
+        throw await captureError(err, ffmpeg)
       }
       await updateStatusBar(orca)
       orca.log(`recording started for ${meetingId}`)
@@ -486,9 +507,10 @@ export default function activate(orca: OrcaWorkerApi): void {
         const v = await orca.settings.get(key)
         return typeof v === 'string' && v.trim() ? v.trim() : fallback
       }
+      const ffmpeg = await ffmpegPath(orca)
       try {
         await capture.start({
-          ffmpeg: await setting('ffmpegPath', 'ffmpeg'),
+          ffmpeg,
           args: buildLiveFfmpegArgs(platform(), await devicesFor(mode ?? 'laptop', setting, defaults), mode ?? 'laptop'),
           connection: conn,
           // ffmpeg died later (device unplugged, crash): say so, and end the session cleanly so
@@ -505,7 +527,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         if (conn.closed) throw codeError('unavailable', 'Tulsa disconnected during live startup')
       } catch (err) {
         await conn.stop(2000)
-        throw err
+        throw await captureError(err, ffmpeg)
       }
       live = { conn, meetingId, startedAt: Date.now() }
       liveState = { live: true, meetingId, startedAt: live.startedAt, mode: mode ?? 'laptop', pills: [] }
@@ -528,7 +550,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         if (target) {
           try {
             const how = await startCapture(screen, {
-              ffmpeg: await setting('ffmpegPath', 'ffmpeg'),
+              ffmpeg,
               target,
               mode: 'changes',
               sink: conn,
@@ -550,7 +572,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         if (target) {
           try {
             await startCapture(faceFrames, {
-              ffmpeg: await setting('ffmpegPath', 'ffmpeg'),
+              ffmpeg,
               target,
               mode: 'faces',
               sink: { sendScreen: (j) => conn.sendFace(j) },

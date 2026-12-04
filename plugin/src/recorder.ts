@@ -2,7 +2,7 @@
 // participants say) as two separate channels of one WAV file. Channel 0 is the mic, channel 1 the
 // system audio, so Tulsa can tell "me" from "them" without any biometrics.
 // No Orca imports: the main repo's test suite tests this file directly.
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { stat } from 'node:fs/promises'
 
 export type Platform = 'darwin' | 'linux' | 'win32'
@@ -39,6 +39,57 @@ function input(platform: Platform, device: string): string[] {
     default:
       return ['-f', 'pulse', '-i', device]
   }
+}
+
+/**
+ * A path typed in a setting or a field, without the double quotes Windows Explorer adds with
+ * "Copy as path" ("C:\\Tools\\ffmpeg.exe"). spawn() takes the path as is, so quotes would break it.
+ */
+export function cleanPath(text: string): string {
+  const t = text.trim()
+  return t.length >= 2 && t.startsWith('"') && t.endsWith('"') ? t.slice(1, -1).trim() : t
+}
+
+/** What a failed spawn() means for the person: a missing ffmpeg is the usual cause. */
+export function spawnFailure(err: Error): string {
+  return (err as NodeJS.ErrnoException).code === 'ENOENT'
+    ? 'ffmpeg was not found. Install it, or set the ffmpeg setting to the full path of ffmpeg (ffmpeg.exe on Windows)'
+    : err.message
+}
+
+/**
+ * Windows DirectShow device names from `ffmpeg -list_devices true -f dshow -i dummy` (stderr).
+ * Handles both formats: ffmpeg 5+ tags each line `"Name" (audio)`; older builds list audio devices
+ * under a "DirectShow audio devices" heading. "Alternative name" lines are skipped.
+ */
+export function parseDshowDevices(output: string): { name: string; kind: 'audio' | 'video' }[] {
+  const out: { name: string; kind: 'audio' | 'video' }[] = []
+  let section: 'audio' | 'video' | null = null
+  for (const line of output.split(/\r?\n/)) {
+    if (/DirectShow video devices/i.test(line)) section = 'video'
+    else if (/DirectShow audio devices/i.test(line)) section = 'audio'
+    if (/Alternative name/i.test(line)) continue
+    const m = /\]\s+"(.+)"(?:\s+\((audio|video)(?:, ?(audio|video))?\))?\s*$/.exec(line)
+    if (!m?.[1]) continue
+    const kinds = [m[2], m[3]].filter(Boolean) as ('audio' | 'video')[]
+    if (kinds.length) for (const kind of kinds) out.push({ name: m[1], kind })
+    else if (section) out.push({ name: m[1], kind: section })
+  }
+  return out
+}
+
+/** Lists Windows audio capture devices with this ffmpeg; empty when it cannot (never throws). */
+export function listDshowAudioDevices(
+  ffmpeg: string,
+  run: (cmd: string, args: string[]) => Promise<string> = (cmd, args) =>
+    new Promise((resolve) =>
+      // ffmpeg always exits with an error here ("dummy" is no file): the list is on stderr either way.
+      execFile(cmd, args, { timeout: 10_000, windowsHide: true }, (err, _stdout, stderr) => resolve(err && !stderr ? '' : String(stderr)))
+    )
+): Promise<string[]> {
+  return run(ffmpeg, ['-hide_banner', '-list_devices', 'true', '-f', 'dshow', '-i', 'dummy'])
+    .then((text) => [...new Set(parseDshowDevices(text).filter((d) => d.kind === 'audio').map((d) => d.name))])
+    .catch(() => [])
 }
 
 /** 16 kHz is what speech models use; WAV/PCM keeps the file decodable without ffmpeg on the server. */
@@ -163,7 +214,10 @@ export class Recorder {
     })
     this.#exited = new Promise((resolve) => {
       child.once('exit', (code) => resolve(code))
-      child.once('error', () => resolve(-1))
+      child.once('error', (err) => {
+        this.#stderr = spawnFailure(err)
+        resolve(-1)
+      })
     })
     // A wrong device makes ffmpeg exit at once: give it a moment to fail loudly.
     const early = await Promise.race([this.#exited, new Promise<'running'>((r) => setTimeout(() => r('running'), 800))])
