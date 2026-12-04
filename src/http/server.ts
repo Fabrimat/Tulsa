@@ -1,7 +1,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { timingSafeEqual, createHash } from 'node:crypto'
 import { z } from 'zod'
-import { ProcessingNotAllowedError } from '../privacy/policy.ts'
+import { excludedPeople, ProcessingNotAllowedError } from '../privacy/policy.ts'
+import type { Transcript } from '../domain/types.ts'
 import type { Store } from '../store/store.ts'
 import type { IngestService } from '../ingest/service.ts'
 import { UploadError } from '../ingest/service.ts'
@@ -147,6 +148,10 @@ export function createHttpServer(deps: HttpDeps): Server {
   if (!deps.token || deps.token.reveal().length < 16) throw new Error('The HTTP API needs TULSA_API_TOKEN (16+ chars)')
   const throttle = deps.throttle ?? new AuthThrottle()
 
+  function exclusions(id: string): Set<string> {
+    return excludedPeople(store.listNotices(id), store.biometricOptOuts())
+  }
+
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost')
     const parts = url.pathname.split('/').filter(Boolean)
@@ -187,21 +192,27 @@ export function createHttpServer(deps: HttpDeps): Server {
 
     if (parts.length === 2) {
       if (method === 'GET') {
-        const transcript = store.getTranscript(id) ?? null
+        const storedTranscript = store.getTranscript(id) ?? null
+        const notices = store.listNotices(id)
+        const excluded = excludedPeople(notices, store.biometricOptOuts())
+        // Stored results may quote speech from earlier revisions of this transcript.
+        const speakerExposureRestricted = excluded.size > 0
+        const transcript = storedTranscript ? projectTranscript(storedTranscript, excluded) : null
         return send(res, 200, {
           meeting,
           participants: store.listParticipants(id),
           transcript,
-          participation: transcript ? participation(transcript) : null,
+          speakerExposureRestricted,
+          participation: transcript?.segments.length ? participation(transcript) : null,
           // Open items of earlier meetings with this client that this one talks about (proposals only).
-          commitments: transcript ? commitmentUpdates(store, id) : [],
+          commitments: transcript && !speakerExposureRestricted ? commitmentUpdates(store, id) : [],
           // Before the meeting has a transcript: what's open with this client (store only).
-          brief: transcript ? null : meetingBrief(store, { clientTag: meeting.clientTag, projectTag: meeting.projectTag, excludeMeetingId: id }),
-          report: store.getReport(id) ?? null,
-          actionItems: store.listActionItems({ meetingId: id }),
+          brief: transcript || speakerExposureRestricted ? null : meetingBrief(store, { clientTag: meeting.clientTag, projectTag: meeting.projectTag, excludeMeetingId: id }),
+          report: speakerExposureRestricted ? null : store.getReport(id) ?? null,
+          actionItems: speakerExposureRestricted ? [] : store.listActionItems({ meetingId: id }),
           processing: store.listProcessing(id),
           faceAppearances: store.listFaceAppearances(id),
-          notices: store.listNotices(id)
+          notices
         })
       }
       if (method === 'DELETE') {
@@ -231,7 +242,9 @@ export function createHttpServer(deps: HttpDeps): Server {
       })
     }
     if (sub === 'report' && method === 'POST' && deps.report) {
+      if (exclusions(id).size) throw new HttpError(409, 'Report unavailable while Tulsa cannot verify participant exclusions')
       const r = await deps.report.generate(id)
+      if (exclusions(id).size) throw new HttpError(409, 'Report unavailable while Tulsa cannot verify participant exclusions')
       return send(res, 201, { report: r.report, actionItems: r.actionItems, notePath: r.notePath ?? null })
     }
     if (sub === 'voiceprints/identify' && method === 'POST' && deps.voiceprints) {
@@ -253,12 +266,14 @@ export function createHttpServer(deps: HttpDeps): Server {
       if (!store.getPerson(body.personId)) throw new HttpError(404, 'Person not found')
       const notice = body.notified
         ? store.recordNotified(id, body.personId, body.channel ?? 'other', body.note)
-        : store.recordConsent(id, body.personId, body.consent ?? 'unknown', body.note)
+        : store.recordApiConsent(id, body.personId, body.consent ?? 'unknown', body.note)
+      if (!notice) throw new HttpError(409, 'This person has opted out of biometric identification. An explicit opt-out lift is required.')
       return send(res, 200, { notice })
     }
     if (sub === 'speakers' && method === 'PUT') {
       const names = SpeakerNamesSchema.parse(await readJson(req))
-      return send(res, 200, { transcript: ingest.nameSpeakers(id, names) })
+      const transcript = ingest.nameSpeakers(id, names)
+      return send(res, 200, { transcript: projectTranscript(transcript, exclusions(id)) })
     }
     throw new HttpError(404, 'Not found')
   }
@@ -281,6 +296,23 @@ export function createHttpServer(deps: HttpDeps): Server {
         log('debug', 'http.request', { method: req.method, status: res.statusCode, ms: Date.now() - started })
       })
   })
+}
+
+function projectTranscript(transcript: Transcript, excluded: ReadonlySet<string>): Transcript {
+  if (!excluded.size) return transcript
+  // Opt-out cleanup erases voice links, so unknown labels must be withheld.
+  const matches = transcript.voiceMatches ?? {}
+  const segments = transcript.segments.filter(({ speaker }) => {
+    const person = Object.hasOwn(matches, speaker) ? matches[speaker] : undefined
+    return person && !excluded.has(person)
+  })
+  const labels = new Set(segments.map(({ speaker }) => speaker))
+  return {
+    ...transcript,
+    segments,
+    speakerNames: Object.fromEntries(Object.entries(transcript.speakerNames).filter(([label]) => labels.has(label))),
+    voiceMatches: Object.fromEntries(Object.entries(matches).filter(([label]) => labels.has(label)))
+  }
 }
 
 function errorStatus(err: unknown): number {

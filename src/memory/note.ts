@@ -1,4 +1,5 @@
-import { mkdir, rename, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
 import type { ActionItem, Meeting, ProcessingEvent, Report } from '../domain/types.ts'
 import { requireStep, type Authorization } from '../privacy/policy.ts'
@@ -90,7 +91,8 @@ export async function writeNote(
   meeting: Meeting,
   report: Report,
   items: ActionItem[],
-  processing: ProcessingEvent[] = []
+  processing: ProcessingEvent[] = [],
+  requireOutputAllowed?: () => void
 ): Promise<string> {
   requireStep(auth, 'memory-note')
   const rel = notePath(meeting)
@@ -98,8 +100,15 @@ export async function writeNote(
   const abs = resolve(root, rel)
   if (relative(root, abs).startsWith('..')) throw new Error('Note path escapes the memory root')
   await mkdir(dirname(abs), { recursive: true })
-  const tmp = `${abs}.tmp-${process.pid}`
-  await writeFile(tmp, renderNote(meeting, report, items, processing), { mode: 0o600 })
-  await rename(tmp, abs)
+  const tmp = `${abs}.tmp-${randomUUID()}`
+  try {
+    requireOutputAllowed?.()
+    await writeFile(tmp, renderNote(meeting, report, items, processing), { mode: 0o600 })
+    requireOutputAllowed?.()
+    await rename(tmp, abs)
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => undefined)
+    throw err
+  }
   return rel
 }

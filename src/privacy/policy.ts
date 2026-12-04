@@ -49,6 +49,15 @@ export function isCloud(location: ProcessingLocation): boolean {
 /** Consent states that exclude a person from biometrics (no template creation, no matching). */
 export const BIOMETRIC_OPT_OUT: ReadonlySet<string> = new Set(['refused', 'withdrawn'])
 
+/** Person-wide and meeting-specific exclusions for content without reliable attribution. */
+export function excludedPeople(notices: readonly ParticipantNotice[], optedOut: readonly Id[]): Set<Id> {
+  const excluded = new Set(optedOut)
+  for (const notice of notices) {
+    if (BIOMETRIC_OPT_OUT.has(notice.biometricConsent)) excluded.add(notice.personId)
+  }
+  return excluded
+}
+
 /**
  * People eligible for biometric identification in this meeting (the user's
  * decisions, 2026-11-30): notified, and consent not `refused` or `withdrawn`.

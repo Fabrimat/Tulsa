@@ -1,9 +1,9 @@
-# Reed Score
+# Orbit
 
-A room microphone receives voices on one channel. Tulsa gives each voice a stable line, like a part on a printed score. Read down the roster for people and across a line for their contributions. An active marker moves between lines without reordering people.
+Orbit gives each voice a personal glyph made from rotated ellipses. A large ring outlines active glyphs. A smaller ring measures talk share against included speaker time. Numeric percentages complement the arcs; a dot and the word Speaking complement the active color. Distinguish machine identification confidence from talk share and from human corrections.
 
-Warm manuscript paper and charcoal carry long transcripts. Reed green marks the current signal. Fired clay marks simultaneous speech or a condition requiring attention. Pair each color with a word or icon. Use ink for normal content and quiet ink for secondary information. Use the rule color for meaningful boundaries. Keep excluded rows quiet and show only a name or anonymous label and exclusion state.
+In dark mode, indigo surfaces carry bright green live signals and violet topic chips. Light mode uses a lavender field, white tiles and indigo rings and signal text. Light active tiles have a lavender halo. A small desaturated emerald dot marks live activity. The shared palette and system sans, spacing, radius and motion tokens live in `plugin/src/score.ts`. Preserve the system's reduced-motion preference. Use static rings for playback, never blinking.
 
-`plugin/src/score.ts` defines light and dark colors, font stacks, a 4/8/12/16/24/32 px rhythm, 4 px corners and a 120 ms transition. Use paper or surface beneath text colors. Use the theme's surface behind controls. Georgia supplies editorial headings, system sans carries utterances and monospace aligns time and counts. Use 24 px headings, 16 px body text and at least 14 px for supporting numbers. Use a visible focus outline, native buttons, stable focus during updates and wrapping text. Reduced motion sets transition duration to zero. Never pulse continuously to indicate speech.
+Keep the latest phrase on one line with the full phrase available in the transcript or its tooltip. Give icon actions a plain-language accessible name and tooltip. Each tile groups identity, metrics, speech, topics and actions in that reading order. Excluded tiles carry only an anonymous identity and exclusion state. Sort explicitly by detection order, talk time or recency. The larger rooms use a denser grid with the same controls.
 
-Orca component panels inherit the user's host theme, typography and focus treatment. Use semantic tones and the shared ScoreSection heading there. Custom renderers can consume the exact token values. Keep both renderers readable with color removed.
+Synthetic room snapshots include active speakers, simulated confidence and voice-attributed topics and action items. Production labels must reflect the provider's actual capabilities.

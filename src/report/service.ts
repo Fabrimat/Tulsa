@@ -1,5 +1,5 @@
 import type { ActionItem, Id, Meeting, Report } from '../domain/types.ts'
-import { authorize } from '../privacy/policy.ts'
+import { authorize, excludedPeople } from '../privacy/policy.ts'
 import type { Store } from '../store/store.ts'
 import type { ActionItemSink } from '../actions/sink.ts'
 import { writeNote } from '../memory/note.ts'
@@ -50,9 +50,17 @@ export class ReportService {
     return m
   }
 
+  #requireOutputAllowed(meetingId: Id): void {
+    const { store } = this.#d
+    if (excludedPeople(store.listNotices(meetingId), store.biometricOptOuts()).size) {
+      throw new ReportError('Report output unavailable while Tulsa cannot verify participant exclusions', 409)
+    }
+  }
+
   async generate(meetingId: Id): Promise<ReportResult> {
     const { store, llm } = this.#d
     const meeting = this.#meeting(meetingId)
+    this.#requireOutputAllowed(meetingId)
     const transcript = store.getTranscript(meetingId)
     if (!transcript || transcript.segments.length === 0) {
       throw new ReportError(`Meeting ${meetingId} has no transcript yet`, 409)
@@ -71,6 +79,12 @@ export class ReportService {
     }
     store.recordProcessing({ meetingId, step: 'llm-report', location: llm.location, detail: llm.name })
 
+    try {
+      this.#requireOutputAllowed(meetingId)
+    } catch (err) {
+      if (store.getMeeting(meetingId)?.status === 'reporting') store.setMeetingStatus(meetingId, meeting.status)
+      throw err
+    }
     const report: Report = {
       meetingId,
       summary: draft.summary,
@@ -99,6 +113,7 @@ export class ReportService {
       note: Boolean(notePath),
       ms: Date.now() - started
     })
+    this.#requireOutputAllowed(meetingId)
     return { report, actionItems: store.listActionItems({ meetingId }), notePath, proposed }
   }
 
@@ -109,11 +124,12 @@ export class ReportService {
     const meeting = this.#meeting(meetingId)
     const report = store.getReport(meetingId)
     if (!report) return undefined
+    this.#requireOutputAllowed(meetingId)
     const auth = authorize({ meeting, step: 'memory-note', location: 'local' })
     const path = await writeNote(auth, memoryRoot, meeting, report, store.listActionItems({ meetingId }), [
       ...store.listProcessing(meetingId),
       { meetingId, step: 'memory-note', location: 'local', at: nowIso() }
-    ])
+    ], () => this.#requireOutputAllowed(meetingId))
     store.recordProcessing({ meetingId, step: 'memory-note', location: 'local', detail: path })
     return path
   }
@@ -125,19 +141,23 @@ export class ReportService {
     const meeting = this.#meeting(meetingId)
     const auth = authorize({ meeting, step: 'action-proposal', location: 'local' })
     let count = 0
-    for (const item of store.listActionItems({ meetingId, status: 'proposed' })) {
-      if (item.proposalRef) continue
-      try {
-        const ref = await sink.propose(auth, meeting, item)
-        store.setActionItemStatus(item.id, 'proposed', ref)
-        count++
-      } catch (err) {
-        // Leave it unproposed; a later call retries. Never fail the report for this.
-        log('warn', 'report.propose_failed', { meetingId, itemId: item.id, sink: sink.name, error: (err as Error).name })
-        // Not the message: CLI errors echo their arguments, which contain item text.
+    try {
+      for (const item of store.listActionItems({ meetingId, status: 'proposed' })) {
+        if (item.proposalRef) continue
+        this.#requireOutputAllowed(meetingId)
+        try {
+          const ref = await sink.propose(auth, meeting, item)
+          store.setActionItemStatus(item.id, 'proposed', ref)
+          count++
+        } catch (err) {
+          // Leave it unproposed; a later call retries. Never fail the report for this.
+          log('warn', 'report.propose_failed', { meetingId, itemId: item.id, sink: sink.name, error: (err as Error).name })
+          // Not the message: CLI errors echo their arguments, which contain item text.
+        }
       }
+    } finally {
+      if (count > 0) store.recordProcessing({ meetingId, step: 'action-proposal', location: 'local', detail: `${sink.name}, ${count} item(s)` })
     }
-    if (count > 0) store.recordProcessing({ meetingId, step: 'action-proposal', location: 'local', detail: `${sink.name}, ${count} item(s)` })
     return count
   }
 
@@ -146,6 +166,7 @@ export class ReportService {
     const item = this.#d.store.listActionItems().find((i) => i.id === itemId)
     if (!item) throw new ReportError(`Action item ${itemId} not found`, 404)
     if (item.status !== 'proposed') throw new ReportError(`Action item is already ${item.status}`, 409)
+    if (this.#d.memoryRoot) this.#requireOutputAllowed(item.meetingId)
     const updated = this.#d.store.setActionItemStatus(itemId, decision)
     await this.writeMemoryNote(item.meetingId)
     return updated
