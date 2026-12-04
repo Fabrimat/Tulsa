@@ -25,8 +25,8 @@ export function iconButton(name: string, label: string, onClick: (event: Event) 
   return h('button', { type: 'button', class: `button icon-button ${extra}`.trim(), 'aria-label': label, title: label, onclick: onClick }, ico(name))
 }
 
-export function textButton(name: string | null, label: string, onClick: (event: Event) => void, variant = '', disabled = false): HTMLButtonElement {
-  return h('button', { type: 'button', class: `button ${variant}`.trim(), disabled, onclick: onClick }, name ? ico(name) : null, h('span', {}, label))
+export function textButton(name: string | null, label: string, onClick: (event: Event) => void, variant = '', disabled = false, focus?: string): HTMLButtonElement {
+  return h('button', { type: 'button', class: `button ${variant}`.trim(), disabled, 'data-focus': focus, onclick: onClick }, name ? ico(name) : null, h('span', {}, label))
 }
 
 export function badge(text: string, tone: Tone = 'neutral', icon?: string): HTMLSpanElement {

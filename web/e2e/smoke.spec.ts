@@ -67,15 +67,17 @@ async function mockApi(page: Page): Promise<Mock> {
 
 async function watch(page: Page) {
   const problems: string[] = []
+  const csp: string[] = []
+  // Reported from every document, so reloads and navigations cannot hide a violation.
+  await page.exposeFunction('__reportCsp', (entry: string) => csp.push(entry))
   await page.addInitScript(() => {
     document.addEventListener('securitypolicyviolation', (e) => {
-      ;(window as unknown as { __csp: string[] }).__csp ??= []
-      ;(window as unknown as { __csp: string[] }).__csp.push(`${e.violatedDirective} ${e.blockedURI}`)
+      void (window as unknown as { __reportCsp: (s: string) => Promise<void> }).__reportCsp(`${e.violatedDirective} ${e.blockedURI}`)
     })
   })
   page.on('console', (m) => { if (m.type() === 'error') problems.push(`console: ${m.text()}`) })
   page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`))
-  return { problems, csp: () => page.evaluate(() => (window as unknown as { __csp?: string[] }).__csp ?? []) }
+  return { problems, csp: async () => csp }
 }
 
 async function shots(page: Page, name: string) {
@@ -210,7 +212,7 @@ test('sign in shows 401 and 429 states distinctly and does not retry', async ({ 
   expect(calls).toBe(2)
 })
 
-test('approval errors: 403, 404 and 409 are explained', async ({ page }) => {
+test('approval errors: 409 conflict is explained and the list reloads', async ({ page }) => {
   const mock = await mockApi(page)
   await signIn(page, false)
   await expect(page.getByRole('heading', { name: 'Meetings' })).toBeVisible()
@@ -221,6 +223,36 @@ test('approval errors: 403, 404 and 409 are explained', async ({ page }) => {
   await page.getByRole('button', { name: 'Approve', exact: true }).first().click()
   await page.getByRole('button', { name: 'Confirm approve' }).click()
   await expect(page.getByText('Already decided or blocked')).toBeVisible()
+})
+
+test('approval errors: 403 without an admin token and 404 for a missing item', async ({ page }) => {
+  await mockApi(page)
+  const seen = await watch(page)
+  // Entering an API token as the admin token: the server answers 403.
+  await page.goto(APP)
+  await page.getByLabel('API token (required)').fill(API)
+  await page.getByLabel('Admin token (optional)').fill(API)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByRole('heading', { name: 'Meetings' })).toBeVisible()
+  await page.goto(`${APP}#/m/m-1`)
+  await page.getByRole('button', { name: 'Approve', exact: true }).first().click()
+  await page.getByRole('button', { name: 'Confirm approve' }).click()
+  await expect(page.getByText('This token cannot decide action items')).toBeVisible()
+  // Focus returns to the decided item instead of the page body.
+  await expect(page.locator('li[data-focus="item-i-1"]')).toBeFocused()
+  expect(await seen.csp()).toEqual([])
+
+  // A missing item: remove it from the mock's list while the page still shows it.
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+  await page.route((url) => url.pathname.startsWith('/meetings') || url.pathname === '/people', (route) => {
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith('/approve')) return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Action item not found.' }) })
+    if (url.pathname === '/people') return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ people: [] }) })
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify(detail('m-1', [{ id: 'i-1', text: 'Send the milestone plan', status: 'proposed' }], true)) })
+  })
+  await page.getByRole('button', { name: 'Approve', exact: true }).first().click()
+  await page.getByRole('button', { name: 'Confirm approve' }).click()
+  await expect(page.getByText('That action item was not found in this meeting.')).toBeVisible()
 })
 
 test('service worker: caches only the shell, never API traffic, and the shell loads offline', async ({ page, context }) => {

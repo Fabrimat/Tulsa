@@ -94,12 +94,14 @@ export function createApp(root: HTMLElement, deps: AppDeps): { destroy(): void }
     offline.hidden = navigator.onLine !== false
   }
 
+  let first = true
   const render = (): void => {
     view?.destroy()
     view = null
     drawNav()
     if (!session.signedIn) {
       view = mountSignIn(main, ctx)
+      first = false
       return
     }
     const route = parseRoute(location.hash)
@@ -109,6 +111,9 @@ export function createApp(root: HTMLElement, deps: AppDeps): { destroy(): void }
       case 'room': view = mountRoomView(main, ctx, route.id); break
       default: view = mountList(main, ctx)
     }
+    // Keyboard and screen reader users land on the new screen, not on whatever was removed.
+    if (!first) main.focus({ preventScroll: true })
+    first = false
   }
 
   const onHash = (): void => render()

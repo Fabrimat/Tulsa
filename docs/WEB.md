@@ -97,11 +97,11 @@ next reload.
 ```sh
 mise exec -- pnpm check            # typecheck, lint and unit tests, including web/test
 mise exec -- pnpm build:web
-huginn-browser run npx playwright test -c web/e2e/playwright.config.ts
+pnpm test:e2e
 ```
 
 The Playwright smoke test serves `web/dist` with a strict CSP, mocks the API
 with synthetic data, asserts zero CSP violations and console errors, and
-writes light and dark screenshots to `.bench/web-screens/`. On other machines
-run `npx playwright install chromium` first, then the same `playwright test`
-command.
+writes light and dark screenshots to `.bench/web-screens/`. It needs a Chromium
+that Playwright can launch (`npx playwright install chromium`, or a container
+image that ships one).

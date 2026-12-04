@@ -9,7 +9,7 @@ describe('api client', () => {
     const f = fakeFetch(() => ({ body: { meetings: [] } }))
     await new Api(tokens(), f.impl).listMeetings(50, 'acme & co')
     const call = f.calls[0]!
-    expect(call.url).toBe('/meetings?limit=50&client=acme+%26+co')
+    expect(call.url).toBe('/meetings?limit=50&client=acme%20%26%20co')
     expect(call.url).not.toContain('api-secret')
     expect((call.init.headers as Record<string, string>).authorization).toBe('Bearer api-secret')
     expect(call.init.credentials).toBe('omit')
@@ -36,7 +36,7 @@ describe('api client', () => {
     const file = new File(['abc'], 'weekly sync.wav')
     await new Api(tokens(), f.impl).upload('m/1', file, 'room')
     const call = f.calls[0]!
-    expect(call.url).toBe('/meetings/m%2F1/upload?filename=weekly+sync.wav&layout=room')
+    expect(call.url).toBe('/meetings/m%2F1/upload?filename=weekly%20sync.wav&layout=room')
     expect(call.init.body).toBe(file)
     expect((call.init.headers as Record<string, string>)['content-type']).toBe('application/octet-stream')
   })

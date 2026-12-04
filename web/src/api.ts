@@ -54,6 +54,11 @@ export interface RequestOptions {
   signal?: AbortSignal
 }
 
+/** Percent-encoded query string (spaces as %20, like the plugin; safe for any server decoder). */
+export function queryString(params: Record<string, string>): string {
+  return Object.entries(params).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&')
+}
+
 export class Api {
   readonly #tokens: TokenSource
   readonly #fetch: typeof fetch
@@ -100,9 +105,9 @@ export class Api {
   }
 
   async listMeetings(limit = 50, client = ''): Promise<MeetingRow[]> {
-    const query = new URLSearchParams({ limit: String(limit) })
-    if (client.trim()) query.set('client', client.trim())
-    return (await this.request<{ meetings: MeetingRow[] }>(`/meetings?${query}`)).meetings
+    const query: Record<string, string> = { limit: String(limit) }
+    if (client.trim()) query.client = client.trim()
+    return (await this.request<{ meetings: MeetingRow[] }>(`/meetings?${queryString(query)}`)).meetings
   }
 
   getMeeting(id: string): Promise<MeetingDetail> {
@@ -123,9 +128,9 @@ export class Api {
 
   /** The File itself is the body; `layout` only applies to audio and video. */
   upload(id: string, file: File, layout: Layout | undefined, signal?: AbortSignal): Promise<{ producedBy?: string; segments?: number }> {
-    const query = new URLSearchParams({ filename: file.name })
-    if (layout) query.set('layout', layout)
-    return this.request(`/meetings/${encodeURIComponent(id)}/upload?${query}`, { method: 'POST', body: file, contentType: 'application/octet-stream', signal })
+    const query: Record<string, string> = { filename: file.name }
+    if (layout) query.layout = layout
+    return this.request(`/meetings/${encodeURIComponent(id)}/upload?${queryString(query)}`, { method: 'POST', body: file, contentType: 'application/octet-stream', signal })
   }
 
   decide(meetingId: string, itemId: string, decision: 'approve' | 'reject'): Promise<{ actionItem: ActionItemRow }> {

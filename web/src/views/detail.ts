@@ -25,6 +25,8 @@ export function mountDetail(container: HTMLElement, ctx: AppContext, id: string)
   let seq = 0
   let detail: MeetingDetail | null = null
   let people: PersonRow[] = []
+  let peopleFailed = false
+  let focusKey: string | null = null
   let notice: HTMLElement | null = null
   let pendingAction: { itemId: string; decision: 'approve' | 'reject' } | null = null
   let actionError: { itemId: string; text: string } | null = null
@@ -36,11 +38,20 @@ export function mountDetail(container: HTMLElement, ctx: AppContext, id: string)
   const load = (): void => {
     const mine = ++seq
     if (!detail) replace(root, busy('Loading meeting'))
-    Promise.all([ctx.api.getMeeting(id), ctx.api.listPeople().catch(() => [] as PersonRow[])]).then(
-      ([next, who]) => {
+    // The opt-out list is read only after the meeting read succeeded, so a rejected token costs one attempt.
+    ctx.api.getMeeting(id).then(
+      async (next) => {
+        let who: PersonRow[] = []
+        let failed = false
+        try {
+          who = await ctx.api.listPeople()
+        } catch {
+          failed = true
+        }
         if (!alive || mine !== seq) return
         detail = next
         people = who
+        peopleFailed = failed
         draw()
       },
       (err: unknown) => {
@@ -57,7 +68,7 @@ export function mountDetail(container: HTMLElement, ctx: AppContext, id: string)
     if (!detail) return
     const d = detail
     const m = d.meeting
-    const restricted = resultsRestricted(d, people)
+    const restricted = peopleFailed || resultsRestricted(d, people)
     const notified = (d.notices ?? []).filter((n) => n.notifiedAt).length
     replace(
       root,
@@ -65,13 +76,22 @@ export function mountDetail(container: HTMLElement, ctx: AppContext, id: string)
       h('div', { class: 'stack gap-xs' }, h('h2', {}, m.title), h('p', { class: 'muted text-sm' }, `${m.clientTag} · ${m.occurredAt.slice(0, 10)}`), h('div', { class: 'row gap-xs wrap' }, cloudBadge(Boolean(m.settings?.cloudProcessing)), badge(`${notified} notified`))),
       notice,
       roomCard(m.title),
-      restricted ? callout('warning', 'Some speaker information is hidden', 'Tulsa withholds reports, action items and participation whose source speakers cannot be verified.') : null,
+      peopleFailed
+        ? h('div', { class: 'stack gap-sm' }, callout('warning', 'Results hidden for now', 'Tulsa could not check who opted out, so it is not showing the report, action items or participation.'), textButton('refresh', 'Try again', load))
+        : restricted ? callout('warning', 'Some speaker information is hidden', 'Tulsa withholds reports, action items and participation whose source speakers cannot be verified.') : null,
       restricted ? null : reportCard(d),
       restricted ? null : actionsCard(d),
       restricted ? null : participationCard(d),
       d.transcript ? null : uploadCard(),
       ledgerCard(d)
     )
+    // Redraws rebuild the DOM: put keyboard focus back on the control the person just used.
+    if (focusKey) {
+      const target = root.querySelector<HTMLElement>(`[data-focus="${focusKey}"]`)
+      target?.focus()
+      if (target && document.activeElement === target) focusKey = null
+      else if (target && (target as HTMLButtonElement).disabled !== true) focusKey = null
+    }
   }
 
   // Room entry: needs the live token; browser recording captures the microphone only.
@@ -88,7 +108,7 @@ export function mountDetail(container: HTMLElement, ctx: AppContext, id: string)
 
   const reportCard = (d: MeetingDetail): HTMLElement => {
     const report = d.report
-    const generate = textButton('file-text', report ? 'Rewrite report' : 'Generate report', () => void generateReport(), report ? 'outline' : 'solid', working !== null || !d.transcript)
+    const generate = textButton('file-text', report ? 'Rewrite report' : 'Generate report', () => void generateReport(), report ? 'outline' : 'solid', working !== null || !d.transcript, 'report')
     return card(
       'Report',
       report
@@ -100,6 +120,7 @@ export function mountDetail(container: HTMLElement, ctx: AppContext, id: string)
   }
 
   const generateReport = async (): Promise<void> => {
+    focusKey = 'report'
     working = 'report'
     draw()
     try {
@@ -128,18 +149,19 @@ export function mountDetail(container: HTMLElement, ctx: AppContext, id: string)
 
   const approvalLock = (unlocked: boolean): HTMLElement => {
     if (unlocked) {
-      return h('div', { class: 'row gap-xs wrap' }, badge('Approvals unlocked', 'success', 'unlock'), textButton('lock', 'Lock approvals', () => ctx.session.setAdmin(null), 'outline'))
+      return h('div', { class: 'row gap-xs wrap' }, badge('Approvals unlocked', 'success', 'unlock'), textButton('lock', 'Lock approvals', () => { focusKey = 'unlock'; ctx.session.setAdmin(null) }, 'outline', false, 'lock'))
     }
-    if (!unlocking) return h('div', { class: 'row gap-xs wrap' }, textButton('lock', 'Unlock approvals', () => { unlocking = true; draw() }, 'outline'), h('span', { class: 'muted text-sm' }, 'Needs the admin token. It stays in memory only.'))
+    if (!unlocking) return h('div', { class: 'row gap-xs wrap' }, textButton('lock', 'Unlock approvals', () => { unlocking = true; draw() }, 'outline', false, 'unlock'), h('span', { class: 'muted text-sm' }, 'Needs the admin token. It stays in memory only.'))
     const input = h('input', { type: 'password', name: 'admin', autocomplete: 'off', spellcheck: 'false' })
     const form = h('form', { class: 'row gap-xs wrap', 'aria-label': 'Unlock approvals', onsubmit: (event: Event) => {
       event.preventDefault()
       const token = input.value.trim()
       input.value = ''
       unlocking = false
+      focusKey = 'lock'
       if (token) ctx.session.setAdmin(token)
-      else draw()
-    } }, field('Admin token', input), textButton('check', 'Unlock', () => form.requestSubmit(), 'solid'), textButton('close', 'Cancel', () => { unlocking = false; draw() }))
+      else { focusKey = 'unlock'; draw() }
+    } }, field('Admin token', input), textButton('check', 'Unlock', () => form.requestSubmit(), 'solid'), textButton('close', 'Cancel', () => { unlocking = false; focusKey = 'unlock'; draw() }))
     queueMicrotask(() => input.focus())
     return form
   }
@@ -157,26 +179,27 @@ export function mountDetail(container: HTMLElement, ctx: AppContext, id: string)
         children.push(
           h('div', { class: 'confirm', role: 'group', 'aria-label': `Confirm ${verb.toLowerCase()}` },
             h('p', {}, `${verb} this action item? ${confirming === 'approve' ? 'This only marks it approved in Tulsa; nothing is sent elsewhere.' : 'It will be marked rejected in Tulsa.'}`),
-            h('div', { class: 'row gap-xs wrap' }, textButton(confirming === 'approve' ? 'check' : 'close', `Confirm ${verb.toLowerCase()}`, () => void decide(item.id, confirming), confirming === 'approve' ? 'solid' : 'danger', working !== null), textButton(null, 'Cancel', () => { pendingAction = null; draw() }))
+            h('div', { class: 'row gap-xs wrap' }, textButton(confirming === 'approve' ? 'check' : 'close', `Confirm ${verb.toLowerCase()}`, () => void decide(item.id, confirming), confirming === 'approve' ? 'solid' : 'danger', working !== null, 'confirm'), textButton(null, 'Cancel', () => { pendingAction = null; focusKey = `${confirming}-${item.id}`; draw() }))
           )
         )
       } else {
         children.push(
           h('div', { class: 'row gap-xs wrap' },
-            textButton('check', 'Approve', () => { pendingAction = { itemId: item.id, decision: 'approve' }; actionError = null; draw() }, 'outline', !unlocked || working !== null),
-            textButton('close', 'Reject', () => { pendingAction = { itemId: item.id, decision: 'reject' }; actionError = null; draw() }, 'outline', !unlocked || working !== null)
+            textButton('check', 'Approve', () => { pendingAction = { itemId: item.id, decision: 'approve' }; actionError = null; focusKey = 'confirm'; draw() }, 'outline', !unlocked || working !== null, `approve-${item.id}`),
+            textButton('close', 'Reject', () => { pendingAction = { itemId: item.id, decision: 'reject' }; actionError = null; focusKey = 'confirm'; draw() }, 'outline', !unlocked || working !== null, `reject-${item.id}`)
           )
         )
       }
     }
     if (actionError?.itemId === item.id) children.push(callout('danger', 'Decision not applied', actionError.text))
-    return h('li', { class: 'action-item stack gap-xs' }, ...children)
+    return h('li', { class: 'action-item stack gap-xs', tabindex: '-1', 'data-focus': `item-${item.id}` }, ...children)
   }
 
   const decide = async (itemId: string, decision: 'approve' | 'reject'): Promise<void> => {
     working = 'decide'
     draw()
     let text = ''
+    let rejectedOrThrottled = false
     try {
       await ctx.api.decide(id, itemId, decision)
     } catch (err) {
@@ -187,14 +210,18 @@ export function mountDetail(container: HTMLElement, ctx: AppContext, id: string)
           : err.kind === 'conflict' ? `Already decided or blocked: ${errorText(err)} The list was reloaded.`
           : err.kind === 'unauthorized' ? 'The admin token was rejected. Approvals are locked again.'
           : errorText(err)
+        rejectedOrThrottled = err.kind === 'unauthorized' || err.kind === 'throttled'
         if (err.kind === 'unauthorized') ctx.session.setAdmin(null)
       } else text = 'Something went wrong.'
     }
     working = null
     pendingAction = null
     actionError = text ? { itemId, text } : null
-    // The decision may have been recorded even on a conflict: always reload.
-    load()
+    focusKey = `item-${itemId}`
+    // The decision may have been recorded even on a conflict, so reload. A rejected or throttled
+    // token is the exception: no automatic follow-up request.
+    if (rejectedOrThrottled) draw()
+    else load()
   }
 
   const participationCard = (d: MeetingDetail): HTMLElement | null => {
@@ -226,15 +253,18 @@ export function mountDetail(container: HTMLElement, ctx: AppContext, id: string)
 
   // Upload: the File is streamed as the raw body. The selection stays after a failure for retry.
   let chosen: File | null = null
+  // One input node for the whole view: redraws must not empty the picker next to a kept selection.
+  const picker = h('input', { type: 'file', name: 'file', accept: [...TRANSCRIPT_EXTENSIONS, ...MEDIA_EXTENSIONS].join(','), 'data-focus': 'picker' })
+  picker.addEventListener('change', () => {
+    chosen = picker.files?.[0] ?? null
+    uploadError = null
+    focusKey = 'picker'
+    draw()
+  })
   let layout: Layout = 'mixed'
   let uploadError: HTMLElement | null = null
   const uploadCard = (): HTMLElement => {
-    const picker = h('input', { type: 'file', name: 'file', accept: [...TRANSCRIPT_EXTENSIONS, ...MEDIA_EXTENSIONS].join(','), disabled: working !== null })
-    picker.addEventListener('change', () => {
-      chosen = picker.files?.[0] ?? null
-      uploadError = null
-      draw()
-    })
+    picker.disabled = working !== null
     const kind = chosen ? uploadKind(chosen.name) : null
     const tooBig = chosen ? chosen.size > MAX_UPLOAD_BYTES : false
     const layouts: [Layout, string, string][] = [['room', 'room', 'Room (one mic)'], ['mic-system', 'microphone', 'Mic and system'], ['mixed', 'activity', 'Mixed']]
@@ -271,6 +301,7 @@ export function mountDetail(container: HTMLElement, ctx: AppContext, id: string)
       const result = await ctx.api.upload(id, chosen, kind === 'media' ? layout : undefined)
       working = null
       chosen = null
+      picker.value = ''
       notice = callout('success', 'Upload processed', result?.segments !== undefined ? `${result.segments} transcript segment(s).` : 'The file was processed.')
       load()
     } catch (err) {

@@ -142,6 +142,43 @@ describe('meeting detail', () => {
   })
 })
 
+describe('meeting detail without the opt-out list', () => {
+  it('withholds results and offers a retry when the people read fails', async () => {
+    const { ctx, calls } = context((url) => (url === '/people' ? { status: 500, body: { error: 'boom' } } : { body: detailBody() }))
+    const root = document.createElement('div')
+    document.body.append(root)
+    mountDetail(root, ctx, 'm1')
+    await flush()
+    expect(root.textContent).toContain('Results hidden for now')
+    expect(root.textContent).not.toContain('Decisions')
+    expect(root.querySelector('.voice-ring')).toBeNull()
+    expect(calls.map((c) => c.url)).toEqual(['/meetings/m1', '/people'])
+  })
+
+  it('does not read people when the meeting read fails', async () => {
+    const { ctx, calls } = context(() => ({ status: 401, body: { error: 'x' } }))
+    const root = document.createElement('div')
+    document.body.append(root)
+    mountDetail(root, ctx, 'm1')
+    await flush()
+    expect(calls.map((c) => c.url)).toEqual(['/meetings/m1'])
+  })
+
+  it('does not reload after a rejected admin token', async () => {
+    const { ctx, calls } = context((url, init) => (url === '/people' ? { body: { people: [] } } : init.method === 'POST' ? { status: 429, body: { error: 'slow down' } } : { body: detailBody() }), 'admin-secret')
+    const root = document.createElement('div')
+    document.body.append(root)
+    mountDetail(root, ctx, 'm1')
+    await flush()
+    const click = (text: string) => [...root.querySelectorAll('button')].find((b) => b.textContent?.trim() === text)?.click()
+    click('Approve')
+    click('Confirm approve')
+    await flush()
+    expect(calls.filter((c) => c.url === '/meetings/m1')).toHaveLength(1)
+    expect(root.textContent).toContain('Too many failed attempts')
+  })
+})
+
 describe('create meeting', () => {
   it('requires an explicit cloud choice and sends it with the switches', async () => {
     const { ctx, calls, routes } = context(() => ({ status: 201, body: { meeting: meeting({ id: 'new1' }) } }))
