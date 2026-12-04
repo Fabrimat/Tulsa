@@ -36,13 +36,21 @@ const INVALID = [
   'https://1.2.3',
   'https://256.1.1.1',
   'https://010.0.0.1',
-  'https://[::ffff:1.2.3.4]'
+  'https://[::ffff:1.2.3.4]',
+  'https://[::ffff:102:304]',
+  'https://[0:0:0:0:0:ffff:6440:a]:8443',
+  'https://\u212Aelvin.example',
+  'https://tülsa.example'
 ]
 
 describe('TULSA_APP_ORIGINS', () => {
   it('parses and normalizes like the Rust listener', () => {
     for (const [input, expected] of VALID) expect(parseAppOrigin(input), input).toBe(expected)
     for (const input of INVALID) expect(() => parseAppOrigin(input), input).toThrow(/TULSA_APP_ORIGINS/)
+    // A Kelvin sign would lowercase to an ASCII 'k' in JavaScript: refused before folding.
+    expect('\u212A'.toLowerCase()).toBe('k')
+    expect(() => parseAppOrigin('https://\u212Aelvin.example')).toThrow(/TULSA_APP_ORIGINS/)
+    expect(parseAppOrigin('https://[fd7a:115c:a1e0::5]')).toBe('https://[fd7a:115c:a1e0::5]')
     expect(parseAppOrigins(undefined)).toEqual([])
     expect(parseAppOrigins('  ')).toEqual([])
     expect(parseAppOrigins('https://a.example, http://127.0.0.1:3000,https://A.example')).toEqual(['https://a.example', 'http://127.0.0.1:3000'])

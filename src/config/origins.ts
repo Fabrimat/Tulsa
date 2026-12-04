@@ -20,6 +20,8 @@ const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 
 export function parseAppOrigin(entry: string): string {
   const invalid = () => new Error(`TULSA_APP_ORIGINS entries must be https://host[:port] (http only for loopback), got ${JSON.stringify(entry)}`)
+  // ASCII only, like Rust's to_ascii_lowercase: toLowerCase would fold a Kelvin sign into 'k'.
+  if ([...entry].some((c) => c.charCodeAt(0) > 0x7f)) throw invalid()
   const lower = entry.toLowerCase()
   const split = lower.indexOf('://')
   if (split < 0) throw invalid()
@@ -35,6 +37,8 @@ export function parseAppOrigin(entry: string): string {
     // Embedded IPv4 forms serialize differently across implementations: refuse them.
     if (address.includes('.') || !isIPv6(address)) throw invalid()
     host = `[${new URL(`http://[${address}]`).hostname.slice(1, -1)}]`
+    // IPv4-mapped (::ffff:a.b.c.d in any spelling): use the IPv4 form instead.
+    if (/^\[::ffff:[0-9a-f]{1,4}:[0-9a-f]{1,4}\]$/.test(host)) throw invalid()
     const after = authority.slice(close + 1)
     if (after !== '') {
       if (!after.startsWith(':')) throw invalid()

@@ -45,6 +45,10 @@ fn parse_origin(entry: &str) -> Result<String, String> {
             return Err(invalid());
         }
         let address = address.parse::<Ipv6Addr>().map_err(|_| invalid())?;
+        // IPv4-mapped (::ffff:a.b.c.d in any spelling): use the IPv4 form instead.
+        if address.to_ipv4_mapped().is_some() {
+            return Err(invalid());
+        }
         let port = match after {
             "" => None,
             _ => Some(after.strip_prefix(':').ok_or_else(invalid)?),
@@ -263,6 +267,10 @@ mod tests {
         "https://256.1.1.1",
         "https://010.0.0.1",
         "https://[::ffff:1.2.3.4]",
+        "https://[::ffff:102:304]",
+        "https://[0:0:0:0:0:ffff:6440:a]:8443",
+        "https://\u{212a}elvin.example",
+        "https://tülsa.example",
     ];
 
     #[test]
@@ -273,6 +281,10 @@ mod tests {
         for input in INVALID {
             assert!(parse_origin(input).is_err(), "{input}");
         }
+        assert_eq!(
+            parse_origin("https://[fd7a:115c:a1e0::5]").as_deref(),
+            Ok("https://[fd7a:115c:a1e0::5]")
+        );
         assert_eq!(parse_origins("").unwrap(), Vec::<String>::new());
         assert_eq!(parse_origins("  ").unwrap(), Vec::<String>::new());
         assert_eq!(
