@@ -4,10 +4,11 @@ import { glyph } from '../../../plugin/src/room/marks.ts'
 import { CaptureError, MicCapture, captureSupport, listMicrophones, type MicDevice } from './capture.ts'
 import { demoOnCamera, demoVoices } from './fixtures.ts'
 import { ico } from './icons.ts'
-import { defaultLiveUrl, type LiveRoomVoice, type LiveServerMessage } from './messages.ts'
+import { defaultLiveUrl, type CloseKind, type LiveRoomVoice, type LiveServerMessage } from './messages.ts'
 import { glyphIndex, RoomModel, SORT_KEYS, SORT_LABELS, sharePercent, type SortKey } from './model.ts'
 import { ObserveClient, type ObserveState } from './observe.ts'
 import { LiveRecorder, RecorderError } from './recorder.ts'
+import { observerAlert, observerBadge, resumesObserving } from './status.ts'
 
 export interface RoomViewOptions {
   meetingId: string
@@ -89,6 +90,8 @@ export function mountRoom(container: HTMLElement, options: RoomViewOptions): { d
   let warning = ''
   let deviceId = ''
   let announced = ''
+  /** True after our own normal stop, until the next recording starts. */
+  let stoppedByUser = false
   let clock: ReturnType<typeof setInterval> | undefined
   let fade: ReturnType<typeof setTimeout> | undefined
   let lastLevel = 0
@@ -247,17 +250,10 @@ export function mountRoom(container: HTMLElement, options: RoomViewOptions): { d
       text = recording === 'starting' ? 'Starting' : 'Stopping'
     } else if (options.demo) {
       text = 'Preview'
-    } else if (observeState.kind === 'open') {
-      text = 'Live'
-      kind = 'live'
-    } else if (observeState.kind === 'reconnecting') {
-      text = `Reconnecting ${observeState.attempt}/${observeState.max}`
-    } else if (observeState.kind === 'connecting') {
-      text = 'Connecting'
-    } else if (observeState.kind === 'ended' || model.ended) {
-      text = 'Ended'
-    } else if (observeState.kind === 'failed') {
-      text = observeState.reason === 'no-room' ? 'Waiting' : 'Offline'
+    } else {
+      text = observerBadge(observeState, stoppedByUser)
+      if (text === 'Live') kind = 'live'
+      if (!text && model.ended) text = 'Ended'
     }
     badge.textContent = text
     badge.dataset.kind = kind
@@ -274,7 +270,7 @@ export function mountRoom(container: HTMLElement, options: RoomViewOptions): { d
   }
 
   function renderAlert(): void {
-    const message = alertText || (observeState.kind === 'failed' && recording === 'idle' ? observeState.message : '') || model.error
+    const message = alertText || (recording === 'idle' ? observerAlert(observeState, stoppedByUser) : '') || model.error
     alertBox.hidden = !message
     alertText$.textContent = message
     // Manual retry only: nothing here reconnects by itself after a failure.
@@ -410,7 +406,7 @@ export function mountRoom(container: HTMLElement, options: RoomViewOptions): { d
     meter.style.setProperty('--lr-level', `${Math.round(level * 100)}%`)
   }
 
-  function failRecording(message: string): void {
+  function failRecording(message: string, reason?: CloseKind): void {
     alertText = message
     void capture?.stop()
     capture = undefined
@@ -419,7 +415,8 @@ export function mountRoom(container: HTMLElement, options: RoomViewOptions): { d
     clearInterval(clock)
     warning = ''
     recording = 'idle'
-    resumeObserving()
+    if (resumesObserving(reason)) resumeObserving()
+    else observeState = { kind: 'failed', reason: 'auth', message }
     render()
   }
 
@@ -437,6 +434,7 @@ export function mountRoom(container: HTMLElement, options: RoomViewOptions): { d
   async function startRecording(): Promise<void> {
     if (recording !== 'idle' || options.demo) return
     alertText = ''
+    stoppedByUser = false
     const unsupported = captureSupport()
     if (unsupported) {
       alertText = unsupported.message
@@ -478,7 +476,7 @@ export function mountRoom(container: HTMLElement, options: RoomViewOptions): { d
         warning = w ?? ''
         renderRecordButton()
       },
-      onClosed: (_kind, message) => failRecording(message)
+      onClosed: (kind, message) => failRecording(message, kind)
     })
     recorder = rec
     try {
@@ -523,6 +521,7 @@ export function mountRoom(container: HTMLElement, options: RoomViewOptions): { d
     warning = ''
     recording = 'idle'
     live.textContent = 'Recording stopped'
+    stoppedByUser = true
     resumeObserving()
     render()
   }
