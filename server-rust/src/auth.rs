@@ -51,7 +51,7 @@ pub(crate) struct Auth {
 
 #[cfg(test)]
 impl Auth {
-    fn from_tokens(tokens: [&str; 4]) -> Self {
+    pub(crate) fn from_tokens(tokens: [&str; 4]) -> Self {
         Self {
             secrets: tokens.map(digest),
             attempts: Arc::default(),

@@ -130,6 +130,17 @@ async fn health() -> Json<Value> {
     Json(json!({ "ok": true, "rssBytes": kib * 1024 }))
 }
 
+fn app(state: State) -> Router {
+    // Explicit routes win over api::router()'s fallback, so /app never reaches Auth.
+    Router::new()
+        .route("/health", get(health))
+        .route("/mcp", any(mcp::handle))
+        .merge(web::router())
+        .merge(live::router())
+        .merge(api::router())
+        .with_state(state)
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() {
     if let Err(error) = run().await {
@@ -171,13 +182,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     for address in &addresses {
         listeners.push(TcpListener::bind(address).await?);
     }
-    let app = Router::new()
-        .route("/health", get(health))
-        .route("/mcp", any(mcp::handle))
-        .merge(web::router())
-        .merge(live::router())
-        .merge(api::router())
-        .with_state(state.clone());
+    let app = app(state.clone());
     let listed = addresses
         .iter()
         .map(ToString::to_string)
@@ -236,4 +241,191 @@ async fn shutdown(
         _ = tokio::signal::ctrl_c() => {}
     }
     begin.send_replace(true);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        body::{Body, Bytes},
+        http::{Request, Response, StatusCode},
+    };
+    use http_body_util::BodyExt;
+    use hyper_util::rt::TokioIo;
+
+    async fn serve(web_dir: &std::path::Path) -> (State, SocketAddr) {
+        let origins = net::parse_origins("https://tulsa-host.example-tailnet.ts.net").unwrap();
+        let state = State {
+            auth: Auth::from_tokens([
+                "synthetic-api-token-0123456789abcdef",
+                "synthetic-mcp-token-0123456789abcdef",
+                "synthetic-admin-token-0123456789abcdef",
+                "synthetic-live-token-0123456789abcdef",
+            ]),
+            approvals: tokio_util::task::TaskTracker::new(),
+            data_dir: web_dir.join("data"),
+            jobs: Arc::new(Semaphore::new(1)),
+            privacy_jobs: Arc::new(Semaphore::new(1)),
+            live: live::Rooms::default(),
+            live_limit: 1,
+            node: "node".into(),
+            web: Arc::new(web::WebApp::load(web_dir, &origins)),
+            app_origins: origins.into(),
+            trust_proxy: false,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = app(state.clone());
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+        });
+        (state, address)
+    }
+
+    async fn send(
+        address: SocketAddr,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+    ) -> Response<Bytes> {
+        let stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "127.0.0.1");
+        if let Some(token) = token {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        let response = sender
+            .send_request(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let (parts, body) = response.into_parts();
+        Response::from_parts(parts, body.collect().await.unwrap().to_bytes())
+    }
+
+    fn assert_secure(response: &Response<Bytes>) {
+        let headers = response.headers();
+        for name in [
+            "content-security-policy",
+            "x-content-type-options",
+            "referrer-policy",
+            "x-frame-options",
+            "cross-origin-opener-policy",
+            "cross-origin-resource-policy",
+            "permissions-policy",
+            "cache-control",
+        ] {
+            assert!(headers.contains_key(name), "{name}");
+        }
+        assert!(
+            headers["content-security-policy"]
+                .to_str()
+                .unwrap()
+                .contains("connect-src 'self' wss://tulsa-host.example-tailnet.ts.net;")
+        );
+        assert!(
+            !headers
+                .keys()
+                .any(|k| k.as_str().starts_with("access-control-"))
+        );
+    }
+
+    #[tokio::test]
+    async fn app_routes_are_served_without_touching_auth() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("index.html"),
+            "<!doctype html><title>Synthetic</title>",
+        )
+        .unwrap();
+        fs::write(dir.path().join("app.js"), "export {}").unwrap();
+        let (state, address) = serve(dir.path()).await;
+        let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+
+        let redirect = send(address, "GET", "/app", None).await;
+        assert_eq!(redirect.status(), StatusCode::PERMANENT_REDIRECT);
+        assert_eq!(redirect.headers()["location"], "/app/");
+        assert_secure(&redirect);
+
+        let index = send(address, "GET", "/app/", None).await;
+        assert_eq!(index.status(), StatusCode::OK);
+        assert_eq!(index.headers()["content-type"], "text/html; charset=utf-8");
+        assert_eq!(
+            index.body().as_ref(),
+            b"<!doctype html><title>Synthetic</title>"
+        );
+        assert_secure(&index);
+
+        let head = send(address, "HEAD", "/app/app.js", None).await;
+        assert_eq!(head.status(), StatusCode::OK);
+        assert_eq!(
+            head.headers()["content-type"],
+            "text/javascript; charset=utf-8"
+        );
+        assert!(head.body().is_empty());
+
+        let not_allowed = send(address, "POST", "/app/app.js", None).await;
+        assert_eq!(not_allowed.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(not_allowed.headers()["allow"], "GET, HEAD");
+        assert_secure(&not_allowed);
+
+        // Many unknown names: plain 404s, none recorded as a failed login.
+        for path in [
+            "/app/missing.js",
+            "/app/a/b",
+            "/app/%2e%2e/x",
+            "/app//app.js",
+            "/app/.env",
+        ] {
+            for _ in 0..10 {
+                let missing = send(address, "GET", path, None).await;
+                assert_eq!(missing.status(), StatusCode::NOT_FOUND, "{path}");
+                assert_eq!(
+                    missing.headers()["content-type"],
+                    "text/plain; charset=utf-8"
+                );
+                assert_secure(&missing);
+            }
+        }
+        let wrong = axum::http::HeaderMap::from_iter([(
+            axum::http::header::AUTHORIZATION,
+            "Bearer wrong-synthetic-token".parse().unwrap(),
+        )]);
+        for _ in 0..19 {
+            let _ = state.auth.authorize_http(loopback, &wrong);
+        }
+        assert!(!state.auth.blocked(loopback));
+
+        // Blocked for the API now, the client app still loads.
+        let _ = state.auth.authorize_http(loopback, &wrong);
+        assert!(state.auth.blocked(loopback));
+        assert_eq!(
+            send(
+                address,
+                "GET",
+                "/meetings",
+                Some("synthetic-api-token-0123456789abcdef")
+            )
+            .await
+            .status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(
+            send(address, "GET", "/app/", None).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(address, "GET", "/app/missing.js", None).await.status(),
+            StatusCode::NOT_FOUND
+        );
+    }
 }

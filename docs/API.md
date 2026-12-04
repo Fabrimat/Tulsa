@@ -60,10 +60,12 @@ It does not deliver the item or write to external systems.
 
 ## Live capture
 
-1. Open a WebSocket to `ws://<tailnet-ip>:8787/live`. Use a URL with no
-   query string. Native clients omit `Origin`. A browser always sends one, so
-   the upgrade is accepted only when that single `Origin` exactly equals an
-   origin the operator listed in `TULSA_APP_ORIGINS` (see
+1. Open a WebSocket with no query string. Native clients connect to
+   `ws://<tailnet-ip>:8787/live` and omit `Origin`. Browsers connect to
+   `wss://<https-host>/live` through the HTTPS proxy that serves the page,
+   such as `wss://tulsa-host.example-tailnet.ts.net/live`. A browser always
+   sends `Origin`, so the upgrade is accepted only when that single `Origin`
+   exactly equals an origin the operator listed in `TULSA_APP_ORIGINS` (see
    [server mode](SERVER.md#browser-client)). Any other `Origin`, `null` or a
    repeated `Origin` header gets 403. The token still goes in the first
    message, never the URL.

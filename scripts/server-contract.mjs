@@ -5,11 +5,11 @@ import { Buffer } from 'node:buffer'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { createConnection, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import process from 'node:process'
 import { Store } from '../dist/store/store.js'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -25,6 +25,12 @@ const children = []
 const sockets = []
 const timeoutMs = 10000
 const appOrigin = 'https://tulsa-host.example-tailnet.ts.net'
+// Only the Rust listener serves the browser client; the Node serve-server has no /app routes.
+const servesApp = basename(command) !== 'node'
+const webDir = join(storage, 'web')
+const appIndex = '<!doctype html><title>Synthetic Tulsa client</title>'
+await mkdir(webDir)
+await writeFile(join(webDir, 'index.html'), appIndex)
 const speech = new WebSocketServer({ host, port: 0 })
 await once(speech, 'listening')
 speech.on('connection', (ws) => {
@@ -57,6 +63,7 @@ function launch(port, roleTokens) {
       PATH: process.env.PATH,
       TULSA_BIND: `${host}:${port}`,
       TULSA_APP_ORIGINS: appOrigin,
+      TULSA_WEB_DIR: webDir,
       TULSA_DATA_DIR: storage,
       TULSA_MEMORY_ROOT: join(storage, 'notes'),
       TULSA_API_TOKEN: roleTokens.api,
@@ -140,6 +147,11 @@ async function runContract(server) {
   assert.equal(health.ok, true)
   assert(Number.isSafeInteger(health.rssBytes) && health.rssBytes > 0, 'health exposes positive process RSS')
   process.stdout.write('PASS health and RSS\n')
+
+  if (servesApp) {
+    await checkApp(server.base)
+    process.stdout.write('PASS browser client under /app/ without authentication\n')
+  }
 
   await rest('/meetings', 401, { role: 'anonymous' })
   await rest('/meetings', 401, { token: 'invalid-contract-token' })
@@ -420,6 +432,40 @@ async function checkAbortedUpload(base, meetingId, duringUpload) {
     socket.destroy()
   }
   await eventually(async () => (await parts()).length === 0)
+}
+
+async function checkApp(base) {
+  const app = (path, method = 'GET') => globalThis.fetch(base + path, { method, redirect: 'manual', signal: deadline() })
+  function secure(response, label) {
+    const csp = response.headers.get('content-security-policy') ?? ''
+    assert.match(csp, /default-src 'none'/, `${label} CSP`)
+    assert(csp.includes(`connect-src 'self' ${appOrigin.replace('https:', 'wss:')};`), `${label} CSP allows the app WebSocket`)
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff', label)
+    assert.equal(response.headers.get('x-frame-options'), 'DENY', label)
+    assert.equal(response.headers.get('cache-control'), 'no-cache', label)
+    assert(![...response.headers.keys()].some((name) => name.startsWith('access-control-')), `${label} has no CORS headers`)
+  }
+  const redirect = await app('/app')
+  assert.equal(redirect.status, 308)
+  assert.equal(redirect.headers.get('location'), '/app/')
+  secure(redirect, 'GET /app')
+  const index = await app('/app/')
+  assert.equal(index.status, 200)
+  assert.equal(index.headers.get('content-type'), 'text/html; charset=utf-8')
+  assert.equal(await index.text(), appIndex)
+  secure(index, 'GET /app/')
+  const notAllowed = await app('/app/', 'POST')
+  assert.equal(notAllowed.status, 405)
+  assert.equal(notAllowed.headers.get('allow'), 'GET, HEAD')
+  await notAllowed.body?.cancel()
+  // Well past the 20-failure block: unknown names are plain 404s, never counted.
+  for (let attempt = 0; attempt < 25; attempt++) {
+    const missing = await app('/app/missing.js')
+    assert.equal(missing.status, 404)
+    assert.match(missing.headers.get('content-type'), /^text\/plain/)
+    secure(missing, 'GET /app/missing.js')
+    await missing.body?.cancel()
+  }
 }
 
 async function checkOrigins(base) {

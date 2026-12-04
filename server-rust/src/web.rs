@@ -6,6 +6,7 @@ use std::{
     collections::HashMap,
     fs, io,
     io::Read,
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -163,13 +164,38 @@ fn scan(dir: &Path) -> io::Result<(Files, usize)> {
     Ok((files, skipped))
 }
 
-/// Re-checks at request time: the entry must still be a regular file (not a symlink) within
-/// the size cap, since it can change after the startup scan.
+/// `O_NOFOLLOW` without a libc dependency: the value differs by architecture.
+#[cfg(all(
+    target_os = "linux",
+    any(
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
+    )
+))]
+const O_NOFOLLOW: i32 = 0o100000;
+#[cfg(all(
+    target_os = "linux",
+    not(any(
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
+    ))
+))]
+const O_NOFOLLOW: i32 = 0o400000;
+#[cfg(target_os = "macos")]
+const O_NOFOLLOW: i32 = 0x0100;
+
+/// Re-checks at request time on the opened handle itself, so there is no window between the
+/// check and the read: `O_NOFOLLOW` refuses a symlink in the final component, and the
+/// handle's own metadata must still be a regular file within the size cap.
 fn read(path: &Path) -> io::Result<Vec<u8>> {
-    if !fs::symlink_metadata(path)?.file_type().is_file() {
-        return Err(io::Error::other("not a regular file"));
-    }
-    let file = fs::File::open(path)?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW)
+        .open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > MAX_FILE {
         return Err(io::Error::other("not servable"));
@@ -357,6 +383,21 @@ mod tests {
         assert_eq!(
             app.serve("index.html").await.status(),
             StatusCode::NOT_FOUND
+        );
+
+        // The flag itself: opening a symlink fails with ELOOP, a regular file opens.
+        assert!(read(&dir.path().join("app.js")).is_err());
+        fs::write(outside.path().join("plain.js"), "x").unwrap();
+        assert_eq!(read(&outside.path().join("plain.js")).unwrap(), b"x");
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(O_NOFOLLOW)
+                .open(dir.path().join("app.js"))
+                .unwrap_err()
+                .raw_os_error(),
+            Some(40)
         );
 
         let empty = WebApp::load(&dir.path().join("missing"), &[]);
