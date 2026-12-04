@@ -42,6 +42,17 @@ Set at least the following.
 | `TULSA_OWNER_NAME` | Your name, for the mic channel of laptop recordings |
 | `TULSA_ORCA_BOT` | The Orca bot that receives proposed action items |
 
+Add a key without it reaching the screen or the shell history (here the
+Deepgram one):
+
+```sh
+read -rs -p 'DEEPGRAM_API_KEY: ' k && K="$k" python3 -c 'import os,re;p=os.path.expanduser("~/.config/tulsa/env");s=open(p).read();open(p,"w").write(re.sub(r"(?m)^DEEPGRAM_API_KEY=.*$",lambda m:"DEEPGRAM_API_KEY="+os.environ["K"],s))' && unset k; echo
+```
+
+The key travels only through an environment variable, never as a command
+argument, so it doesn't show up in the process list either. The file keeps its
+0600 mode.
+
 ### Transcription and sensitive clients
 
 Speech-to-text runs on **ElevenLabs** by default, for files and live
@@ -184,8 +195,12 @@ WantedBy=default.target
 
 Local agents on the server use the stdio transport instead, started by the agent
 itself:
-- Claude Code and other agents: `node dist/mcp/main.js stdio` (read-only);
-- the configured Orca bot: `node dist/mcp/main.js stdio --write`.
+- Claude Code and other agents (read-only):
+  `~/.local/bin/mise exec -C ~/tulsa -- node --env-file ~/.config/tulsa/env dist/mcp/main.js stdio`;
+- the configured Orca bot only: the same command with `stdio --write`.
+
+`mise exec -C` picks Node 24 from the repo's `mise.toml` whatever the agent's
+PATH is.
 
 Enable and start the units:
 
@@ -200,8 +215,11 @@ Check that it runs:
 ```sh
 systemctl --user status tulsa.service
 journalctl --user -u tulsa.service -f
-curl -s http://127.0.0.1:8787/health  # use the address from TULSA_BIND
+curl -s "http://$(tailscale ip -4):8787/health"    # {"ok":true}
 ```
+
+When Tulsa binds to its tailnet address, use that address for the local
+health check. From another tailnet device, use your server's MagicDNS name.
 
 Logs carry ids, counts and statuses only, never transcript text or keys.
 
@@ -215,9 +233,9 @@ never on the server.
 
 ```sh
 cd ~/tulsa
-git pull
-pnpm install
-pnpm check && pnpm build
+git pull --ff-only
+mise exec -- pnpm install --frozen-lockfile
+mise exec -- pnpm check && mise exec -- pnpm build
 systemctl --user restart tulsa.service tulsa-mcp.service
 ```
 
@@ -232,8 +250,9 @@ upgraded in place.
 | Meeting notes | `TULSA_MEMORY_ROOT` (default `~/memory`) |
 | Keys and settings | `~/.config/tulsa/env` |
 
-Back up the data folder with the service stopped, or copy `tulsa.db` with
-`sqlite3 tulsa.db ".backup ..."`.
+Back up the data folder with the service stopped, or take a consistent copy of
+the database while it runs:
+`sqlite3 ~/.local/share/tulsa/tulsa.db ".backup /path/to/tulsa-backup.db"`.
 
 Keep `TULSA_TEMPLATE_KEY` with the backup. Without it, the encrypted templates
 can't be read.

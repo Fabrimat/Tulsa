@@ -83,13 +83,13 @@ Run the following from the Tulsa checkout after building. Replace
 
 ```sh
 orca bot tools add --bot your-bot --name tulsa \
-  "node --env-file \"$HOME/.config/tulsa/env\" \"$PWD/dist/mcp/main.js\" stdio --write"
+  "\"$HOME/.local/bin/mise\" exec -C \"$PWD\" -- node --env-file \"$HOME/.config/tulsa/env\" dist/mcp/main.js stdio --write"
 ```
 
 ## Claude Code (local)
 
 ```sh
-claude mcp add tulsa -- node --env-file ~/.config/tulsa/env "$PWD/dist/mcp/main.js" stdio
+claude mcp add tulsa -- ~/.local/bin/mise exec -C "$PWD" -- node --env-file ~/.config/tulsa/env dist/mcp/main.js stdio
 ```
 
 ## Registering with an MCP gateway
