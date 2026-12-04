@@ -10,21 +10,26 @@
   },
   "packageManager": "pnpm@10.23.0",
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json && node web/build.mjs",
+    "build:web": "node web/build.mjs",
+    "typecheck": "tsc --noEmit && tsc -p web/tsconfig.json && tsc -p web/tsconfig.sw.json",
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
     "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm check:load",
     "tulsa": "node src/cli/main.ts",
     "mcp": "node src/mcp/main.ts stdio",
-    "check:load": "node scripts/check-node-load.mjs"
+    "check:load": "node scripts/check-node-load.mjs",
+    "test:e2e": "playwright test -c web/e2e/playwright.config.ts"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",
+    "@playwright/test": "1.65.2",
     "@types/node": "^24.10.0",
     "@types/ws": "^8.18.2",
+    "esbuild": "0.28.2",
     "eslint": "^9.39.0",
+    "happy-dom": "21.0.4",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.46.0",
     "vitest": "^4.0.0"

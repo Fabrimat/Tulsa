@@ -100,6 +100,9 @@ function checkAuth(req: IncomingMessage, deps: Pick<HttpDeps, 'token' | 'adminTo
   if (throttle.blocked(from)) throw new HttpError(429, 'Too many failed attempts, try again later')
   const header = req.headers.authorization ?? ''
   const given = header.startsWith('Bearer ') ? header.slice(7) : ''
+  // No credential at all (browsers and CORS preflights send these on their own): refused,
+  // but not counted as a guess and not clearing earlier failures.
+  if (given === '') throw new HttpError(401, 'Unauthorized')
   // Both compares always run, so timing doesn't tell which token was close.
   const admin = deps.adminToken ? matches(given, deps.adminToken) : false
   const api = matches(given, deps.token)
@@ -231,9 +234,10 @@ export function createHttpServer(deps: HttpDeps): Server {
     }
 
     const sub = parts.slice(2).join('/')
-    if (deps.humanApprovals && deps.report && method === 'POST' && parts.length === 5 && parts[2] === 'action-items' && parts[4] === 'approve') {
-      if (role !== 'admin') throw new HttpError(403, 'Approving an action item needs the admin token')
-      const actionItem = await deps.report.decide(z.uuid().parse(parts[3]), 'approved', id)
+    const decision = parts[4] === 'approve' ? 'approved' : parts[4] === 'reject' ? 'rejected' : undefined
+    if (deps.humanApprovals && deps.report && method === 'POST' && parts.length === 5 && parts[2] === 'action-items' && decision) {
+      if (role !== 'admin') throw new HttpError(403, `${decision === 'approved' ? 'Approving' : 'Rejecting'} an action item needs the admin token`)
+      const actionItem = await deps.report.decide(z.uuid().parse(parts[3]), decision, id)
       return send(res, 200, { actionItem })
     }
     if (sub === 'settings' && method === 'PATCH') {

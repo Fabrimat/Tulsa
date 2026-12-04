@@ -1,0 +1,10 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "WebWorker"],
+    "types": [],
+    "rootDir": "..",
+    "noEmit": true
+  },
+  "include": ["src/sw.ts", "src/sw-logic.ts"]
+}

@@ -49,6 +49,16 @@ pub(crate) struct Auth {
     attempts: Arc<Mutex<HashMap<IpAddr, Attempts>>>,
 }
 
+#[cfg(test)]
+impl Auth {
+    pub(crate) fn from_tokens(tokens: [&str; 4]) -> Self {
+        Self {
+            secrets: tokens.map(digest),
+            attempts: Arc::default(),
+        }
+    }
+}
+
 fn digest(secret: &str) -> [u8; 32] {
     Sha256::digest(secret).into()
 }
@@ -170,6 +180,9 @@ impl Auth {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.strip_prefix("Bearer "))
             .unwrap_or("");
+        if token.is_empty() {
+            return Err(self.absent(address));
+        }
         let hashed = digest(token);
         let role_match = hashed.ct_eq(&self.secrets[role_index]);
         let admin_match = hashed.ct_eq(&self.secrets[2]);
@@ -181,7 +194,99 @@ impl Auth {
         })
     }
 
+    /// No credential presented: browsers and preflights send these on their own. Refused,
+    /// but neither counted as a failed guess nor clearing earlier failures.
+    fn absent(&self, address: IpAddr) -> AuthError {
+        if self.blocked(address) {
+            AuthError::Blocked
+        } else {
+            AuthError::Unauthorized
+        }
+    }
+
     pub(crate) fn authorize_live(&self, address: IpAddr, token: &str) -> Result<(), AuthError> {
+        if token.is_empty() {
+            return Err(self.absent(address));
+        }
         self.authenticate(address, bool::from(digest(token).ct_eq(&self.secrets[3])))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    const TOKENS: [&str; 4] = [
+        "synthetic-api-token-0123456789abcdef",
+        "synthetic-mcp-token-0123456789abcdef",
+        "synthetic-admin-token-0123456789abcdef",
+        "synthetic-live-token-0123456789abcdef",
+    ];
+
+    fn bearer(value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", HeaderValue::from_str(value).unwrap());
+        headers
+    }
+
+    #[test]
+    fn absent_credentials_are_refused_without_counting() {
+        let auth = Auth::from_tokens(TOKENS);
+        let ip: IpAddr = "100.64.0.20".parse().unwrap();
+        for _ in 0..50 {
+            assert!(matches!(
+                auth.authorize_http(ip, &HeaderMap::new()),
+                Err(AuthError::Unauthorized)
+            ));
+            // An empty or non-Bearer credential counts as absent.
+            for header in ["Bearer ", "Basic abc", "bearer x"] {
+                assert!(matches!(
+                    auth.authorize_http(ip, &bearer(header)),
+                    Err(AuthError::Unauthorized)
+                ));
+            }
+            assert!(matches!(
+                auth.authorize_live(ip, ""),
+                Err(AuthError::Unauthorized)
+            ));
+        }
+        assert!(!auth.blocked(ip));
+        assert!(auth.attempts.lock().unwrap().is_empty());
+        assert!(matches!(
+            auth.authorize_http(ip, &bearer(&format!("Bearer {}", TOKENS[0]))),
+            Ok(Role::Api)
+        ));
+    }
+
+    #[test]
+    fn wrong_tokens_still_block_and_absent_ones_do_not_clear_failures() {
+        let auth = Auth::from_tokens(TOKENS);
+        let ip: IpAddr = "100.64.0.21".parse().unwrap();
+        for _ in 0..19 {
+            assert!(matches!(
+                auth.authorize_http(ip, &bearer("Bearer wrong-synthetic-token")),
+                Err(AuthError::Unauthorized)
+            ));
+        }
+        let _ = auth.authorize_http(ip, &HeaderMap::new());
+        assert_eq!(auth.attempts.lock().unwrap()[&ip].failures, 19);
+        assert!(matches!(
+            auth.authorize_mcp(ip, &bearer("Bearer wrong-synthetic-token")),
+            Err(AuthError::Unauthorized)
+        ));
+        assert!(auth.blocked(ip));
+        assert!(matches!(
+            auth.authorize_http(ip, &HeaderMap::new()),
+            Err(AuthError::Blocked)
+        ));
+        assert!(matches!(
+            auth.authorize_live(ip, ""),
+            Err(AuthError::Blocked)
+        ));
+        assert!(matches!(
+            auth.authorize_http(ip, &bearer(&format!("Bearer {}", TOKENS[2]))),
+            Err(AuthError::Blocked)
+        ));
     }
 }

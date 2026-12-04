@@ -38,6 +38,11 @@ export function createMcpHttpHandler(
     }
     const header = req.headers.authorization ?? ''
     const given = header.startsWith('Bearer ') ? header.slice(7) : ''
+    if (given === '') {
+      // No credential: refused, but not counted as a failed guess.
+      res.writeHead(401, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'Unauthorized' }))
+      return
+    }
     const admin = deps.adminToken ? timingSafeEqual(digest(given), digest(deps.adminToken.reveal())) : false
     const read = timingSafeEqual(digest(given), digest(deps.token.reveal()))
     if (!admin && !read) {
