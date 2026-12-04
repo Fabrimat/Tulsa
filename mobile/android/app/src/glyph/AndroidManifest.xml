@@ -1,0 +1,12 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Glyph calls are gated to a supported Nothing device on Android 14+. -->
+    <uses-sdk tools:overrideLibrary="com.nothing.thirdparty" />
+    <uses-permission android:name="com.nothing.ketchum.permission.ENABLE" />
+    <queries>
+        <package android:name="com.nothing.thirdparty" />
+    </queries>
+    <application>
+        <meta-data android:name="NothingKey" android:value="${nothingKey}" />
+    </application>
+</manifest>

@@ -1,14 +1,15 @@
 # Tulsa for Android
 
 The Compose app starts in demo mode with synthetic meetings. To build it locally with JDK 21
-and Android SDK 36, enter `mobile/android`, run `bash fetch-glyph-sdk.sh`, then run
+and Android SDK 36, enter `mobile/android` and run
 `./gradlew lintDebug testDebugUnitTest assembleDebug`. Install the debug APK
 from the Android workflow artifact or run
 `adb install -r app/build/outputs/apk/debug/app-debug.apk` over USB.
 
 Run `./gradlew recordPaparazziDebug` to render light and dark screenshots
 without an emulator. These are rendering smoke tests and review previews.
-The Android workflow uploads both PNGs.
+The Android workflow uploads both PNGs. Default builds and CI artifacts omit
+the Nothing SDK and hide the **Rear Glyph signals** setting.
 
 ## Connect to Tulsa
 
@@ -35,6 +36,12 @@ When the server ends the room, Android stops recording or viewing and refreshes
 the meeting details. Demo rehearsals use synthetic turns without microphone access.
 
 ## Nothing Phone (4a) Glyph Bar
+
+For local hardware testing, build with `./gradlew -Ptulsa.glyph=true assembleDebug`
+from `mobile/android`. Gradle uses Bash, curl and sha256sum to download and
+verify the pinned SDK AAR in `.gradle/vendor/`. The opt-in APK is written to
+`app/build/glyph/outputs/apk/debug/app-debug.apk`. Keep that APK local while
+redistribution permission is unverified. See [Third-party terms](THIRD_PARTY.md#nothing-glyph-sdk).
 
 The Phone (4a) ships with Android 16 and a rear Glyph Bar made of 63 mini LEDs.
 Nothing's Glyph Developer Kit exposes six addressable white zones, A1 through A6
@@ -84,7 +91,7 @@ For a debug hardware check, enable USB debugging in Android developer
 options, authorize your computer, then run:
 
 ```sh
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/glyph/outputs/apk/debug/app-debug.apk
 adb shell settings put global nt_glyph_interface_debug_enable 1
 ```
 
