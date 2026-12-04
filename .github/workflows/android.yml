@@ -22,9 +22,8 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
           log-accepted-android-sdk-licenses: false
-      - run: bash fetch-glyph-sdk.sh
-      - run: ./gradlew lintDebug testDebugUnitTest assembleDebug
-      - run: ./gradlew recordPaparazziDebug
+      - run: ./gradlew -Ptulsa.glyph=false lintDebug testDebugUnitTest assembleDebug
+      - run: ./gradlew -Ptulsa.glyph=false recordPaparazziDebug
       - uses: actions/upload-artifact@v4
         with:
           name: tulsa-android-debug
