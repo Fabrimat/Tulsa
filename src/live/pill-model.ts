@@ -35,7 +35,8 @@ export interface PillModel {
   readonly name: string
   /** Where meeting text goes when this model runs (ledger and authorize()). */
   readonly location: ProcessingLocation
-  decide(req: PillRequest, signal: AbortSignal): Promise<PillModelResult>
+  /** Adapters with async preparation re-check canDispatch at the actual outbound call. */
+  decide(req: PillRequest, signal: AbortSignal, canDispatch?: () => boolean): Promise<PillModelResult>
 }
 
 /**

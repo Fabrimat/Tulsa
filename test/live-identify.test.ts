@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
 import { toBytes } from '../src/biometrics/embedding.ts'
 import type { FaceAnalyzer } from '../src/biometrics/face-analyzer.ts'
@@ -153,6 +153,37 @@ describe('live identification', () => {
     expect(readdirSync(join(dir, 'media', m.id)).filter((f) => f.startsWith('live-frames') || f.startsWith('live-batch'))).toEqual([])
   })
 
+  it('serializes the live face batch with a switch-off on another connection', async () => {
+    const ada = store.createPerson('Ada Example')
+    store.saveTemplate({ personId: ada.id, kind: 'face', model: faceStub.model, data: toBytes(ADA_FACE) })
+    const m = store.createMeeting({ title: 'Face', clientTag: 'internal', settings: { cloudProcessing: false, faceTracking: true } })
+    store.recordNotified(m.id, ada.id, 'email')
+    const { ws, msgs } = await connect(m.id)
+    const other = new Store({ dataDir: dir })
+    other.db.exec('PRAGMA busy_timeout = 0')
+    // Attempt the switch-off after eligibility was computed, immediately before the INSERT.
+    let lockError: unknown
+    const add = store.addFaceAppearances.bind(store)
+    const insert = vi.spyOn(store, 'addFaceAppearances').mockImplementationOnce((id, rows) => {
+      try { other.updateSettings(id, { faceTracking: false }) } catch (err) { lockError = err }
+      add(id, rows)
+    })
+    try {
+      ws.send(Buffer.concat([Buffer.from([FRAME_FACE, 0xff, 0xd8, 0xff]), Buffer.from('frame')]))
+      await until(() => msgs.some((x) => x.onCamera?.includes('Ada Example')))
+      expect(insert).toHaveBeenCalledOnce()
+      expect(lockError).toMatchObject({ errcode: 5 }) // SQLITE_BUSY
+      expect(other.listFaceAppearances(m.id)).toHaveLength(1)
+      other.updateSettings(m.id, { faceTracking: false })
+      expect(other.listFaceAppearances(m.id)).toEqual([])
+    } finally {
+      insert.mockRestore()
+      other.close()
+      ws.close()
+      await new Promise((r) => ws.once('close', r))
+    }
+  })
+
   it('ignores face frames when face tracking is off', async () => {
     const m = store.createMeeting({ title: 'Live', clientTag: 'internal', settings: { cloudProcessing: false } })
     const { ws } = await connect(m.id)
@@ -165,6 +196,44 @@ describe('live identification', () => {
 })
 
 describe('live identification follows privacy changes', () => {
+  it('holds the writer lock from the reconnect transcript read through finalization', async () => {
+    const ada = store.createPerson('Ada Example')
+    const m = store.createMeeting({ title: 'Reconnect', clientTag: 'internal', settings: { cloudProcessing: false, voiceprints: true } })
+    store.recordNotified(m.id, ada.id, 'email')
+    store.saveTranscript({
+      meetingId: m.id, segments: [{ speaker: 'S2', start: 0, end: 1, text: 'Earlier turn.' }],
+      speakerNames: { S2: ada.displayName }, voiceMatches: { S2: ada.id }, audioFile: 'live.wav', producedBy: 'stt:fake', createdAt: 'now'
+    })
+    const { ws, msgs } = await connect(m.id)
+    sendAudio(ws, stereoTone(800, 5))
+    await until(() => msgs.some((x) => x.type === 'utterance'))
+    const other = new Store({ dataDir: dir })
+    other.db.exec('PRAGMA busy_timeout = 0')
+    const withdraw = () => other.recordConsent(m.id, ada.id, 'withdrawn')
+    let lockError: unknown
+    const read = store.getTranscript.bind(store)
+    const transcript = vi.spyOn(store, 'getTranscript').mockImplementationOnce((id) => {
+      const current = read(id)
+      try { withdraw() } catch (err) { lockError = err }
+      return current
+    })
+    try {
+      ws.send(JSON.stringify({ type: 'stop' }))
+      await new Promise((r) => ws.once('close', r))
+      expect(transcript).toHaveBeenCalled()
+      expect(lockError).toMatchObject({ errcode: 5 })
+      expect(other.getTranscript(m.id)?.speakerNames.S2).toBe(ada.displayName)
+      withdraw()
+      const saved = other.getTranscript(m.id)
+      expect(saved?.segments).toHaveLength(2)
+      expect(saved?.speakerNames.S2).toBeUndefined()
+      expect(saved?.voiceMatches?.S2).toBeUndefined()
+    } finally {
+      transcript.mockRestore()
+      other.close()
+    }
+  })
+
   it('an opt-out during the session removes the voice name from the saved transcript', async () => {
     const ada = store.createPerson('Ada Example')
     const tone = new Float32Array(5 * RATE).map((_, i) => 0.3 * Math.sin((2 * Math.PI * 800 * i) / RATE))

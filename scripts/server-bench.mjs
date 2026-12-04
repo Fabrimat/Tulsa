@@ -5,14 +5,15 @@ import { setTimeout, clearTimeout } from 'node:timers'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import WebSocket from 'ws'
 
-const [mode, model] = process.argv.slice(2)
-const consolidated = mode === 'server'
+const [mode, model, binary = 'server-rust/target/release/tulsa-server'] = process.argv.slice(2)
+const rust = mode === 'rust'
+const consolidated = rust || mode === 'server'
 const data = await mkdtemp(join(tmpdir(), 'tulsa-bench-'))
 const token = randomBytes(32).toString('hex')
 const port = 18787
@@ -31,7 +32,16 @@ const env = {
   ...(model ? { TULSA_LIVE_STT_PROVIDER: 'local', TULSA_LOCAL_WHISPER_DIR: model } : {})
 }
 const rss = async (pid) => Number((await readFile(`/proc/${pid}/status`, 'utf8')).match(/^VmRSS:\s+(\d+)/m)?.[1])
-const api = spawn(process.execPath, [...process.execArgv, 'dist/cli/main.js', consolidated ? 'serve-server' : 'serve'], { env, stdio: ['ignore', 'ignore', 'pipe'] })
+async function descendants(pid) {
+  const taskDir = `/proc/${pid}/task`
+  const threads = await readdir(taskDir).catch(() => [])
+  const lists = await Promise.all(threads.map((thread) => readFile(`${taskDir}/${thread}/children`, 'utf8').catch(() => '')))
+  const children = [...new Set(lists.flatMap((list) => list.trim().split(/\s+/)).filter(Boolean))]
+  const deeper = await Promise.all(children.map(descendants))
+  return [...children, ...deeper.flat()]
+}
+const cli = ['dist/cli/main.js', consolidated ? 'serve-server' : 'serve']
+const api = spawn(rust ? binary : process.execPath, rust ? [] : [...process.execArgv, ...cli], { env, stdio: ['ignore', 'ignore', 'pipe'] })
 async function listening(child) {
   const ready = new RegExp('listening')
   child.stderr.setEncoding('utf8')
@@ -76,12 +86,38 @@ try {
     if (!response.ok) throw new Error(`MCP: ${response.status}`)
     await response.json()
   }
+  async function memory() {
+    const children = await descendants(api.pid)
+    return {
+      apiKiB: await rss(api.pid),
+      mcpKiB: mcp ? await rss(mcp.pid) : null,
+      childKiB: await Promise.all(children.map((pid) => rss(pid).catch(() => null)))
+    }
+  }
+  function print(phase, memory) {
+    process.stdout.write(JSON.stringify({ phase, ...memory }) + '\n')
+  }
   async function snapshot(phase) {
-    const children = (await readFile(`/proc/${api.pid}/task/${api.pid}/children`, 'utf8')).trim().split(/\s+/).filter(Boolean)
-    process.stdout.write(JSON.stringify({ phase, apiKiB: await rss(api.pid), mcpKiB: mcp ? await rss(mcp.pid) : null, childKiB: await Promise.all(children.map(rss)) }) + '\n')
+    print(phase, await memory())
+  }
+  async function sampleJob(phase, job) {
+    let finished = false
+    const action = job().then((value) => ({ value }), (error) => ({ error }))
+      .finally(() => { finished = true })
+    let largest = await memory()
+    const bytes = ({ apiKiB, mcpKiB, childKiB }) => apiKiB + (mcpKiB ?? 0) + childKiB.reduce((sum, value) => sum + (value ?? 0), 0)
+    while (!finished) {
+      await wait(10)
+      const sample = await memory()
+      if (bytes(sample) > bytes(largest)) largest = sample
+    }
+    const result = await action
+    if ('error' in result) throw result.error
+    print(phase, largest)
+    return result.value
   }
   await snapshot('idle')
-  await mcpRequest()
+  await sampleJob('mcp-request', mcpRequest)
   await snapshot('after-mcp')
   const { meeting } = await post('/meetings', { title: 'Synthetic meeting', clientTag: 'internal', settings: { cloudProcessing: false } })
   ws = new WebSocket(`ws://127.0.0.1:${port}/live`)
@@ -132,6 +168,18 @@ try {
   await snapshot('after-stop')
   await wait(17000)
   await snapshot('after-17s')
+  const path = `/meetings/${meeting.id}`
+  const imported = await globalThis.fetch(base + path + '/upload?filename=sample.txt', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}` },
+    body: 'Synthetic agreement about Tuesday. I will write the synthetic draft.'
+  })
+  if (!imported.ok) throw new Error(`Sample transcript upload: ${imported.status}`)
+  await imported.json()
+  await sampleJob('report-request', () => post(path + '/report', {}))
+  await wait(1000)
+  await snapshot('after-report')
+
 } finally {
   ws?.terminate()
   observer?.terminate()

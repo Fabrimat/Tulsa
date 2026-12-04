@@ -128,6 +128,19 @@ describe('local live transcription', () => {
     expect(engine.calls.every((sec) => sec > 1.9 && sec < 3)).toBe(true)
   })
 
+  it('caps waiting inference turns and drains accepted turns in order', async () => {
+    const out: LiveUtterance[] = []
+    const session = await new LocalStreaming(new FakeEngine()).open(localAuth(), { onUtterance: (u) => out.push(u), onError: () => undefined })
+    const pcm = stereo(2, [{ ch: 0, from: 0, to: 1 }])
+    const sendTurn = () => {
+      for (let i = 0; i < pcm.length; i += 6400) session.send(pcm.subarray(i, i + 6400))
+    }
+    for (let i = 0; i < 4; i++) sendTurn()
+    expect(sendTurn).toThrow(/queue full/)
+    await session.close()
+    expect(out.map((u) => Math.round(u.start))).toEqual([0, 2, 4, 6])
+  })
+
   it('room layout: one channel, everyone S1', async () => {
     const out: LiveUtterance[] = []
     const s = await new LocalStreaming(new FakeEngine()).open(localAuth(), { onUtterance: (u) => out.push(u), onError: () => undefined }, { layout: 'room' })

@@ -20,6 +20,7 @@ export function createMcpHttpHandler(
     /** TULSA_ADMIN_TOKEN: the full surface, write tools and ask_meetings included. */
     adminToken?: Secret
     throttle?: AuthThrottle
+    trackRequest?: (request: Promise<void>) => void
   }
 ): RequestListener {
   if (!deps.token || deps.token.reveal().length < 16) throw new Error('The MCP HTTP endpoint needs TULSA_MCP_TOKEN or TULSA_API_TOKEN (16+ chars)')
@@ -60,13 +61,14 @@ export function createMcpHttpHandler(
       void transport.close()
       void server.close()
     })
-    server
+    const request = server
       .connect(transport)
       .then(() => transport.handleRequest(req, res))
       .catch((err: unknown) => {
         log('error', 'mcp.http_error', { error: (err as Error).name })
         if (!res.headersSent) res.writeHead(500).end()
       })
+    deps.trackRequest?.(request)
   }
 }
 

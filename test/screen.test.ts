@@ -3,8 +3,9 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
+import { PillEngine } from '../src/live/engine.ts'
 import { FakePillModel } from '../src/live/pill-model.ts'
 import { FRAME_AUDIO, FRAME_SCREEN } from '../src/live/protocol.ts'
 import { FakeScreenDescriber, isJpeg } from '../src/live/screen-describer.ts'
@@ -107,6 +108,63 @@ describe('screen understanding', () => {
 })
 
 describe('switch changes during a live session', () => {
+  it.each(['screenCapture', 'cloudProcessing'] as const)('discards a delayed result after another connection disables %s', async (setting) => {
+    let finish!: (text: string) => void
+    const describe = vi.fn(() => new Promise<string>((resolve) => { finish = resolve }))
+    await live.close()
+    live = new LiveSessions({
+      store, stt: new FakeStreamingStt(), pillModel: new FakePillModel(), token: new Secret(TOKEN),
+      screen: { name: 'synthetic', location: 'cloud:openai', describe }
+    })
+    const m = store.createMeeting({ title: 'Screen', clientTag: 'internal', settings: { cloudProcessing: true, screenCapture: true } })
+    const { ws } = await session(m.id)
+    const other = new Store({ dataDir: dir })
+    const push = vi.spyOn(PillEngine.prototype, 'push')
+    try {
+      ws.send(Buffer.concat([Buffer.from([FRAME_SCREEN]), jpeg('synthetic frame')]))
+      await vi.waitFor(() => expect(describe).toHaveBeenCalledOnce())
+      other.updateSettings(m.id, { [setting]: false })
+      finish('Synthetic slide')
+      // The provider resolution and its continuation run before the next socket event.
+      ws.send(JSON.stringify({ type: 'stop' }))
+      await new Promise((r) => ws.once('close', r))
+      expect(other.listScreenDescriptions(m.id)).toEqual([])
+      expect(push).not.toHaveBeenCalled()
+      const screen = other.listProcessing(m.id).filter((event) => event.step === 'screen-describe')
+      expect(screen).toHaveLength(1)
+      expect(screen[0]).toMatchObject({ location: 'cloud:openai', detail: 'screen description requested (synthetic), image not kept' })
+    } finally {
+      push.mockRestore()
+      other.close()
+    }
+  })
+
+  it('holds the writer lock between screen authorization and insert', async () => {
+    const m = store.createMeeting({ title: 'Screen', clientTag: 'internal', settings: { cloudProcessing: false, screenCapture: true } })
+    const { ws } = await session(m.id)
+    const other = new Store({ dataDir: dir })
+    other.db.exec('PRAGMA busy_timeout = 0')
+    const save = store.saveScreenDescription.bind(store)
+    let lockError: unknown
+    const insert = vi.spyOn(store, 'saveScreenDescription').mockImplementationOnce((id, at, text) => {
+      try { other.updateSettings(id, { screenCapture: false }) } catch (err) { lockError = err }
+      save(id, at, text)
+    })
+    try {
+      ws.send(Buffer.concat([Buffer.from([FRAME_SCREEN]), jpeg('Synthetic slide')]))
+      await vi.waitFor(() => expect(insert).toHaveBeenCalledOnce())
+      expect(lockError).toMatchObject({ errcode: 5 }) // SQLITE_BUSY
+      expect(other.listScreenDescriptions(m.id)).toHaveLength(1)
+      other.updateSettings(m.id, { screenCapture: false })
+      expect(other.listScreenDescriptions(m.id)).toEqual([])
+    } finally {
+      insert.mockRestore()
+      other.close()
+      ws.close()
+      await new Promise((r) => ws.once('close', r))
+    }
+  })
+
   it('turning screen capture off stops descriptions at once', async () => {
     const m = store.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false, screenCapture: true } })
     const { ws, msgs } = await session(m.id)

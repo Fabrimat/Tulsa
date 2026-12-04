@@ -74,13 +74,26 @@ export class Store {
     if (!opts.inMemory) mkdirSync(opts.dataDir, { recursive: true, mode: 0o700 })
     this.mediaDir = join(opts.dataDir, 'media')
     this.db = new DatabaseSync(opts.inMemory ? ':memory:' : join(opts.dataDir, 'tulsa.db'))
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
+    this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
     this.#cipher = opts.cipher
     this.#migrate()
   }
 
   close(): void {
     this.db.close()
+  }
+
+  /** Run synchronous policy reads and their dependent writes under one SQLite writer lock. */
+  withWriteTransaction<T>(write: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = write()
+      this.db.exec('COMMIT')
+      return result
+    } catch (err) {
+      this.db.exec('ROLLBACK')
+      throw err
+    }
   }
 
   #migrate(): void {
@@ -170,22 +183,24 @@ export class Store {
   }
 
   updateSettings(id: Id, settings: Partial<ProcessingSettings>): Meeting {
-    const m = this.getMeeting(id)
-    if (!m) throw new Error(`Meeting ${id} not found`)
-    const next = { ...m.settings, ...settings }
-    // Turning a switch off drops what it produced for this meeting.
-    if (m.settings.faceTracking && !next.faceTracking) {
-      this.db.prepare('DELETE FROM face_appearances WHERE meeting_id = ?').run(id)
-      this.#forgetBiometricIdentity({ meetingId: id, voice: false })
-    }
-    if (m.settings.voiceprints && !next.voiceprints) this.#forgetBiometricIdentity({ meetingId: id, face: false })
-    if (m.settings.screenCapture && !next.screenCapture) {
-      this.db.prepare('DELETE FROM screen_descriptions WHERE meeting_id = ?').run(id)
-    }
-    this.db
-      .prepare('UPDATE meetings SET cloud_processing = ?, voiceprints = ?, face_tracking = ?, screen_capture = ? WHERE id = ?')
-      .run(Number(next.cloudProcessing), Number(next.voiceprints), Number(next.faceTracking), Number(next.screenCapture), id)
-    return { ...m, settings: next }
+    return this.withWriteTransaction(() => {
+      const m = this.getMeeting(id)
+      if (!m) throw new Error(`Meeting ${id} not found`)
+      const next = { ...m.settings, ...settings }
+      // Turning a switch off drops what it produced for this meeting.
+      if (m.settings.faceTracking && !next.faceTracking) {
+        this.db.prepare('DELETE FROM face_appearances WHERE meeting_id = ?').run(id)
+        this.#forgetBiometricIdentity({ meetingId: id, voice: false })
+      }
+      if (m.settings.voiceprints && !next.voiceprints) this.#forgetBiometricIdentity({ meetingId: id, face: false })
+      if (m.settings.screenCapture && !next.screenCapture) {
+        this.db.prepare('DELETE FROM screen_descriptions WHERE meeting_id = ?').run(id)
+      }
+      this.db
+        .prepare('UPDATE meetings SET cloud_processing = ?, voiceprints = ?, face_tracking = ?, screen_capture = ? WHERE id = ?')
+        .run(Number(next.cloudProcessing), Number(next.voiceprints), Number(next.faceTracking), Number(next.screenCapture), id)
+      return { ...m, settings: next }
+    })
   }
 
   /** Deletes a meeting and everything derived from it (transcript, report, items, ledger). */
@@ -248,27 +263,29 @@ export class Store {
   }
 
   recordConsent(meetingId: Id, personId: Id, consent: ConsentState, note?: string): ParticipantNotice {
-    const now = nowIso()
-    this.db
-      .prepare(
-        `INSERT INTO notices (meeting_id, person_id, biometric_consent, consent_recorded_at, note)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (meeting_id, person_id) DO UPDATE SET biometric_consent = excluded.biometric_consent,
-           consent_recorded_at = excluded.consent_recorded_at, note = COALESCE(excluded.note, notices.note)`
-      )
-      .run(meetingId, personId, consent, now, note ?? null)
-    if (consent === 'refused' || consent === 'withdrawn') {
+    return this.withWriteTransaction(() => {
+      const now = nowIso()
       this.db
-        .prepare('UPDATE people SET biometric_opt_out_at = COALESCE(biometric_opt_out_at, ?) WHERE id = ?')
-        .run(now, personId)
-      // Derived biometric results go with the opt-out, in every meeting.
-      this.db.prepare('DELETE FROM face_appearances WHERE person_id = ?').run(personId)
-      this.#forgetBiometricIdentity({ personId })
-    } else if (consent === 'given') {
-      // Explicit re-consent is the only thing that lifts an opt-out.
-      this.db.prepare('UPDATE people SET biometric_opt_out_at = NULL WHERE id = ?').run(personId)
-    }
-    return this.getNotice(meetingId, personId) as ParticipantNotice
+        .prepare(
+          `INSERT INTO notices (meeting_id, person_id, biometric_consent, consent_recorded_at, note)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (meeting_id, person_id) DO UPDATE SET biometric_consent = excluded.biometric_consent,
+             consent_recorded_at = excluded.consent_recorded_at, note = COALESCE(excluded.note, notices.note)`
+        )
+        .run(meetingId, personId, consent, now, note ?? null)
+      if (consent === 'refused' || consent === 'withdrawn') {
+        this.db
+          .prepare('UPDATE people SET biometric_opt_out_at = COALESCE(biometric_opt_out_at, ?) WHERE id = ?')
+          .run(now, personId)
+        // Derived biometric results go with the opt-out, in every meeting.
+        this.db.prepare('DELETE FROM face_appearances WHERE person_id = ?').run(personId)
+        this.#forgetBiometricIdentity({ personId })
+      } else if (consent === 'given') {
+        // Explicit re-consent is the only thing that lifts an opt-out.
+        this.db.prepare('UPDATE people SET biometric_opt_out_at = NULL WHERE id = ?').run(personId)
+      }
+      return this.getNotice(meetingId, personId) as ParticipantNotice
+    })
   }
 
   getNotice(meetingId: Id, personId: Id): ParticipantNotice | undefined {
@@ -483,9 +500,10 @@ export class Store {
     if (r.approval_ref_issued_at) throw new Error('Action item was already surfaced; its approval reference was issued then')
     const approvalRef = `tar_${randomBytes(24).toString('base64url')}`
     const at = nowIso()
-    this.db
-      .prepare('UPDATE action_items SET proposal_ref = ?, approval_ref_hash = ?, approval_ref_issued_at = ?, updated_at = ? WHERE id = ?')
+    const updated = this.db
+      .prepare("UPDATE action_items SET proposal_ref = ?, approval_ref_hash = ?, approval_ref_issued_at = ?, updated_at = ? WHERE id = ? AND status = 'proposed' AND approval_ref_issued_at IS NULL")
       .run(surfacedAt, hashRef(approvalRef), at, at, id)
+    if (Number(updated.changes) !== 1) throw new Error('Action item is no longer available to surface')
     return { item: { ...item, proposalRef: surfacedAt, updatedAt: at }, approvalRef }
   }
 
@@ -516,18 +534,12 @@ export class Store {
 
   /** Replaces the meeting's appearances (re-running identification starts over). */
   saveFaceAppearances(meetingId: Id, rows: FaceAppearance[]): void {
-    this.db.exec('BEGIN')
-    try {
+    const replace = () => {
       this.db.prepare('DELETE FROM face_appearances WHERE meeting_id = ?').run(meetingId)
-      const ins = this.db.prepare(
-        'INSERT INTO face_appearances (meeting_id, person_id, track, start_sec, end_sec, score) VALUES (?, ?, ?, ?, ?, ?)'
-      )
-      for (const r of rows) ins.run(meetingId, r.personId, r.track, r.start, r.end, r.score)
-      this.db.exec('COMMIT')
-    } catch (err) {
-      this.db.exec('ROLLBACK')
-      throw err
+      this.addFaceAppearances(meetingId, rows)
     }
+    if (this.db.isTransaction) replace()
+    else this.withWriteTransaction(replace)
   }
 
   /** Live mode: appends a batch's appearances (identified, eligible people only). */

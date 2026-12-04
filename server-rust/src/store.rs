@@ -1,0 +1,237 @@
+use std::{path::Path, time::Duration};
+
+use chrono::{SecondsFormat, Utc};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Result, Row, params};
+use serde::Serialize;
+use serde_json::Value;
+use unicode_normalization::UnicodeNormalization;
+use uuid::Uuid;
+
+pub(crate) fn connect(dir: &Path) -> Result<Connection> {
+    let conn =
+        Connection::open_with_flags(dir.join("tulsa.db"), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.pragma_update(None, "foreign_keys", true)?;
+    Ok(conn)
+}
+
+pub(crate) fn validate(dir: &Path) -> Result<()> {
+    let conn = connect(dir)?;
+    conn.query_row("SELECT 1 FROM schema_version WHERE version = 6", [], |_| {
+        Ok(())
+    })?;
+    conn.prepare(
+        "SELECT id, title, client_tag, project_tag, occurred_at, created_at, status, source,
+        cloud_processing, voiceprints, face_tracking, screen_capture FROM meetings LIMIT 0",
+    )?;
+    Ok(())
+}
+
+fn slugify(input: &str) -> String {
+    let normalized: String = input
+        .nfkd()
+        .filter(|c| !('\u{0300}'..='\u{036f}').contains(c))
+        .collect();
+    normalized
+        .to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .chars()
+        .take(64)
+        .collect()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Meeting {
+    id: String,
+    title: String,
+    client_tag: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_tag: Option<String>,
+    occurred_at: String,
+    created_at: String,
+    status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
+    settings: Settings,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Settings {
+    pub cloud_processing: bool,
+    pub voiceprints: bool,
+    pub face_tracking: bool,
+    pub screen_capture: bool,
+}
+
+impl Meeting {
+    fn read(row: &Row<'_>) -> Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            title: row.get("title")?,
+            client_tag: row.get("client_tag")?,
+            project_tag: row.get("project_tag")?,
+            occurred_at: row.get("occurred_at")?,
+            created_at: row.get("created_at")?,
+            status: row.get("status")?,
+            source: row.get("source")?,
+            settings: Settings {
+                cloud_processing: row.get("cloud_processing")?,
+                voiceprints: row.get("voiceprints")?,
+                face_tracking: row.get("face_tracking")?,
+                screen_capture: row.get("screen_capture")?,
+            },
+        })
+    }
+}
+
+pub(crate) fn list(conn: &Connection, client: Option<String>, limit: i64) -> Result<Vec<Meeting>> {
+    if let Some(client) = client.filter(|c| !c.is_empty()) {
+        conn.prepare(
+            "SELECT * FROM meetings WHERE client_tag = ? ORDER BY occurred_at DESC LIMIT ?",
+        )?
+        .query_map(params![slugify(&client), limit], Meeting::read)?
+        .collect()
+    } else {
+        conn.prepare("SELECT * FROM meetings ORDER BY occurred_at DESC LIMIT ?")?
+            .query_map([limit], Meeting::read)?
+            .collect()
+    }
+}
+
+pub(crate) fn exists(conn: &Connection, id: &str) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM meetings WHERE id=?)",
+        [id],
+        |r| r.get(0),
+    )
+}
+
+// ECMAScript String.trim includes the BOM and excludes the C1 NEXT LINE character.
+pub(crate) fn js_trim(s: &str) -> &str {
+    s.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
+}
+
+pub(crate) fn create(
+    conn: &Connection,
+    title: &str,
+    client_tag: &str,
+    project_tag: Option<&str>,
+    occurred_at: Option<&str>,
+    settings: Settings,
+) -> Result<Meeting> {
+    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let title = js_trim(title);
+    let meeting = Meeting {
+        id: Uuid::new_v4().to_string(),
+        title: if title.is_empty() {
+            "Untitled meeting"
+        } else {
+            title
+        }
+        .into(),
+        client_tag: slugify(client_tag),
+        project_tag: project_tag.filter(|s| !s.is_empty()).map(slugify),
+        occurred_at: occurred_at.unwrap_or(&now).to_owned(),
+        created_at: now,
+        status: "created".into(),
+        source: None,
+        settings,
+    };
+    if meeting.client_tag.is_empty() {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    conn.execute("INSERT INTO meetings (id,title,client_tag,project_tag,occurred_at,created_at,status,cloud_processing,voiceprints,face_tracking,screen_capture)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)", params![meeting.id, meeting.title, meeting.client_tag, meeting.project_tag, meeting.occurred_at, meeting.created_at,
+        meeting.status, meeting.settings.cloud_processing, meeting.settings.voiceprints, meeting.settings.face_tracking, meeting.settings.screen_capture])?;
+    Ok(meeting)
+}
+
+pub(crate) fn update_settings(
+    conn: &Connection,
+    id: &str,
+    patch: &Value,
+) -> Result<Option<Meeting>> {
+    conn.query_row(
+        "UPDATE meetings SET cloud_processing = COALESCE(?1, cloud_processing),
+                voiceprints = COALESCE(?2, voiceprints), face_tracking = COALESCE(?3, face_tracking),
+                screen_capture = COALESCE(?4, screen_capture)
+         WHERE id = ?5 RETURNING *",
+        params![patch["cloudProcessing"].as_bool(), patch["voiceprints"].as_bool(),
+            patch["faceTracking"].as_bool(), patch["screenCapture"].as_bool(), id],
+        Meeting::read,
+    ).optional()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActionItem {
+    id: String,
+    meeting_id: String,
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    due: Option<String>,
+    status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proposal_ref: Option<String>,
+    updated_at: String,
+}
+
+pub(crate) enum Approval {
+    Approved(ActionItem),
+    Decided(String),
+    Missing,
+}
+
+pub(crate) fn approve(conn: &Connection, meeting: &str, item: &str) -> Result<Approval> {
+    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let updated = conn
+        .query_row(
+            "UPDATE action_items SET status = 'approved', approval_ref_hash = NULL, updated_at = ?1
+         WHERE meeting_id = ?2 AND id = ?3 AND status = 'proposed' RETURNING *",
+            params![now, meeting, item],
+            |row| {
+                Ok(ActionItem {
+                    id: row.get("id")?,
+                    meeting_id: row.get("meeting_id")?,
+                    text: row.get("text")?,
+                    owner: row.get("owner")?,
+                    due: row.get("due")?,
+                    status: row.get("status")?,
+                    proposal_ref: row.get("proposal_ref")?,
+                    updated_at: row.get("updated_at")?,
+                })
+            },
+        )
+        .optional()?;
+    if let Some(item) = updated {
+        return Ok(Approval::Approved(item));
+    }
+    let status = conn
+        .query_row(
+            "SELECT status FROM action_items WHERE meeting_id = ? AND id = ?",
+            params![meeting, item],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    Ok(status.map_or(Approval::Missing, Approval::Decided))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn normalizes_tags_like_existing_rows() {
+        assert_eq!(slugify("  Crème Brûlée / ﬁlm  "), "creme-brulee-film");
+        assert_eq!(
+            slugify(&format!("{} 1", "x".repeat(63))),
+            format!("{}-", "x".repeat(63))
+        );
+    }
+}

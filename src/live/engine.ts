@@ -26,6 +26,8 @@ export interface EngineOptions {
    * cached prefix starts (rare, so caching still pays). Default 800 lines, keeping the last 300.
    */
   maxContextLines?: number
+  /** Re-check live authorization immediately before each dispatch, including coalesced triggers. */
+  canDispatch?: () => boolean
   onPill?: (pill: Pill) => void
 }
 
@@ -60,7 +62,7 @@ const KINDS: readonly PillKind[] = ['decision', 'action', 'open-question', 'memo
  * in the offline harness (where model latency is simulated).
  */
 export class PillEngine {
-  readonly #o: Required<Omit<EngineOptions, 'onPill'>> & Pick<EngineOptions, 'onPill'>
+  readonly #o: Required<Omit<EngineOptions, 'onPill' | 'canDispatch'>> & Pick<EngineOptions, 'onPill' | 'canDispatch'>
   #context: string[] = []
   readonly #shown: Pill[] = []
   readonly #muted = new Map<PillKind, number>()
@@ -168,6 +170,7 @@ export class PillEngine {
     }
     const sig = signals(trigger, this.#o.memory.terms)
     const memory = this.#o.memory.search(trigger.type === 'screen' ? trigger.description : trigger.text)
+    if (this.#o.canDispatch && !this.#o.canDispatch()) return null
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), remaining)
     this.stats.modelCalls++
@@ -182,7 +185,8 @@ export class PillEngine {
           memory,
           shown: this.#shown.map((p) => p.text)
         },
-        ctrl.signal
+        ctrl.signal,
+        this.#o.canDispatch
       )
     } catch (err) {
       // A spending cap is not a model error: stop the run (the harness reports the spend).

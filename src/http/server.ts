@@ -44,6 +44,7 @@ export interface HttpDeps {
   mcp?: (req: IncomingMessage, res: ServerResponse) => Promise<void>
   healthRss?: boolean
   humanApprovals?: boolean
+  trackRequest?: (request: Promise<void>) => void
 }
 
 const SettingsSchema = z.object({
@@ -276,7 +277,7 @@ export function createHttpServer(deps: HttpDeps): Server {
 
   return createServer((req, res) => {
     const started = Date.now()
-    route(req, res)
+    const request = route(req, res)
       .catch((err: unknown) => {
         const status = errorStatus(err)
         // Messages here never contain content: ids, step names and validation paths only.
@@ -291,6 +292,7 @@ export function createHttpServer(deps: HttpDeps): Server {
       .finally(() => {
         log('debug', 'http.request', { method: req.method, status: res.statusCode, ms: Date.now() - started })
       })
+    deps.trackRequest?.(request)
   })
 }
 

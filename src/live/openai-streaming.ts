@@ -1,4 +1,5 @@
 import WebSocket from 'ws'
+import { closeAfterFinal, sendSttAudio } from './socket-buffer.ts'
 import { requireStep, type Authorization } from '../privacy/policy.ts'
 import { resample } from '../stt/chunks.ts'
 import { MIC_LABEL } from '../stt/provider.ts'
@@ -60,14 +61,15 @@ export class OpenAIStreaming implements StreamingStt {
           sessions[c]?.send(mono)
         }
       },
-      async close() {
-        await Promise.all(sessions.map((s) => s.close()))
+      async close(flush = true) {
+        await Promise.all(sessions.map((s) => s.close(flush)))
       }
     }
   }
 
   async #channel(label: string, handlers: { onUtterance: (u: LiveUtterance) => void; onError: (err: Error) => void }) {
     const ws = new WebSocket(this.#o.url ?? 'wss://api.openai.com/v1/realtime?intent=transcription', {
+      maxPayload: 1024 * 1024,
       headers: { Authorization: `Bearer ${this.#o.apiKey.reveal()}` }
     })
     await new Promise<void>((resolve, reject) => {
@@ -90,7 +92,8 @@ export class OpenAIStreaming implements StreamingStt {
     // Committed turns in order; each `committed` event takes the oldest pending range.
     const pending: [number, number][] = []
     const ranges = new Map<string, [number, number]>()
-    const done = new Set<string>()
+
+    let drained: (() => void) | undefined
     ws.on('message', (data) => {
       let msg: { type?: string; item_id?: string; transcript?: string }
       try {
@@ -101,38 +104,47 @@ export class OpenAIStreaming implements StreamingStt {
       if (msg.type === 'input_audio_buffer.committed' && msg.item_id) {
         const r = pending.shift()
         if (r) ranges.set(msg.item_id, r)
-      } else if (msg.type === 'conversation.item.input_audio_transcription.completed' && msg.item_id && !done.has(msg.item_id)) {
-        done.add(msg.item_id)
+      } else if (msg.type === 'conversation.item.input_audio_transcription.completed' && msg.item_id) {
         const r = ranges.get(msg.item_id)
         ranges.delete(msg.item_id)
         const text = (msg.transcript ?? '').trim()
         if (r && text) handlers.onUtterance({ speaker: label, start: r[0], end: r[1], text })
       } else if (msg.type === 'error' || msg.type === 'conversation.item.input_audio_transcription.failed') {
+        if (msg.item_id) ranges.delete(msg.item_id)
         handlers.onError(new Error('OpenAI live transcription error'))
       }
+      if (!pending.length && !ranges.size) drained?.()
     })
     const commit = (r: [number, number]) => {
+      if (pending.length + ranges.size >= 32) {
+        ws.terminate()
+        throw new Error('too many outstanding transcription turns')
+      }
       pending.push(r)
       ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }))
     }
     const closed = new Promise<void>((r) => ws.once('close', () => r()))
     return {
       send(mono: Float32Array) {
-        if (ws.readyState !== WebSocket.OPEN) return
         const up = resample(mono, IN_RATE, OUT_RATE)
         const b = Buffer.alloc(up.length * 2)
         for (let i = 0; i < up.length; i++) b.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round((up[i] ?? 0) * 32767))), i * 2)
-        ws.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: b.toString('base64') }))
+        sendSttAudio(ws, JSON.stringify({ type: 'input_audio_buffer.append', audio: b.toString('base64') }))
         const ended = turn.feed(mono)
         if (ended) commit(ended)
       },
-      async close() {
-        if (ws.readyState !== WebSocket.OPEN) return
+      async close(flush: boolean) {
+        if (!flush || ws.readyState !== WebSocket.OPEN) {
+          ws.terminate()
+          await closed
+          return
+        }
         if (turn.speaking && turn.lastSpeech - turn.start >= MIN_TURN_SEC) commit([turn.start, turn.lastSpeech])
-        // Give the last transcription a moment, then close.
-        await new Promise((r) => setTimeout(r, pending.length ? 1500 : 0))
-        ws.close()
-        await closed
+        const final = new Promise<void>((resolve) => {
+          if (pending.length || ranges.size) drained = resolve
+          else resolve()
+        })
+        await closeAfterFinal(ws, final, closed)
       }
     }
   }
