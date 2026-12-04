@@ -24,6 +24,7 @@ const shutdown = new globalThis.AbortController()
 const children = []
 const sockets = []
 const timeoutMs = 10000
+const appOrigin = 'https://tulsa-host.example-tailnet.ts.net'
 const speech = new WebSocketServer({ host, port: 0 })
 await once(speech, 'listening')
 speech.on('connection', (ws) => {
@@ -55,6 +56,7 @@ function launch(port, roleTokens) {
     env: {
       PATH: process.env.PATH,
       TULSA_BIND: `${host}:${port}`,
+      TULSA_APP_ORIGINS: appOrigin,
       TULSA_DATA_DIR: storage,
       TULSA_MEMORY_ROOT: join(storage, 'notes'),
       TULSA_API_TOKEN: roleTokens.api,
@@ -143,6 +145,17 @@ async function runContract(server) {
   await rest('/meetings', 401, { token: 'invalid-contract-token' })
   await rest('/meetings', 401, { role: 'live' })
   await rest('/meetings', 401, { role: 'mcp' })
+  // Browsers and preflights send requests without a credential on their own. They are refused
+  // but never counted as failed guesses, so they cannot lock the address out (block at 20).
+  for (let attempt = 0; attempt < 25; attempt++) {
+    await rest('/meetings', 401, { role: 'anonymous' })
+    await rest('/meetings', 401, { role: 'anonymous', headers: { authorization: 'Bearer ' } })
+    const mcp = await request('/mcp', { method: 'POST', headers: { accept: 'application/json, text/event-stream' }, json: {} })
+    assert.equal(mcp.status, 401, 'MCP without a credential')
+    await mcp.body?.cancel()
+  }
+  await rest('/meetings', 200)
+  process.stdout.write('PASS missing credentials are refused without throttling\n')
   const previous = (await rest('/meetings', 200, { role: 'admin' })).meetings
   assert.deepEqual(previous.map(({ title, clientTag }) => [title, clientTag]), [['Existing synthetic meeting', 'existing']])
   const input = {
@@ -222,6 +235,16 @@ async function runContract(server) {
   assert.equal(reported.actionItems.find(({ id }) => id === item.id)?.status, 'approved')
   const store = new Store({ dataDir: storage })
   try {
+    const rejectable = store.addActionItem({ meetingId: meeting.id, text: 'Synthetic rejected action' })
+    const rejection = `/action-items/${rejectable.id}/reject`
+    await rest(path + rejection, 403, { method: 'POST' })
+    await rest(`/meetings/${live.id}` + rejection, 404, { method: 'POST', role: 'admin' })
+    const rejected = await rest(path + rejection, 200, { method: 'POST', role: 'admin' })
+    assert.equal(rejected.actionItem.id, rejectable.id)
+    assert.equal(rejected.actionItem.status, 'rejected')
+    await rest(path + rejection, 409, { method: 'POST', role: 'admin' })
+    await rest(path + `/action-items/${rejectable.id}/approve`, 409, { method: 'POST', role: 'admin' })
+    assert.equal(store.listActionItems({ meetingId: meeting.id }).find(({ id }) => id === rejectable.id)?.status, 'rejected')
     const additional = store.addActionItem({ meetingId: meeting.id, text: 'Synthetic disconnected approval' })
     await checkAbortedUpload(server.base, meeting.id, async (until) => {
       const canceled = new globalThis.AbortController()
@@ -239,7 +262,10 @@ async function runContract(server) {
   } finally {
     store.close()
   }
-  process.stdout.write('PASS transcript upload, 750 ms persisted segment, report and approval lifecycle\n')
+  process.stdout.write('PASS transcript upload, 750 ms persisted segment, report, approval and rejection lifecycle\n')
+
+  await checkOrigins(server.base)
+  process.stdout.write('PASS WebSocket Origin allowlist\n')
 
   const laptop = (await rest('/meetings', 201, { method: 'POST', json: { title: 'Synthetic laptop', clientTag: 'laptop', settings: { cloudProcessing: true } } })).meeting
   await checkLive(server.base, laptop.id, 'mic-system')
@@ -394,6 +420,36 @@ async function checkAbortedUpload(base, meetingId, duringUpload) {
     socket.destroy()
   }
   await eventually(async () => (await parts()).length === 0)
+}
+
+async function checkOrigins(base) {
+  const url = base.replace('http:', 'ws:') + '/live'
+  function upgrade(origin) {
+    const socket = new WebSocket(url, { handshakeTimeout: timeoutMs, ...(origin === undefined ? {} : { origin }) })
+    sockets.push(socket)
+    socket.on('error', () => {})
+    return new Promise((resolve, reject) => {
+      socket.once('unexpected-response', (_request, response) => {
+        response.resume()
+        resolve({ status: response.statusCode })
+      })
+      socket.once('open', () => resolve({ socket }))
+      socket.once('error', reject)
+      deadline().addEventListener('abort', () => reject(new Error('WebSocket upgrade timed out')))
+    })
+  }
+  for (const origin of ['https://evil.example', 'null', appOrigin + ':443', appOrigin.replace('https:', 'http:')]) {
+    assert.equal((await upgrade(origin)).status, 403, `Origin ${origin} refused`)
+  }
+  for (const origin of [appOrigin, undefined]) {
+    const { socket, status } = await upgrade(origin)
+    assert.equal(status, undefined, `Origin ${origin ?? '(none)'} admitted`)
+    const reply = new Promise((resolve) => socket.once('message', (frame) => resolve(JSON.parse(String(frame)))))
+    // Authenticated, for a meeting with no room: an application error, not an upgrade refusal.
+    socket.send(JSON.stringify({ type: 'observe', token: tokens.live, meetingId: '00000000-0000-4000-8000-000000000000' }))
+    assert.equal((await reply).type, 'error')
+    socket.close()
+  }
 }
 
 async function checkLive(base, meetingId, layout) {

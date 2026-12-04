@@ -185,9 +185,24 @@ pub(crate) struct ActionItem {
     updated_at: String,
 }
 
-pub(crate) enum Approval {
-    Approved(ActionItem),
-    Decided(String),
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Decision {
+    Approved,
+    Rejected,
+}
+
+impl Decision {
+    fn status(self) -> &'static str {
+        match self {
+            Self::Approved => "approved",
+            Self::Rejected => "rejected",
+        }
+    }
+}
+
+pub(crate) enum Decided {
+    Done(ActionItem),
+    Already(String),
     Missing,
     Restricted,
 }
@@ -204,7 +219,14 @@ pub(crate) fn output_restricted(conn: &Connection, meeting: &str) -> Result<bool
     )
 }
 
-pub(crate) fn approve(conn: &mut Connection, meeting: &str, item: &str) -> Result<Approval> {
+/// A direct human decision on a proposed item: approve or reject. Clears any outstanding
+/// approval reference, like Node's `decideActionItemAsHuman`.
+pub(crate) fn decide(
+    conn: &mut Connection,
+    meeting: &str,
+    item: &str,
+    decision: Decision,
+) -> Result<Decided> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let status = tx
         .query_row(
@@ -214,20 +236,20 @@ pub(crate) fn approve(conn: &mut Connection, meeting: &str, item: &str) -> Resul
         )
         .optional()?;
     let Some(status) = status else {
-        return Ok(Approval::Missing);
+        return Ok(Decided::Missing);
     };
     if output_restricted(&tx, meeting)? {
-        return Ok(Approval::Restricted);
+        return Ok(Decided::Restricted);
     }
     if status != "proposed" {
-        return Ok(Approval::Decided(status));
+        return Ok(Decided::Already(status));
     }
 
     let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
     let updated = tx.query_row(
-        "UPDATE action_items SET status = 'approved', approval_ref_hash = NULL, updated_at = ?1
-         WHERE meeting_id = ?2 AND id = ?3 AND status = 'proposed' RETURNING *",
-        params![now, meeting, item],
+        "UPDATE action_items SET status = ?1, approval_ref_hash = NULL, updated_at = ?2
+         WHERE meeting_id = ?3 AND id = ?4 AND status = 'proposed' RETURNING *",
+        params![decision.status(), now, meeting, item],
         |row| {
             Ok(ActionItem {
                 id: row.get("id")?,
@@ -242,7 +264,7 @@ pub(crate) fn approve(conn: &mut Connection, meeting: &str, item: &str) -> Resul
         },
     )?;
     tx.commit()?;
-    Ok(Approval::Approved(updated))
+    Ok(Decided::Done(updated))
 }
 
 #[cfg(test)]
@@ -275,12 +297,12 @@ mod tests {
         .unwrap();
 
         assert!(matches!(
-            approve(&mut conn, "other", "item").unwrap(),
-            Approval::Missing
+            decide(&mut conn, "other", "item", Decision::Approved).unwrap(),
+            Decided::Missing
         ));
         assert!(matches!(
-            approve(&mut conn, "meeting", "item").unwrap(),
-            Approval::Restricted
+            decide(&mut conn, "meeting", "item", Decision::Rejected).unwrap(),
+            Decided::Restricted
         ));
 
         conn.execute_batch(
@@ -290,8 +312,8 @@ mod tests {
         .unwrap();
         assert!(!output_restricted(&conn, "other").unwrap());
         assert!(matches!(
-            approve(&mut conn, "meeting", "item").unwrap(),
-            Approval::Restricted
+            decide(&mut conn, "meeting", "item", Decision::Rejected).unwrap(),
+            Decided::Restricted
         ));
 
         let (status, reference): (String, String) = conn
@@ -306,8 +328,8 @@ mod tests {
         conn.execute("UPDATE notices SET biometric_consent = 'given'", [])
             .unwrap();
         assert!(matches!(
-            approve(&mut conn, "meeting", "item").unwrap(),
-            Approval::Approved(item) if item.status == "approved"
+            decide(&mut conn, "meeting", "item", Decision::Approved).unwrap(),
+            Decided::Done(item) if item.status == "approved"
         ));
         let reference: Option<String> = conn
             .query_row("SELECT approval_ref_hash FROM action_items", [], |row| {
@@ -316,6 +338,37 @@ mod tests {
             .unwrap();
         assert!(reference.is_none());
         assert!(!output_restricted(&conn, "meeting").unwrap());
+
+        assert!(matches!(
+            decide(&mut conn, "meeting", "item", Decision::Rejected).unwrap(),
+            Decided::Already(status) if status == "approved"
+        ));
+
+        conn.execute_batch(
+            "INSERT INTO action_items VALUES
+                ('second', 'meeting', 'Synthetic second', NULL, NULL, 'proposed', NULL, 'old', 'ref2');",
+        )
+        .unwrap();
+        assert!(matches!(
+            decide(&mut conn, "other", "second", Decision::Rejected).unwrap(),
+            Decided::Missing
+        ));
+        assert!(matches!(
+            decide(&mut conn, "meeting", "second", Decision::Rejected).unwrap(),
+            Decided::Done(item) if item.status == "rejected" && item.id == "second"
+        ));
+        let (status, reference): (String, Option<String>) = conn
+            .query_row(
+                "SELECT status, approval_ref_hash FROM action_items WHERE id = 'second'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((status.as_str(), reference), ("rejected", None));
+        assert!(matches!(
+            decide(&mut conn, "meeting", "second", Decision::Approved).unwrap(),
+            Decided::Already(status) if status == "rejected"
+        ));
 
         conn.execute("UPDATE notices SET biometric_consent = 'refused'", [])
             .unwrap();

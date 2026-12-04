@@ -38,7 +38,10 @@ pub(crate) async fn handle(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request,
 ) -> Response {
-    if let Err(error) = state.auth.authorize_mcp(peer.ip(), request.headers()) {
+    if let Err(error) = state
+        .auth
+        .authorize_mcp(state.client_ip(peer, request.headers()), request.headers())
+    {
         return error.into_response();
     }
     if request.method() != Method::POST {

@@ -65,6 +65,27 @@ describe('HTTP API', () => {
     expect(() => store.decideActionItem(item.id, 'rejected', approvalRef)).toThrow()
   })
 
+  it('rejects a proposed item exactly like approval', async () => {
+    const make = () => store.createMeeting({ title: 'Synthetic', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const meeting = make()
+    const other = make()
+    const item = store.addActionItem({ meetingId: meeting.id, text: 'Review synthetic rejection' })
+    const { approvalRef } = store.issueApprovalRef(item.id, 'sample-item')
+    const reject = (meetingId: string, token: string) => fetch(
+      `${base}/meetings/${meetingId}/action-items/${item.id}/reject`,
+      { method: 'POST', headers: { authorization: `Bearer ${token}` } }
+    )
+    expect((await reject(meeting.id, TOKEN)).status).toBe(403)
+    expect((await reject(other.id, ADMIN)).status).toBe(404)
+    const result = await reject(meeting.id, ADMIN)
+    expect(result.status).toBe(200)
+    expect(await result.json()).toMatchObject({ actionItem: { id: item.id, status: 'rejected' } })
+    expect((await reject(meeting.id, ADMIN)).status).toBe(409)
+    expect(store.db.prepare('SELECT approval_ref_hash FROM action_items WHERE id = ?').get(item.id))
+      .toMatchObject({ approval_ref_hash: null })
+    expect(() => store.decideActionItem(item.id, 'approved', approvalRef)).toThrow()
+  })
+
   it('blocks approvals under participant exclusions and withholds an item if consent changes after approval', async () => {
     const meeting = store.createMeeting({ title: 'Synthetic', clientTag: 'internal', settings: { cloudProcessing: false } })
     const person = store.createPerson('Synthetic participant')
@@ -362,6 +383,21 @@ describe('HTTP roles and throttling (F8, F16)', () => {
     for (let i = 0; i < 3; i++) expect((await fetch(`${b2}/meetings`, { headers: { authorization: 'Bearer wrong' } })).status).toBe(401)
     // Blocked now, even with the right token.
     expect((await fetch(`${b2}/meetings`, { headers: auth })).status).toBe(429)
+    expect((await fetch(`${b2}/meetings`)).status).toBe(429)
+    await new Promise((r) => s2.close(r))
+  })
+
+  it('does not count requests without a credential as failed attempts', async () => {
+    const { AuthThrottle } = await import('../src/util/throttle.ts')
+    const s2 = createHttpServer({ store, ingest: new IngestService({ store, stt: new FakeSttProvider() }), token: new Secret(TOKEN), throttle: new AuthThrottle({ maxFailures: 3 }) })
+    await new Promise<void>((r) => s2.listen(0, '127.0.0.1', r))
+    const b2 = `http://127.0.0.1:${(s2.address() as AddressInfo).port}`
+    for (let i = 0; i < 10; i++) {
+      expect((await fetch(`${b2}/meetings`)).status).toBe(401)
+      expect((await fetch(`${b2}/meetings`, { headers: { authorization: 'Bearer ' } })).status).toBe(401)
+      expect((await fetch(`${b2}/meetings`, { method: 'OPTIONS' })).status).toBe(401)
+    }
+    expect((await fetch(`${b2}/meetings`, { headers: auth })).status).toBe(200)
     await new Promise((r) => s2.close(r))
   })
 })

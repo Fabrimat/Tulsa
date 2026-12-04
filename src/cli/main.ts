@@ -148,6 +148,7 @@ async function main(argv: string[]): Promise<number> {
           memoryRoot: app.config.memoryRoot,
           ownerName: app.config.ownerName,
           maxSessions: app.config.limits.liveSessions,
+          allowedOrigins: app.config.appOrigins,
           quota: app.quota
         })
         liveRef.current = live

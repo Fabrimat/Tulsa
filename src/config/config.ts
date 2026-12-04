@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import { Secret } from '../util/secret.ts'
 import { checkBindHost, resolveTokens, type TokenSet } from './tokens.ts'
+import { parseAppOrigins } from './origins.ts'
 
 /**
  * Configuration comes only from the environment (for example a systemd
@@ -18,6 +19,8 @@ const EnvSchema = z.object({
   TULSA_DATA_DIR: z.string().optional(),
   TULSA_MEMORY_ROOT: z.string().optional(),
   TULSA_BIND: z.string().default('127.0.0.1:8787'),
+  // Browser origins allowed on /live (see src/config/origins.ts). Unset: none.
+  TULSA_APP_ORIGINS: z.string().optional(),
   TULSA_API_TOKEN: z.string().min(16).optional(),
   // Role tokens (F8). Unset: TULSA_API_TOKEN serves every role (migration path).
   TULSA_LIVE_TOKEN: z.string().optional(),
@@ -86,6 +89,8 @@ export interface TulsaConfig {
   /** Root of the Markdown memory notes (default ~/memory). */
   memoryRoot: string
   bind: { host: string; port: number }
+  /** Serialized browser origins allowed to open /live (TULSA_APP_ORIGINS). */
+  appOrigins: string[]
   /** The HTTP API token (`tokens.api`), kept for callers that only need that one. */
   apiToken?: Secret
   /** One token per role; undefined when no token is configured. */
@@ -162,6 +167,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): TulsaConfig {
     dataDir: resolve(expandHome(e.TULSA_DATA_DIR ?? '~/.local/share/tulsa')),
     memoryRoot: resolve(expandHome(e.TULSA_MEMORY_ROOT ?? '~/memory')),
     bind,
+    appOrigins: parseAppOrigins(e.TULSA_APP_ORIGINS),
     apiToken: tokens?.api,
     tokens,
     templateKey: secret(e.TULSA_TEMPLATE_KEY),

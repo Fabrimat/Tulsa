@@ -26,6 +26,8 @@ fn command(state: &State) -> Command {
         .arg("--max-old-space-size=96")
         .arg(WORKER)
         .env("TULSA_DATA_DIR", &state.data_dir)
+        // The worker listens on no address; a multi-address TULSA_BIND is not Node syntax.
+        .env_remove("TULSA_BIND")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

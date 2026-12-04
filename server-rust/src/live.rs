@@ -1,4 +1,4 @@
-use crate::{State, auth::AuthError};
+use crate::{State, auth::AuthError, net};
 use axum::{
     Router,
     extract::{
@@ -136,10 +136,12 @@ async fn upgrade(
     uri: Uri,
     ws: WebSocketUpgrade,
 ) -> Response {
-    if headers.contains_key("origin") || uri.query().is_some() {
+    // Native clients send no Origin. A browser is admitted only from an allowlisted origin,
+    // checked before it can take a pending slot.
+    if uri.query().is_some() || !net::origin_allowed(&headers, &state.app_origins) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let ip = peer.ip();
+    let ip = state.client_ip(peer, &headers);
     if state.auth.blocked(ip) {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }

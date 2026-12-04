@@ -422,6 +422,18 @@ describe('LiveSessions over WebSocket', () => {
     await first.closed
   })
 
+  it('admits only allowlisted browser origins', async () => {
+    await start(new FakeStreamingStt(), { allowedOrigins: ['https://tulsa-host.example-tailnet.ts.net'] })
+    const m = store.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false } })
+    for (const origin of ['https://evil.example', 'null', 'https://tulsa-host.example-tailnet.ts.net:443', 'http://tulsa-host.example-tailnet.ts.net']) {
+      await expect(client(null, { headers: { origin } }).opened, origin).rejects.toThrow(/403/)
+    }
+    const browser = client({ type: 'hello', token: TOKEN, meetingId: m.id }, { headers: { origin: 'https://tulsa-host.example-tailnet.ts.net' } })
+    await until(() => browser.messages.some((x) => x.type === 'ready'))
+    const native = client({ type: 'observe', token: TOKEN, meetingId: m.id })
+    await native.opened
+  })
+
   it('throttles repeated wrong hellos from one address (F16)', async () => {
     const { AuthThrottle } = await import('../src/util/throttle.ts')
     await start(new FakeStreamingStt(), { throttle: new AuthThrottle({ maxFailures: 2 }) })

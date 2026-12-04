@@ -3,7 +3,9 @@ mod auth;
 mod jobs;
 mod live;
 mod mcp;
+mod net;
 mod store;
+mod web;
 
 use std::{
     env,
@@ -37,6 +39,17 @@ pub(crate) struct State {
     live: live::Rooms,
     live_limit: usize,
     node: OsString,
+    /// Serialized browser origins allowed to open `/live` (`TULSA_APP_ORIGINS`).
+    app_origins: Arc<[String]>,
+    /// `TULSA_TRUST_PROXY=1`: honour `X-Forwarded-For` from a loopback peer.
+    trust_proxy: bool,
+    web: web::Shared,
+}
+
+impl State {
+    pub(crate) fn client_ip(&self, peer: SocketAddr, headers: &axum::http::HeaderMap) -> IpAddr {
+        net::client_ip(peer, headers, self.trust_proxy)
+    }
 }
 
 fn home() -> io::Result<PathBuf> {
@@ -65,40 +78,9 @@ fn limit(key: &str, default: usize) -> io::Result<usize> {
     })
 }
 
-fn tailnet_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [first, second, ..] = ip.octets();
-            first == 100 && (64..=127).contains(&second)
-        }
-        IpAddr::V6(ip) => ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
-    }
-}
-
-async fn bind_address() -> io::Result<SocketAddr> {
+async fn bind_addresses() -> io::Result<Vec<SocketAddr>> {
     if let Ok(value) = env::var("TULSA_BIND") {
-        let (host, port) = value
-            .rsplit_once(':')
-            .ok_or_else(|| io::Error::other("TULSA_BIND must be host:port"))?;
-        let port = port
-            .parse::<u16>()
-            .ok()
-            .filter(|port| *port > 0)
-            .ok_or_else(|| io::Error::other("TULSA_BIND has an invalid port"))?;
-        let ip = if host == "localhost" {
-            IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
-        } else {
-            host.trim_start_matches('[')
-                .trim_end_matches(']')
-                .parse()
-                .map_err(|_| io::Error::other("TULSA_BIND must be loopback or a Tailscale IP"))?
-        };
-        if !ip.is_loopback() && !tailnet_ip(ip) {
-            return Err(io::Error::other(
-                "TULSA_BIND must be loopback or a Tailscale IP",
-            ));
-        }
-        return Ok(SocketAddr::new(ip, port));
+        return net::parse_binds(&value).map_err(io::Error::other);
     }
     let mut command = Command::new("tailscale");
     command.args(["ip", "-4"]).kill_on_drop(true);
@@ -110,8 +92,8 @@ async fn bind_address() -> io::Result<SocketAddr> {
         .parse::<std::net::Ipv4Addr>()
         .ok();
     match ip {
-        Some(ip) if output.status.success() && tailnet_ip(ip.into()) => {
-            Ok(SocketAddr::new(ip.into(), 8787))
+        Some(ip) if output.status.success() && net::tailnet_ip(ip.into()) => {
+            Ok(vec![SocketAddr::new(ip.into(), 8787)])
         }
         _ => Err(io::Error::other("No Tailscale IPv4 address found")),
     }
@@ -158,7 +140,14 @@ async fn main() {
 
 async fn run() -> Result<(), Box<dyn Error>> {
     let auth = Auth::load().map_err(io::Error::other)?;
-    let address = bind_address().await?;
+    let addresses = bind_addresses().await?;
+    let app_origins = net::parse_origins(&env::var("TULSA_APP_ORIGINS").unwrap_or_default())
+        .map_err(io::Error::other)?;
+    let trust_proxy = net::trust_proxy(env::var("TULSA_TRUST_PROXY").ok().as_deref())
+        .map_err(io::Error::other)?;
+    let web_dir = env::var_os("TULSA_WEB_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(|| PathBuf::from("web/dist"), PathBuf::from);
     let data_dir = data_dir()?;
     let _database_guard = lock_database(&data_dir)?;
     let state = State {
@@ -170,31 +159,66 @@ async fn run() -> Result<(), Box<dyn Error>> {
         live: live::Rooms::default(),
         live_limit: limit("TULSA_MAX_LIVE_SESSIONS", 1)?,
         node: env::var_os("TULSA_NODE").unwrap_or_else(|| "node".into()),
+        web: Arc::new(web::WebApp::load(&web_dir, &app_origins)),
+        app_origins: app_origins.into(),
+        trust_proxy,
     };
     jobs::initialize(&state).await?;
     store::validate(&state.data_dir)?;
     let signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let listener = TcpListener::bind(address).await?;
+    // Bind every address before serving any, so a bad address fails startup cleanly.
+    let mut listeners = Vec::with_capacity(addresses.len());
+    for address in &addresses {
+        listeners.push(TcpListener::bind(address).await?);
+    }
     let app = Router::new()
         .route("/health", get(health))
         .route("/mcp", any(mcp::handle))
+        .merge(web::router())
         .merge(live::router())
         .merge(api::router())
         .with_state(state.clone());
-    eprintln!("tulsa-server listening on {address}");
+    let listed = addresses
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    eprintln!("tulsa-server listening on {listed}");
     let live = state.live.clone();
-    let (begin_shutdown, shutdown_started) = tokio::sync::oneshot::channel();
-    let server = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown(signal, begin_shutdown));
+    let (begin_shutdown, shutdown_started) = tokio::sync::watch::channel(false);
+    let begin_shutdown_on_exit = begin_shutdown.clone();
+    let servers = listeners.into_iter().map(|listener| {
+        let mut stopping = shutdown_started.clone();
+        let server = axum::serve(
+            listener,
+            app.clone()
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            let _ = stopping.wait_for(|stop| *stop).await;
+        });
+        async move { server.await }
+    });
+    let mut stopping = shutdown_started.clone();
     let live_shutdown = async move {
-        if shutdown_started.await.is_ok() {
+        if stopping.wait_for(|stop| *stop).await.is_ok() {
             live.close().await;
         }
     };
-    let (result, ()) = tokio::join!(server, live_shutdown);
+    let mut stopped = shutdown_started.clone();
+    let trigger = async move {
+        tokio::select! {
+            () = shutdown(signal, begin_shutdown.clone()) => {}
+            _ = stopped.wait_for(|stop| *stop) => {}
+        }
+    };
+    // A failed listener ends the process: begin a graceful shutdown of the others.
+    let serving = async {
+        let result = futures_util::future::try_join_all(servers).await;
+        begin_shutdown_on_exit.send_replace(true);
+        result
+    };
+    let (result, (), ()) = tokio::join!(serving, live_shutdown, trigger);
     result?;
     state.approvals.close();
     state.approvals.wait().await;
@@ -205,11 +229,11 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
 async fn shutdown(
     mut signal: tokio::signal::unix::Signal,
-    begin: tokio::sync::oneshot::Sender<()>,
+    begin: tokio::sync::watch::Sender<bool>,
 ) {
     tokio::select! {
         _ = signal.recv() => {}
         _ = tokio::signal::ctrl_c() => {}
     }
-    let _ = begin.send(());
+    begin.send_replace(true);
 }

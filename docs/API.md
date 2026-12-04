@@ -37,26 +37,36 @@ Send JSON with `Content-Type: application/json`.
 ```
 
 REST errors use `{ "error": "..." }`. A missing or invalid token yields 401.
-Repeated authentication failures are throttled with 429.
+Repeated wrong tokens from one address are throttled with 429. A request
+with no credential (no `Authorization` header, an empty bearer token or a
+CORS preflight) is refused with 401 but is not counted as a failed attempt.
+A blocked address gets 429 either way.
 
-## Human action item approval
+## Human action item decisions
 
-After the person confirms the proposed action item in the client, send
-`POST /meetings/{id}/action-items/{itemId}/approve` with the admin bearer
-token and no request body. This server-mode endpoint returns HTTP 200 and
-`{ "actionItem": {...} }` with status `approved`. It only accepts a proposed
-item belonging to that meeting. A wrong meeting or item returns 404, a
-repeated decision returns 409 and the API role gets 403. An exclusion blocks
-approval with 409. If an exclusion takes effect during the note refresh, the
-409 response confirms that the decision was recorded and omits the item.
-The decision marks the item as approved in Tulsa and updates the local note
-when available.
+After the person confirms or dismisses the proposed action item in the
+client, send `POST /meetings/{id}/action-items/{itemId}/approve` or
+`POST /meetings/{id}/action-items/{itemId}/reject` with the admin bearer
+token and no request body. These server-mode endpoints return HTTP 200 and
+`{ "actionItem": {...} }` with status `approved` or `rejected`. They only
+accept a proposed item belonging to that meeting. A wrong meeting or item
+returns 404, a repeated or opposite decision on a decided item returns 409
+and the API role gets 403. An exclusion blocks the decision with 409. If an
+exclusion takes effect during the note refresh, the 409 response confirms
+that the decision was recorded and omits the item. The decision updates the
+item in Tulsa, invalidates any outstanding MCP approval reference and
+updates the local note when available.
 It does not deliver the item or write to external systems.
 
 ## Live capture
 
-1. Open a native WebSocket to `ws://<tailnet-ip>:8787/live`. Use a URL with no
-   query string and omit `Origin`.
+1. Open a WebSocket to `ws://<tailnet-ip>:8787/live`. Use a URL with no
+   query string. Native clients omit `Origin`. A browser always sends one, so
+   the upgrade is accepted only when that single `Origin` exactly equals an
+   origin the operator listed in `TULSA_APP_ORIGINS` (see
+   [server mode](SERVER.md#browser-client)). Any other `Origin`, `null` or a
+   repeated `Origin` header gets 403. The token still goes in the first
+   message, never the URL.
 2. Within five seconds send a text frame such as
    `{"type":"hello","meetingId":"<uuid>","token":"<live-token>","layout":"room","roomRoster":true}`.
    A room recorder sets `roomRoster` to enable filtered roster events for
@@ -97,6 +107,14 @@ further application messages. A meeting supports eight concurrent observers.
 | `status`, `error` | Both | `message` |
 | `ended` | Laptop | `segments`, `pills`, `seconds` |
 | `room-ended` | Room | No payload |
+
+## Browser client
+
+The Rust listener serves the browser client as static files under `/app/`
+(`/app` redirects there). These routes need no token and never count toward
+throttling. Unknown names return a plain 404. The page talks to the same
+REST, `/live` and `/mcp` endpoints as native clients. The Node `serve-server`
+implements the same API and `/live` rules but does not serve `/app/`.
 
 See [live protocol types](../src/live/protocol.ts) and
 [Mode B](MODE-B.md) for the Orca-specific capture options. MCP uses stateless

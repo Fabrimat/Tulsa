@@ -10,6 +10,7 @@ import type { Store } from '../store/store.ts'
 import { MIC_LABEL } from '../stt/provider.ts'
 import { nowIso } from '../util/ids.ts'
 import { log } from '../util/log.ts'
+import { originAllowed } from '../config/origins.ts'
 import type { Secret } from '../util/secret.ts'
 import { PillEngine } from './engine.ts'
 import { MemoryIndex } from './memory-index.ts'
@@ -62,6 +63,8 @@ export interface LiveOptions {
   engine?: { budgetMs?: number; minIntervalMs?: number; maxPerHour?: number }
   /** At most this many live sessions at once (0 or unset: no limit). */
   maxSessions?: number
+  /** Browser origins allowed to upgrade (TULSA_APP_ORIGINS). Unset or empty: browsers are refused. */
+  allowedOrigins?: readonly string[]
   /** Disk quota for meeting media: a session doesn't start when it is used up (checked at start only). */
   quota?: DiskQuota
 }
@@ -80,7 +83,7 @@ const LIVE_WAV = 'live.wav'
 const digest = (s: string) => createHash('sha256').update(s).digest()
 
 /**
- * Live sessions over WebSocket (`/live`). Hardened by default: no browser origins, the token in
+ * Live sessions over WebSocket (`/live`). Hardened by default: no browser origins unless allowlisted, the token in
  * the first message (never the URL), one session per meeting, frame size, audio rate and duration
  * caps. A session ends as a normal Mode A meeting: WAV + transcript (layout mic-system).
  */
@@ -131,8 +134,9 @@ export class LiveSessions {
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean {
     const url = new URL(req.url ?? '/', 'http://localhost')
     if (url.pathname !== '/live') return false
-    if (req.headers.origin !== undefined || url.search !== '') {
-      // Browsers always send Origin; nothing legitimate puts data in the query.
+    if (url.search !== '' || !originAllowed(req, this.#o.allowedOrigins ?? [])) {
+      // Browsers always send Origin: only allowlisted app origins pass. Nothing legitimate
+      // puts data in the query.
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return true
     }

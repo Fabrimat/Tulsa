@@ -67,7 +67,8 @@ async fn dispatch(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request<Body>,
 ) -> Result<Response, Error> {
-    let role = match state.auth.authorize_http(peer.ip(), request.headers()) {
+    let ip = state.client_ip(peer, request.headers());
+    let role = match state.auth.authorize_http(ip, request.headers()) {
         Ok(Role::Mcp) | Err(AuthError::Unauthorized) => {
             return Err(Error::new(StatusCode::UNAUTHORIZED, "Unauthorized"));
         }
@@ -125,12 +126,33 @@ async fn dispatch(
             let (_, request) = read_json(request).await?;
             Ok(jobs::proxy_privacy(&state, request).await)
         }
-        (&Method::POST, ["meetings", id, "action-items", item, "approve"]) => {
+        (
+            &Method::POST,
+            [
+                "meetings",
+                id,
+                "action-items",
+                item,
+                action @ ("approve" | "reject"),
+            ],
+        ) => {
+            let decision = if *action == "approve" {
+                store::Decision::Approved
+            } else {
+                store::Decision::Rejected
+            };
             require_meeting(&state, id).await?;
             if !matches!(role, Role::Admin) {
                 return Err(Error::new(
                     StatusCode::FORBIDDEN,
-                    "Approving an action item needs the admin token",
+                    match decision {
+                        store::Decision::Approved => {
+                            "Approving an action item needs the admin token"
+                        }
+                        store::Decision::Rejected => {
+                            "Rejecting an action item needs the admin token"
+                        }
+                    },
                 ));
             }
             if item.len() != 36 || uuid::Uuid::try_parse(item).is_err() {
@@ -143,11 +165,11 @@ async fn dispatch(
                     let note_meeting = meeting_id.clone();
                     let missing = format!("Action item {item} not found");
                     match db(state.data_dir.clone(), move |conn| {
-                        store::approve(conn, &meeting_id, &item)
+                        store::decide(conn, &meeting_id, &item, decision)
                     })
                     .await?
                     {
-                        store::Approval::Approved(action_item) => {
+                        store::Decided::Done(action_item) => {
                             jobs::write_note(&state, &note_meeting).await;
                             if db(state.data_dir.clone(), move |conn| {
                                 store::output_restricted(conn, &note_meeting)
@@ -161,14 +183,14 @@ async fn dispatch(
                             }
                             Ok(response(StatusCode::OK, json!({"actionItem": action_item})))
                         }
-                        store::Approval::Restricted => Err(Error::new(
+                        store::Decided::Restricted => Err(Error::new(
                             StatusCode::CONFLICT,
                             "Report output unavailable while Tulsa cannot verify participant exclusions",
                         )),
-                        store::Approval::Missing => {
+                        store::Decided::Missing => {
                             Err(Error::new(StatusCode::NOT_FOUND, &missing))
                         }
-                        store::Approval::Decided(status) => Err(Error::new(
+                        store::Decided::Already(status) => Err(Error::new(
                             StatusCode::CONFLICT,
                             &format!("Action item is already {status}"),
                         )),
