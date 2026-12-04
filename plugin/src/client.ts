@@ -33,7 +33,7 @@ export interface ActionItemRow {
   text: string
   owner?: string
   due?: string
-  status: string
+  status: 'proposed' | 'approved' | 'rejected' | 'delivered'
   proposalRef?: string
 }
 
@@ -52,7 +52,7 @@ export interface MeetingDetail {
   report: { summary: string; decisions: { text: string }[] } | null
   actionItems: ActionItemRow[]
   processing: ProcessingRow[]
-  transcript: { segments: { speaker: string }[]; speakerNames?: Record<string, string>; producedBy: string } | null
+  transcript: { segments: { speaker: string; start: number; end: number; text: string }[]; speakerNames?: Record<string, string>; excludedSpeakers?: string[]; producedBy: string } | null
   /** Before the meeting has a transcript: what's open with this client. */
   brief?: {
     recentMeetings: { id: string; title: string; date: string }[]
@@ -68,6 +68,8 @@ export interface MeetingDetail {
     signal: 'maybe-done' | 'slipping' | 'mentioned'
     evidence: { at: number; speaker: string; text: string }
   }[]
+  /** Tulsa filtered speaker attribution and withheld derived results due to an opt-out. */
+  speakerExposureRestricted?: boolean
   /** Talk time per speaker, from the transcript (computed by Tulsa on each request). */
   participation?: {
     durationSeconds: number
@@ -175,7 +177,7 @@ export class TulsaClient {
   async upload(
     id: string,
     path: string,
-    opts: { layout?: 'mic-system' } = {}
+    opts: { layout?: 'mixed' | 'mic-system' | 'room' } = {}
   ): Promise<{ producedBy: string; segments: number }> {
     const info = await stat(path)
     if (!info.isFile()) throw new Error('Not a file')
@@ -221,19 +223,4 @@ export class TulsaClient {
   }
 }
 
-/** One line per processing step, for the panel: "llm-report · cloud:anthropic". */
-export function ledgerLines(rows: ProcessingRow[]): string[] {
-  const seen = new Set<string>()
-  const out: string[] = []
-  for (const r of rows) {
-    const line = `${r.step} · ${r.location}`
-    if (!seen.has(line)) out.push(line)
-    seen.add(line)
-  }
-  return out
-}
-
-/** True when any step ran outside the Tulsa host. */
-export function leftHost(rows: ProcessingRow[]): boolean {
-  return rows.some((r) => r.location !== 'local')
-}
+export { ledgerLines, leftHost } from './processing-ledger.ts'

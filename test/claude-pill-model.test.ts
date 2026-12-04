@@ -50,6 +50,16 @@ describe('ClaudePillModel', () => {
     expect((seen.options as { signal: AbortSignal }).signal).toBe(ctrl.signal)
   })
 
+  it('honors policy changes during lazy SDK loading', async () => {
+    const seen: { params?: unknown } = {}
+    const model = new ClaudePillModel({ model: 'x', client: client({}, seen) })
+    let allowed = true
+    const response = model.decide(REQ, new AbortController().signal, () => allowed)
+    allowed = false
+    expect((await response).decision.show).toBe(false)
+    expect(seen.params).toBeUndefined()
+  })
+
   it('treats a refusal as no pill', async () => {
     const m = new ClaudePillModel({ model: 'x', client: client({ stop_reason: 'refusal', parsed_output: null }, {}) })
     expect((await m.decide(REQ, new AbortController().signal)).decision.show).toBe(false)

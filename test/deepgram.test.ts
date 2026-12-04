@@ -61,6 +61,8 @@ describe('DeepgramProvider', () => {
     expect(r.segments).toHaveLength(2)
     expect(seen?.url).toContain('diarize=true')
     expect(seen?.url).toContain('api.eu.deepgram.com/v1/listen')
+    // No retention for Deepgram's model improvement program.
+    expect(new URL(seen!.url).searchParams.get('mip_opt_out')).toBe('true')
     expect(seen?.headers.Authorization).toBe('Token dg-test-key')
   })
 
@@ -153,3 +155,22 @@ function audio(): string {
   writeFileSync(p, Buffer.alloc(64))
   return p
 }
+
+describe('Deepgram live: retention and region', () => {
+  it('opts out of model improvement and follows DEEPGRAM_BASE_URL to the EU', async () => {
+    const { DeepgramStreaming } = await import('../src/live/streaming-stt.ts')
+    const { createApp } = await import('../src/app.ts')
+    const { loadConfig } = await import('../src/config/config.ts')
+    const dg = new DeepgramStreaming({ apiKey: new Secret('dg-live-key'), baseUrl: 'wss://api.eu.deepgram.com' })
+    expect(dg.location).toBe('cloud:deepgram-eu')
+    const u = new URL(dg.url())
+    expect(u.host).toBe('api.eu.deepgram.com')
+    expect(u.searchParams.get('mip_opt_out')).toBe('true')
+    expect(new DeepgramStreaming({ apiKey: new Secret('k') }).location).toBe('cloud:deepgram')
+    const app = createApp(
+      loadConfig({ TULSA_DATA_DIR: join(dir, 'app-data'), TULSA_MEMORY_ROOT: join(dir, 'app-mem'), DEEPGRAM_API_KEY: 'dg-test', DEEPGRAM_BASE_URL: 'https://api.eu.deepgram.com', TULSA_LLM_PROVIDER: 'fake', TULSA_STT_PROVIDER: 'deepgram' })
+    )
+    expect(app.live.stt.location).toBe('cloud:deepgram-eu')
+    app.close()
+  })
+})

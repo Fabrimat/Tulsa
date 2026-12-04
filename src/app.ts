@@ -1,12 +1,12 @@
 import { loadConfig, type TulsaConfig } from './config/config.ts'
 import { IngestService } from './ingest/service.ts'
-import { FakeVoiceEmbedder, SherpaVoiceEmbedder, type VoiceEmbedder } from './biometrics/voice-embedder.ts'
+import { FakeVoiceEmbedder, ProcessVoiceEmbedder, type VoiceEmbedder } from './biometrics/voice-embedder.ts'
 import { VoiceprintService } from './biometrics/voiceprints.ts'
 import { FaceService } from './biometrics/faces.ts'
 import { FakeFaceAnalyzer, type FaceAnalyzer } from './biometrics/face-analyzer.ts'
 import { DockerFaceAnalyzer } from './biometrics/docker-face-analyzer.ts'
 import { TemplateCipher } from './privacy/template-cipher.ts'
-import { createLlmProvider } from './report/index.ts'
+import { createLlmProvider, createScreenDescriber, modelFor } from './report/index.ts'
 import type { LlmProvider } from './report/llm.ts'
 import { AskService } from './report/ask.ts'
 import { ReportService } from './report/service.ts'
@@ -16,9 +16,12 @@ import { FakePillModel, type PillModel } from './live/pill-model.ts'
 import { OpenAIPillModel } from './live/openai-pill-model.ts'
 import { OpenAIClient } from './llm/openai.ts'
 import { DeepgramStreaming, FakeStreamingStt, type StreamingStt } from './live/streaming-stt.ts'
-import { ClaudeScreenDescriber, FakeScreenDescriber, type ScreenDescriber } from './live/screen-describer.ts'
+import { OpenAIStreaming } from './live/openai-streaming.ts'
+import { ElevenLabsStreaming } from './live/elevenlabs-streaming.ts'
+import { LocalStreaming } from './live/local-streaming.ts'
+import { type ScreenDescriber } from './live/screen-describer.ts'
 import { Store } from './store/store.ts'
-import { createSttProvider } from './stt/index.ts'
+import { createSttProvider, createLocalEngine } from './stt/index.ts'
 import type { SttProvider } from './stt/provider.ts'
 import { DiskQuota, limitFaceAnalyzer, limitStt, Semaphore } from './util/limits.ts'
 
@@ -57,10 +60,12 @@ export function createApp(
   const quota = new DiskQuota({ mediaDir: store.mediaDir, meetingBytes: config.limits.meetingMediaBytes, totalBytes: config.limits.totalMediaBytes })
   const ingest = new IngestService({ store, stt, ownerName: config.ownerName, maxUploadBytes: config.limits.maxUploadBytes, quota })
   const report = new ReportService({ store, llm, memoryRoot: config.memoryRoot })
-  const ask = new AskService({ store, llm })
+  // Questions may use another provider than reports (TULSA_ASK_PROVIDER); same instance when equal.
+  const askLlm = overrides.llm ?? (config.functions.ask.provider === config.functions.report.provider && modelFor(config, 'ask') === modelFor(config, 'report') ? llm : createLlmProvider(config, 'ask'))
+  const ask = new AskService({ store, llm: askLlm })
   const embedder =
     overrides.voiceEmbedder ??
-    (config.voice.model === 'fake' ? new FakeVoiceEmbedder() : config.voice.model ? lazySherpa(config.voice.model) : undefined)
+    (config.voice.model === 'fake' ? new FakeVoiceEmbedder() : config.voice.model ? new ProcessVoiceEmbedder(config.voice.model) : undefined)
   const voiceprints =
     cipher && embedder ? new VoiceprintService({ store, embedder, threshold: config.voice.threshold }) : undefined
   const analyzer =
@@ -73,31 +78,32 @@ export function createApp(
   const faces =
     cipher && analyzer ? new FaceService({ store, analyzer: limitFaceAnalyzer(analyzer, new Semaphore(config.limits.faceJobs)), threshold: config.face.threshold }) : undefined
   const live = {
-    stt:
-      config.stt.provider === 'deepgram' && config.stt.deepgramKey
-        ? new DeepgramStreaming({ apiKey: config.stt.deepgramKey, language: config.liveLanguage })
-        : new FakeStreamingStt(),
+    stt: createLiveStt(config) ?? (config.stt.liveProvider === 'deepgram' && config.stt.deepgramKey
+        ? new DeepgramStreaming({
+            apiKey: config.stt.deepgramKey,
+            language: config.liveLanguage,
+            // Same region as file transcription: https://api.eu.deepgram.com -> wss://api.eu.deepgram.com
+            baseUrl: config.stt.deepgramBaseUrl.replace(/^http/, 'ws')
+          })
+        : new FakeStreamingStt()),
     pillModel: createPillModel(config),
-    screen:
-      config.llm.provider === 'anthropic' && config.llm.anthropicKey
-        ? new ClaudeScreenDescriber({ apiKey: config.llm.anthropicKey, model: config.llm.model ?? DEFAULT_MODEL })
-        : new FakeScreenDescriber()
+    screen: createScreenDescriber(config)
   }
   return { config, store, stt, llm, ingest, report, ask, voiceprints, faces, live, quota, close: () => store.close() }
 }
 
-/** Loads the native model only on first use, so startup never fails on it. */
-function lazySherpa(modelPath: string): VoiceEmbedder {
-  let real: SherpaVoiceEmbedder | undefined
-  return {
-    get model() {
-      return `sherpa-onnx:${modelPath.split('/').pop() ?? modelPath}`
-    },
-    embed(samples, rate) {
-      real ??= new SherpaVoiceEmbedder(modelPath)
-      return real.embed(samples, rate)
-    }
+/** Live speech-to-text on OpenAI when chosen; undefined leaves the Deepgram/fake choice. */
+function createLiveStt(config: TulsaConfig): StreamingStt | undefined {
+  if (config.stt.liveProvider === 'local') {
+    const engine = createLocalEngine(config)
+    return engine ? new LocalStreaming(engine) : undefined
   }
+  const el = config.stt.elevenlabs
+  if (config.stt.liveProvider === 'elevenlabs' && el.apiKey) {
+    return new ElevenLabsStreaming({ apiKey: el.apiKey, baseUrl: el.baseUrl, zeroRetention: el.zeroRetention, model: el.liveModel, language: config.liveLanguage })
+  }
+  if (config.stt.liveProvider !== 'openai' || !config.openai.apiKey) return undefined
+  return new OpenAIStreaming({ apiKey: config.openai.apiKey, model: config.stt.openaiLiveModel, language: config.liveLanguage })
 }
 
 /**

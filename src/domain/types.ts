@@ -121,8 +121,11 @@ export interface Transcript {
   speakerNames: Record<string, string>
   /** "stt:<provider>" or "import:<format>". */
   producedBy: string
-  /** Audio channel layout: "mic-system" for laptop recordings (channel 0 mic, 1 system). */
-  layout?: 'mixed' | 'mic-system'
+  /**
+   * Audio channel layout: "mic-system" for laptop recordings (channel 0 mic, 1 system); "room"
+   * for one microphone in the room (everyone diarized on one channel); "mixed" for anything else.
+   */
+  layout?: 'mixed' | 'mic-system' | 'room'
   /** File name (in the meeting's media folder) of the audio this transcript was made from. */
   audioFile?: string
   /** Labels named by voice identification: label -> person. Removed again on opt-out or switch-off. */

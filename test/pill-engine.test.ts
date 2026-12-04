@@ -72,6 +72,34 @@ describe('PillEngine', () => {
     await e.push({ type: 'utterance', at: 200_000, speaker: 'S1', text: 'We agreed the budget is fine.' })
     expect(e.stats.dropped.muted).toBe(1)
   })
+
+  it('aborts an in-flight call and drops queued and late output after stop', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    let signal: AbortSignal | undefined
+    let calls = 0
+    const model: PillModel = {
+      name: 'gated',
+      location: 'local',
+      decide: async (_, passedSignal) => {
+        signal = passedSignal
+        calls++
+        await gate
+        return { decision: { show: true, kind: 'decision', text: 'Synthetic result.' }, latencyMs: 1000 }
+      }
+    }
+    const e = new PillEngine({ model, memory: MemoryIndex.empty(), header })
+    const event = { type: 'utterance' as const, at: 0, speaker: 'S1', text: 'We agreed on the sample.' }
+    const first = e.push(event)
+    await e.push({ ...event, at: 100 })
+    expect(signal?.aborted).toBe(false)
+    e.stop()
+    expect(signal?.aborted).toBe(true)
+    release()
+    expect(await first).toEqual([])
+    expect(await e.push(event)).toEqual([])
+    expect(calls).toBe(1)
+  })
 })
 
 describe('offline harness (fake model: plumbing, not quality)', () => {
