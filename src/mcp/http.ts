@@ -10,7 +10,7 @@ const digest = (s: string) => createHash('sha256').update(s).digest()
 
 /**
  * Streamable HTTP endpoint at POST /mcp, stateless (a fresh server and transport
- * per request), for gateways such as MCP gateway. A bearer token is always
+ * per request), for MCP gateways. A bearer token is always
  * required, which also blocks DNS rebinding and cross-site requests.
  */
 export function createMcpHttpHandler(

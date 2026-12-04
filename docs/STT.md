@@ -12,7 +12,7 @@ Deepgram, OpenAI and local stay selectable.
 
 **Sensitive or NDA clients stay local:** ElevenLabs' EU residency and zero
 retention are Enterprise-only. Create those meetings with cloud processing
-off, or use `TULSA_STT_PROVIDER=local` (see DEPLOYMENT.md).
+off, or use `TULSA_STT_PROVIDER=local` (see [DEPLOYMENT.md](DEPLOYMENT.md)).
 
 Every provider goes through `authorize()`, so a cloud provider is refused for
 a meeting with cloud processing off. The ledger records where audio went.
@@ -86,7 +86,7 @@ How Tulsa uses it:
 ## Local (sherpa-onnx, no cloud)
 
 `TULSA_STT_PROVIDER=local` (and/or `TULSA_LIVE_STT_PROVIDER=local`): nothing
-leaves tulsa. The ledger says `local`, so meetings with **cloud processing
+leaves the server. The ledger says `local`, so meetings with **cloud processing
 off** can be transcribed too. Until now they could only import a transcript.
 
 **What it uses.** sherpa-onnx, already in Tulsa for voiceprints (Apache-2.0).
@@ -115,7 +115,7 @@ off** can be transcribed too. Until now they could only import a transcript.
 - So a single "OpenAI-compatible local URL" setting wouldn't cover them today.
   sherpa-onnx needs no new service.
 
-**Measured on server** (example benchmark). The audio is a 165 s synthetic meeting made of two
+**Local CPU benchmark** (4 threads). The audio is a 165 s synthetic meeting made of two
 public-domain LibriVox voices in Italian (Pirandello, "Candelora",
 Public Domain Mark 1.0), alternating every 20 s.
 
@@ -168,13 +168,13 @@ means the docs I read don't say.
 | --- | --- | --- | --- | --- |
 | Files: diarization | Yes, max speakers unknown | Yes, up to 32 | Yes, 4 anchored speakers across chunks; model **deprecated 2027-02-26** | Yes (pyannote), unknown on real rooms |
 | Live: diarization | Yes | Yes (v3 Live) | **No** | **No** |
-| Live latency | "sub-300 ms" | "~150 ms" (v2 Realtime) | Unknown; Tulsa commits after 0.7 s of silence | 1.7 s per 5 s turn on server |
+| Live latency | "sub-300 ms" | "~150 ms" (v2 Realtime) | Unknown; Tulsa commits after 0.7 s of silence | 1.7 s per 5 s turn on the server |
 | Word timestamps | Yes | Yes | No (segments) | No (turns) |
 | Italian / English / Dutch | Yes, also mixed (`multi`) | Yes, "Excellent" band | Yes (no per-language data) | Yes; quality by model size |
 | Two-channel laptop recordings | Native multichannel (billed per channel) | Two requests (Tulsa splits) | Two requests (Tulsa splits) | Two tracks (Tulsa splits) |
-| Price, files | ~$0.31/h (multilingual) | $0.20/h | $0.36/h | $0 (CPU time on server) |
+| Price, files | ~$0.31/h (multilingual) | $0.20/h | $0.36/h | $0 (CPU time on the server) |
 | Price, live | ~$0.47/h (multilingual + diarization) | $0.22/h | $1.02/h | $0 |
-| EU | EU endpoint, any plan, same price | EU residency: Enterprise only | Not covered here | Never leaves server |
+| EU | EU endpoint, any plan, same price | EU residency: Enterprise only | Not covered here | Never leaves the server |
 | Retention | None with `mip_opt_out` (Tulsa sends it) | Zero retention: Enterprise only; default period unknown | OpenAI's API policy | None |
 
 ### Recommendation (the user chose ElevenLabs as the default on 2026-12-03)
@@ -184,7 +184,7 @@ means the docs I read don't say.
   sends a whole file in one request, and diarizes up to 32 speakers.
   Otherwise **Deepgram (EU endpoint)** for the strongest privacy terms on a
   normal plan. **Local** for meetings with cloud processing off, or when
-  nothing may leave server (about 30 minutes per hour of meeting with small).
+  nothing may leave the server (about 30 minutes per hour of meeting with small).
 - **Laptop recordings (two channels):** any of them. The channel split
   already separates "me" from "them". ElevenLabs or Deepgram for diarizing the
   others.

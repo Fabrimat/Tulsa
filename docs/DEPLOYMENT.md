@@ -1,13 +1,11 @@
-# Running Tulsa on server
+# Deploying Tulsa
 
-This page sets Tulsa up as a long-running service on tulsa. It covers:
+This page sets Tulsa up as a long-running service. It covers:
 - the HTTP API with live sessions, for the Orca plugin;
 - the MCP server over HTTP, for gateways;
 - the optional voice and face pieces.
 
-Everything runs as your user, with systemd **user** units. Nothing here changes
-Tailscale or other self-hosted services: the API only binds to
-server's existing tailnet address.
+The examples use systemd user units and a checkout at `~/tulsa`. If you use another checkout path, update `WorkingDirectory` in the units.
 
 ## 1. Build
 
@@ -36,7 +34,7 @@ Set at least the following.
 
 | Key | Value |
 | --- | --- |
-| `TULSA_BIND` | `<tailnet-host>:8787`. The plugin on the laptop reaches the API here |
+| `TULSA_BIND` | `127.0.0.1:8787` for a local client or `<tailnet-ip>:8787` for a remote client |
 | `TULSA_API_TOKEN`, `TULSA_LIVE_TOKEN`, `TULSA_MCP_TOKEN`, `TULSA_ADMIN_TOKEN` | One per role, each `openssl rand -hex 32`, all different. See [Tokens](#tokens) |
 | `ELEVENLABS_API_KEY` | Speech-to-text for files and live: ElevenLabs Scribe is the default (`TULSA_STT_PROVIDER`). See [Transcription and sensitive clients](#transcription-and-sensitive-clients) |
 | `OPENAI_API_KEY` | Reports and meeting questions (`gpt-6.2-sol`), and live pills (`gpt-6-luna`) |
@@ -44,21 +42,30 @@ Set at least the following.
 | `TULSA_OWNER_NAME` | Your name, for the mic channel of laptop recordings |
 | `TULSA_ORCA_BOT` | The Orca bot that receives proposed action items |
 
-Add a key without it reaching the screen or the shell history (here the
-Deepgram one):
+To set the Deepgram key, run the following in an interactive terminal. Python
+prompts without echoing the key or passing it as a command-line argument.
+Writing to the existing file preserves its permissions.
 
 ```sh
-read -rs -p 'DEEPGRAM_API_KEY: ' k && K="$k" python3 -c 'import os,re;p=os.path.expanduser("~/.config/tulsa/env");s=open(p).read();open(p,"w").write(re.sub(r"(?m)^DEEPGRAM_API_KEY=.*$",lambda m:"DEEPGRAM_API_KEY="+os.environ["K"],s))' && unset k; echo
-```
+python3 - <<'PYTHON'
+from getpass import getpass
+from pathlib import Path
+import re
 
-The key travels only through an environment variable, never as a command
-argument, so it doesn't show up in the process list either. The file keeps its
-0600 mode.
+path = Path.home() / ".config/tulsa/env"
+lines = path.read_text().splitlines()
+key = getpass("Deepgram API key: ")
+if not key:
+    raise SystemExit("Empty key; file unchanged")
+lines = [line for line in lines if not re.match(r"^\s*#?\s*DEEPGRAM_API_KEY=", line)]
+lines.append("DEEPGRAM_API_KEY=" + key)
+path.write_text("\n".join(lines) + "\n")
+PYTHON
+```
 
 ### Transcription and sensitive clients
 
-Speech-to-text runs on **ElevenLabs** by default, for files and live
-(the user's choice, 2026-12-03). Deepgram, OpenAI and local stay selectable
+Speech-to-text runs on **ElevenLabs** by default for files and live audio. Deepgram, OpenAI and local stay selectable
 with `TULSA_STT_PROVIDER` and `TULSA_LIVE_STT_PROVIDER`.
 
 - **EU and retention.** ElevenLabs' EU data residency
@@ -66,11 +73,10 @@ with `TULSA_STT_PROVIDER` and `TULSA_LIVE_STT_PROVIDER`.
   retention (`ELEVENLABS_ZERO_RETENTION=1`) are **Enterprise-only**. Without
   Enterprise, audio is processed and kept under ElevenLabs' default terms,
   outside Tulsa's control.
-- **NDA or sensitive clients: stay local.** Either create their meetings with
-  cloud processing **off** (the privacy gate then refuses every cloud
-  provider), or set `TULSA_STT_PROVIDER=local` with the sherpa-onnx models
-  (see [STT.md](STT.md#local-sherpa-onnx-no-cloud)). Local transcription takes
-  about 30 minutes per hour of meeting with Whisper small on tulsa.
+- **For sensitive meetings, turn cloud processing off when creating the meeting.**
+  This applies the privacy gate to every cloud provider, including language
+  models. For local transcription, configure `TULSA_STT_PROVIDER=local`
+  and install the [sherpa-onnx models](STT.md#local-sherpa-onnx-no-cloud).
 - **Deepgram** remains the option for an EU endpoint and zero retention on a
   normal plan (`TULSA_STT_PROVIDER=deepgram`,
   `DEEPGRAM_BASE_URL=https://api.eu.deepgram.com`).
@@ -93,7 +99,7 @@ Each role has its own token (F8, decided on 2026-12-02):
 | --- | --- | --- |
 | `TULSA_API_TOKEN` | Plugin (API token) | The HTTP API: meetings, uploads, reports, people, notices |
 | `TULSA_LIVE_TOKEN` | Plugin (live token) | Live sessions on `/live` only |
-| `TULSA_MCP_TOKEN` | A gateway such as MCP gateway | MCP read tools only. Never write tools, never `ask_meetings` (no cloud calls) |
+| `TULSA_MCP_TOKEN` | An MCP gateway | MCP read tools only. Never write tools, never `ask_meetings` (no cloud calls) |
 | `TULSA_ADMIN_TOKEN` | You, rarely | Deleting meetings over HTTP; the full MCP surface over HTTP |
 
 Rules for these tokens:
@@ -119,7 +125,7 @@ working: that token serves every role, as before, and the service logs
 **Plain HTTP.** Tulsa speaks plain HTTP, so it only listens on loopback or a
 Tailscale address: `0.0.0.0` and LAN addresses are refused. The plugin also
 refuses `http://` to anything other than loopback, Tailscale addresses or
-MagicDNS names (`server`, `*.ts.net`).
+MagicDNS names (`tulsa`, `*.ts.net`).
 
 ### Optional: voice and face identification
 
@@ -143,7 +149,7 @@ templates. Without it, biometrics stay off.
 
 ### Optional: limits
 
-Every limit is off (0) by default. Choose limits based on your server's capacity. Example:
+Every limit is off (0) by default. The following values are examples.
 
 ```
 # 5 GiB per meeting, 100 GiB for all meeting media
@@ -177,7 +183,7 @@ WantedBy=default.target
 ```
 
 `~/.config/systemd/user/tulsa-mcp.service` runs MCP over HTTP. You only need it
-for a gateway such as MCP gateway, see [MCP.md](MCP.md):
+for an MCP gateway, see [MCP.md](MCP.md):
 
 ```ini
 [Unit]
@@ -196,7 +202,7 @@ RestartSec=5
 WantedBy=default.target
 ```
 
-Local agents on server use the stdio transport instead, started by the agent
+Local agents on the server use the stdio transport instead, started by the agent
 itself:
 - Claude Code and other agents (read-only):
   `~/.local/bin/mise exec -C ~/tulsa -- node --env-file ~/.config/tulsa/env dist/mcp/main.js stdio`;
@@ -217,22 +223,23 @@ Check that it runs:
 
 ```sh
 systemctl --user status tulsa.service
-journalctl --user -u tulsa.service -f
-curl -s http://$(tailscale ip -4):8787/health    # {"ok":true}
+journalctl --user -u tulsa.service -n 20
+# Use this for the default loopback bind:
+curl --fail --show-error --silent http://127.0.0.1:8787/health
+# Use this instead when TULSA_BIND is the tailnet IPv4 address:
+curl --fail --show-error --silent "http://$(tailscale ip -4):8787/health"
 ```
 
-On server itself, `server` resolves to 127.0.1.1, where Tulsa doesn't listen:
-use the tailnet IP, as above. From the laptop, `http://tulsa:8787` works
-through MagicDNS.
+When Tulsa binds to its tailnet address, use that address for the local
+health check. From another tailnet device, use your server's MagicDNS name.
 
 Logs carry ids, counts and statuses only, never transcript text or keys.
 
 ## 4. Connect the laptop
 
-On the laptop, install the Orca plugin and enter the URL
-(`http://tulsa:8787`) and the token. See
+In the Orca plugin, enter the URL that reaches your Tulsa API and the token. See
 [plugin/README.md](../plugin/README.md). Capture always runs on the laptop,
-never on tulsa.
+never on the server.
 
 ## 5. Update
 
@@ -262,4 +269,4 @@ the database while it runs:
 Keep `TULSA_TEMPLATE_KEY` with the backup. Without it, the encrypted templates
 can't be read.
 
-Meeting content stays on tulsa: never put it on shared storage or in a repo.
+Keep meeting content out of source control and shared storage.

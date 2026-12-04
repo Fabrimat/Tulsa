@@ -83,7 +83,7 @@ const EnvSchema = z.object({
 
 export interface TulsaConfig {
   dataDir: string
-  /** Root of the local memory folder (default ~/memory). */
+  /** Root of the Markdown memory notes (default ~/memory). */
   memoryRoot: string
   bind: { host: string; port: number }
   /** The HTTP API token (`tokens.api`), kept for callers that only need that one. */

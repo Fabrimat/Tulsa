@@ -22,8 +22,7 @@ report, memory note and proposed action items, all through the same pipeline.
 
 ## Principles (carried over from Mode A)
 
-- **Capture on the laptop only.** server is headless and has no audio. It
-  processes; it never captures.
+- **Capture on the laptop.** The server receives and processes the audio stream.
 - **The user sets the switches and sees what is processed.** Every live step
   goes through `authorize()` and writes to the processing ledger. That's one
   row per step per session, not per utterance.
@@ -38,10 +37,10 @@ report, memory note and proposed action items, all through the same pipeline.
 ## Where it runs
 
 ```
- Laptop (Orca desktop)        server
+ Laptop (Orca desktop)                                Tulsa server
  ┌────────────────────────────────────────┐           ┌────────────────────────────────────────┐
- │ Tulsa plugin worker (resident)         │  WSS over │ Tulsa service                          │
- │  ffmpeg: mic + system audio → PCM 16k  ├─Tailscale─► /live: auth first, one session/meeting │
+ │ Tulsa plugin worker (resident)         │   WS(S)   │ Tulsa service                          │
+ │  ffmpeg: mic + system audio → PCM 16k  ├───────────► /live: auth first, one session/meeting │
  │  ffmpeg: meeting window frames         │           │  ├─ streaming STT (Deepgram live)      │
  │   └─ change detect → screenshot (JPEG) │           │  ├─ WAV writer (session = Mode A)      │
  │   └─ every 10 s → face frame (JPEG)    │           │  ├─ screen describer (vision model)    │
@@ -57,7 +56,7 @@ The Tulsa plugin worker reuses the Mode A recorder.
 
 - **Audio:** ffmpeg captures the mic and the system audio as two channels. In
   Mode B it writes raw PCM (16 kHz, s16le, stereo) to stdout instead of a WAV
-  file, and the worker streams it to tulsa.
+  file, and the worker streams it to the server.
   - On Windows: `dshow` for the mic, and "Stereo Mix" or a virtual capture
     device for the system audio.
 - **Screen:** captures **only the meeting window or a chosen region**, never the
@@ -67,7 +66,7 @@ The Tulsa plugin worker reuses the Mode A recorder.
     grayscale, mean absolute difference. A **screenshot** (JPEG) goes out only
     when the screen changed beyond a threshold, and at most every 5 s.
   - No video is streamed.
-- **Faces:** every 10 s one frame of the meeting window goes to server for face
+- **Faces:** every 10 s one frame of the meeting window goes to the server for face
   tracking, when the meeting's face switch is on.
 - **Worker lifetime:** Orca stops a plugin worker after 5 idle minutes unless
   the plugin declares a status bar item. Checked in the Orca source:
@@ -79,7 +78,7 @@ The Tulsa plugin worker reuses the Mode A recorder.
 
 ### Transport: one WebSocket per session
 
-The endpoint is `wss://<tailnet-host>/live` on Tulsa's HTTP server, over Tailscale.
+The WebSocket endpoint is `/live` on the Tulsa API host.
 
 - **Auth first.** The first message must be
   `{"type":"hello","token":…,"meetingId":…}`. Anything else, or no hello within
@@ -87,14 +86,14 @@ The endpoint is `wss://<tailnet-host>/live` on Tulsa's HTTP server, over Tailsca
 - Requests with an `Origin` header (browsers) are refused.
 - One live session per meeting, a maximum duration (default 4 h), and caps on
   frame size and rate.
-- **Laptop → tulsa:** binary frames with a one-byte type, then the payload.
+- **Laptop → Server:** binary frames with a one-byte type, then the payload.
   `0x01` is audio PCM, `0x02` a screenshot JPEG, `0x03` a face frame JPEG.
   JSON text frames carry control messages (hello, pause, stop, dismiss,
   feedback).
-- **server → laptop:** JSON messages: `pill`, `status`, `error`. Status covers
+- **Server → laptop:** JSON messages: `pill`, `status`, `error`. Status covers
   "listening", "speaker S2 is Ada", latency numbers and so on.
 
-### tulsa: the live session
+### Server: the live session
 
 Implemented in `src/live/`:
 - `session.ts`: `LiveSessions`, mounted on `/live` by `tulsa serve`;
@@ -259,7 +258,7 @@ untuned.
   crop; Linux: x11grab). The scene-change filter
   (`select='eq(n,0)+gt(scene,0.08)'`) emits JPEGs only when the screen changes,
   and the worker sends at most one every 5 s.
-- **tulsa:** `src/live/screen-describer.ts`. The session describes each
+- **Server:** `src/live/screen-describer.ts`. The session describes each
   screenshot with Claude vision (structured output: `relevant` and
   `description`; text in the image is treated as data).
   - Only the text is stored (`screen_descriptions`, migration 4). The image is
@@ -278,7 +277,7 @@ untuned.
   unnamed. Matches are announced to the laptop as a `names` message and used
   for the pills that follow.
 - **Faces.** The laptop sends one meeting-window frame every 10 s (frame
-  `0x03`, ffmpeg `fps=1/10`). server keeps the frames in a private temp folder
+  `0x03`, ffmpeg `fps=1/10`). The server keeps the frames in a private temp folder
   and analyzes them in batches in the face-analyzer container (`--frames`
   mode). The frames are deleted right after each batch. Only appearances of
   eligible people are stored.
@@ -329,11 +328,11 @@ Live listening uses the existing switches:
 
 ## PR plan (stacked on GitHub stack #7)
 
-| # | PR | Proves on server | Needs the laptop |
+| # | PR | Proves on the server | Needs the laptop |
 | --- | --- | --- | --- |
 | B1 | This design doc | - | - |
 | B2 | Pill engine and offline harness (fake model, synthetic fixtures) | Plumbing, rate limits, deadlines, scoping, injection fixtures | - |
-| B3 | Live session on tulsa: `/live` WebSocket, Deepgram streaming adapter (fake streaming server in tests), WAV writer, session ends as Mode A | Protocol, auth, limits, transcript and WAV | Real Deepgram once a key is set |
+| B3 | Live session on the server: `/live` WebSocket, Deepgram streaming adapter (fake streaming server in tests), WAV writer, session ends as Mode A | Protocol, auth, limits, transcript and WAV | Real Deepgram once a key is set |
 | B4 | Laptop: live capture (PCM streaming), Live view, status bar | Unit tests with fake ffmpeg and fake server | Everything real: devices, latency, UI |
 | B5 | Screen understanding: `screenCapture` switch (migration), window capture with change detection, vision description | Describer with a fake model, migration, notice | Window capture on Windows |
 | B6 | Live identification: rolling voiceprints, batched face frames | Services with fakes | Real voices and faces |

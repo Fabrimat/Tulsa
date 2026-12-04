@@ -55,7 +55,7 @@ export interface DockerFaceOptions {
 }
 
 /**
- * Runs the face analyzer container once per video, on tulsa: no network, read-only root
+ * Runs the face analyzer container once per video, on the server: no network, read-only root
  * filesystem, all capabilities dropped, the video mounted read-only. Nothing is installed on the
  * host and the video never leaves it. Only the tracks JSON comes back.
  */

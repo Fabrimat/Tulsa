@@ -11,18 +11,18 @@ didn't opt out, then drops the rest.
   - InsightFace models were not used: their weights are licensed for
     non-commercial research only.
 - **Decoding:** `opencv-python-headless` bundles its own FFmpeg. Nothing is
-  installed on server's host.
+  installed on the server's host.
 - **How Tulsa runs it:** once per uploaded video (`DockerFaceAnalyzer`), with
   - `--network none`, `--read-only`, `--cap-drop ALL` and `no-new-privileges`;
   - CPU, memory and process limits;
   - the video bind-mounted read-only.
 
-  The video never leaves tulsa. Only JSON comes back on stdout. Logs carry
+  The video never leaves the server. Only JSON comes back on stdout. Logs carry
   counts only.
 - **Speed:** it analyzes `TULSA_FACE_FPS` frames per second of video (default
   1) and downsizes frames wider than 960 px.
 
-## Build (on server)
+## Build (on the server)
 
 ```sh
 docker build -t tulsa-face-analyzer:0.1.0 face-analyzer

@@ -42,7 +42,7 @@ export class LocalSttProvider implements SttProvider {
   async transcribe(auth: Authorization, input: SttInput): Promise<SttResult> {
     requireStep(auth, 'stt')
     if (extname(input.path).toLowerCase() !== '.wav') {
-      // Decoding mp3/m4a/video needs ffmpeg, which server's host doesn't have.
+      // Decoding mp3/m4a/video needs ffmpeg, which this path does not invoke.
       throw new SttError('Local speech-to-text reads WAV files only: record with the Tulsa plugin, or convert the file to WAV first')
     }
     if (input.layout === 'mic-system') {

@@ -11,7 +11,7 @@ import { createMcpServer } from './server.ts'
 
 /**
  * tulsa-mcp stdio   MCP over stdio, read-only, for local agents (Claude Code)
- * tulsa-mcp stdio --write   the same with write tools, for the configured Orca bot only
+ * tulsa-mcp stdio --write   the same with write tools, for the configured Orca bot
  * tulsa-mcp http    MCP over streamable HTTP at TULSA_MCP_BIND (default 127.0.0.1:8788)/mcp
  */
 async function main(mode: string | undefined): Promise<void> {

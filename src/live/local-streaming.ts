@@ -8,7 +8,7 @@ import { MIN_TURN_SEC, Turn } from './turns.ts'
  * Live transcription on the host itself (location `local`): an energy VAD cuts turns, and the
  * local Whisper engine transcribes each turn when it ends. Nothing leaves the host.
  *
- * Measured on server (example benchmark), per 5 s turn: Whisper tiny 0.3 s, small
+ * Local CPU benchmark (4 threads), per 5 s turn: Whisper tiny 0.3 s, small
  * 1.7 s, turbo 2.9 s. Small keeps up with one speaker at a time; turbo falls behind when both
  * channels talk. No live diarization: laptop layout gives M1 (mic) and S1 (system audio), room
  * gives S1. The meeting's WAV can be re-transcribed with diarization afterwards.

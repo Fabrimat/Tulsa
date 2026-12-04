@@ -5,7 +5,7 @@ import type { SttProvider } from '../stt/provider.ts'
 
 /**
  * Resource limits (F14). Every limit is off (0) by default, so today's behaviour holds until
- * the user sets values in ~/.config/tulsa/env.
+ * The operator sets values in ~/.config/tulsa/env.
  */
 
 /** At most `max` jobs at once; the rest wait their turn (FIFO). `max` 0 means no limit. */

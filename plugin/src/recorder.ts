@@ -41,7 +41,7 @@ function input(platform: Platform, device: string): string[] {
   }
 }
 
-/** 16 kHz is what speech models use; WAV/PCM keeps the file decodable without ffmpeg on tulsa. */
+/** 16 kHz is what speech models use; WAV/PCM keeps the file decodable without ffmpeg on the server. */
 export const SAMPLE_RATE = 16000
 
 /**
