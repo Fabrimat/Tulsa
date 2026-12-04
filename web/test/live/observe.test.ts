@@ -141,6 +141,41 @@ describe('ObserveClient', () => {
     expect(f.sockets).toHaveLength(1)
   })
 
+  it('a second start() closes the first socket and cancels its pending retry', () => {
+    const { f, client } = setup()
+    client.start()
+    f.sockets[0]?.open()
+    client.start()
+    expect(f.sockets[0]?.closed).toBeDefined()
+    expect(f.sockets).toHaveLength(2)
+    // The old socket's late events are ignored.
+    f.sockets[0]?.serverClose(1006)
+    vi.advanceTimersByTime(60_000)
+    expect(f.sockets).toHaveLength(2)
+  })
+
+  it('a second start() while a retry is pending does not double-connect', () => {
+    const { f, client } = setup()
+    client.start()
+    f.sockets[0]?.serverClose(1006)
+    client.start()
+    vi.advanceTimersByTime(60_000)
+    expect(f.sockets).toHaveLength(2)
+  })
+
+  it('retry() after a failure opens a fresh socket with a fresh retry budget', () => {
+    const { f, client, states } = setup([1000])
+    client.start()
+    f.sockets[0]?.serverClose(1006)
+    vi.advanceTimersByTime(1000)
+    f.sockets[1]?.serverClose(1006)
+    expect(states.at(-1)).toMatchObject({ kind: 'failed' })
+    client.retry()
+    expect(f.sockets).toHaveLength(3)
+    f.sockets[2]?.serverClose(1006)
+    expect(states.at(-1)).toEqual({ kind: 'reconnecting', attempt: 1, max: 1 })
+  })
+
   it('stop cancels a pending reconnect', () => {
     const { f, client } = setup()
     client.start()

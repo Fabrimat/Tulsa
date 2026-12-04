@@ -8,6 +8,9 @@ export const HIGH_WATER_BYTES = 256 * 1024
 /** Below this the warning clears and streaming resumes. */
 export const LOW_WATER_BYTES = 64 * 1024
 
+/** The server allows up to 15 s for the live worker to spawn before it answers `ready`. */
+export const READY_TIMEOUT_MS = 20_000
+
 export class RecorderError extends Error {
   readonly kind: CloseKind
   constructor(kind: CloseKind, message: string) {
@@ -74,7 +77,7 @@ export class LiveRecorder {
       }
       this.#ws = ws
       ws.binaryType = 'arraybuffer'
-      const timer = setTimeout(() => fail(new RecorderError('dropped', 'The server did not answer in time.')), this.#o.readyTimeoutMs ?? 5000)
+      const timer = setTimeout(() => fail(new RecorderError('dropped', 'The server did not answer in time.')), this.#o.readyTimeoutMs ?? READY_TIMEOUT_MS)
       ws.onopen = () => ws.send(JSON.stringify(helloMessage(this.#o.meetingId, this.#o.token)))
       ws.onmessage = (ev) => {
         const message = parseServerMessage(ev.data)

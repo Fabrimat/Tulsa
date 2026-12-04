@@ -40,19 +40,24 @@ export class ObserveClient {
 
   /** Opens the observer. Call again (or retry()) after a failure. */
   start(): void {
+    // A second start() must not leave the first socket (or a pending retry) running.
+    this.#detach()
     this.#stopped = false
     this.#attempt = 0
     this.#connect()
   }
 
   retry(): void {
-    this.stop()
     this.start()
   }
 
   /** The user left (or recording took over): no further connects, no reconnect. */
   stop(): void {
     this.#stopped = true
+    this.#detach()
+  }
+
+  #detach(): void {
     clearTimeout(this.#timer)
     this.#timer = undefined
     const ws = this.#ws

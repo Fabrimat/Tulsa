@@ -196,7 +196,7 @@ export function mountRoom(container: HTMLElement, options: RoomViewOptions): { d
     const excerpt = el('p', 'lr-excerpt')
     if (kind === 'matched') li.append(metrics, excerpt)
     else li.append(status)
-    li.tabIndex = 0
+    li.setAttribute('role', 'group')
     return { root: li, avatar, name, sub: subline, status, ring, pct, badges, excerpt, kind }
   }
 
@@ -257,7 +257,7 @@ export function mountRoom(container: HTMLElement, options: RoomViewOptions): { d
     } else if (observeState.kind === 'ended' || model.ended) {
       text = 'Ended'
     } else if (observeState.kind === 'failed') {
-      text = 'Offline'
+      text = observeState.reason === 'no-room' ? 'Waiting' : 'Offline'
     }
     badge.textContent = text
     badge.dataset.kind = kind
@@ -390,6 +390,13 @@ export function mountRoom(container: HTMLElement, options: RoomViewOptions): { d
     observer.start()
   }
 
+  /** After a recording ends or fails, the observer takes over again (it may find the room still live). */
+  function resumeObserving(): void {
+    if (options.demo || destroyed || !observer) return
+    observeState = { kind: 'connecting' }
+    observer.start()
+  }
+
   // Recording.
   function tick(): void {
     clockText.textContent = elapsed(performance.now() - recordingStart)
@@ -412,6 +419,7 @@ export function mountRoom(container: HTMLElement, options: RoomViewOptions): { d
     clearInterval(clock)
     warning = ''
     recording = 'idle'
+    resumeObserving()
     render()
   }
 
@@ -492,6 +500,7 @@ export function mountRoom(container: HTMLElement, options: RoomViewOptions): { d
     // The recorder socket now carries the roster; the observer would only duplicate it.
     observer?.stop()
     observeState = { kind: 'idle' }
+    model.ended = false
     recording = 'recording'
     recordingStart = performance.now()
     tick()
@@ -513,8 +522,8 @@ export function mountRoom(container: HTMLElement, options: RoomViewOptions): { d
     recorder = undefined
     warning = ''
     recording = 'idle'
-    observeState = { kind: 'ended' }
     live.textContent = 'Recording stopped'
+    resumeObserving()
     render()
   }
 

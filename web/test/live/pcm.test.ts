@@ -38,9 +38,11 @@ describe('Resampler', () => {
     expect(Math.abs(zeroCrossings(out) - 300)).toBeLessThanOrEqual(2)
   })
 
-  it('does not alias a tone above the output Nyquist into the passband loudly', () => {
+  it('attenuates a tone above the output Nyquist instead of aliasing it at full level', () => {
+    // 15 kHz at amplitude 0.5 would alias to 1 kHz at 0.5 without a low-pass. The box filter
+    // attenuates it to about 8% (peak about 0.04).
     const out = new Resampler(48000).process(sine(15000, 48000, 0.5))
-    expect(out.reduce((m, v) => Math.max(m, Math.abs(v)), 0)).toBeLessThan(0.3)
+    expect(out.reduce((m, v) => Math.max(m, Math.abs(v)), 0)).toBeLessThan(0.08)
   })
 
   it('chunking does not change the result', () => {

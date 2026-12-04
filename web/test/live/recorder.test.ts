@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FRAME_BYTES, buildFrame, FRAME_SAMPLES } from '../../src/live/pcm.ts'
-import { HIGH_WATER_BYTES, LOW_WATER_BYTES, LiveRecorder, RecorderError } from '../../src/live/recorder.ts'
+import { HIGH_WATER_BYTES, LOW_WATER_BYTES, LiveRecorder, READY_TIMEOUT_MS, RecorderError } from '../../src/live/recorder.ts'
 import { fakeFactory, MEETING, TOKEN } from './fake-socket.ts'
 
 const URL = 'ws://100.64.0.10:8787/live'
@@ -44,9 +44,15 @@ describe('LiveRecorder', () => {
     const p = s.recorder.connect()
     const assertion = expect(p).rejects.toBeInstanceOf(RecorderError)
     s.f.sockets[0]?.open()
-    await vi.advanceTimersByTimeAsync(5000)
+    await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS - 1)
+    expect(s.f.sockets[0]?.closed).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(1)
     await assertion
     expect(s.f.sockets[0]?.closed).toBeDefined()
+  })
+
+  it('waits 20 s for ready (the server allows 15 s for the live worker to spawn)', () => {
+    expect(READY_TIMEOUT_MS).toBe(20_000)
   })
 
   it('maps rejection codes: auth, busy and limit', async () => {

@@ -2,6 +2,7 @@
    Light mode: indigo accents and a small emerald dot for live state, no lime fills. Dark keeps the bright signal. */
 .lr {
   --lr-border: color-mix(in srgb, var(--orbit-rule) 52%, var(--orbit-paper));
+  --lr-track: var(--lr-border);
   --lr-danger: #ffa5bb;
   --lr-warn: #ffcf8f;
   --lr-radius: 16px;
@@ -13,7 +14,7 @@
   margin: 0 auto;
   padding: 16px;
 }
-:root.light .lr { --lr-border: var(--orbit-rule); --lr-danger: #9c244a; --lr-warn: #754609; }
+:root.light .lr { --lr-border: var(--orbit-rule); --lr-track: color-mix(in srgb, var(--orbit-rule) 30%, var(--orbit-paper)); --lr-danger: #9c244a; --lr-warn: #754609; }
 .lr *, .lr *::before, .lr *::after { box-sizing: border-box; }
 .lr h2, .lr h3, .lr p, .lr ul, .lr ol { margin: 0; padding: 0; }
 .lr ul, .lr ol { list-style: none; }
@@ -74,7 +75,7 @@
 .lr-name { font-size: 17px; letter-spacing: -.02em; line-height: 1.25; overflow-wrap: anywhere; }
 .lr-subline { color: var(--orbit-quiet); font-size: 12px; overflow-wrap: anywhere; }
 .lr-metrics { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
-.lr-ring { display: inline-grid; place-items: center; flex: none; inline-size: 44px; block-size: 44px; border-radius: 50%; padding: 3px; background: conic-gradient(var(--orbit-signal) var(--lr-share, 0%), var(--lr-border) 0); }
+.lr-ring { display: inline-grid; place-items: center; flex: none; inline-size: 44px; block-size: 44px; border-radius: 50%; padding: 3px; background: conic-gradient(var(--orbit-signal) var(--lr-share, 0%), var(--lr-track) 0); }
 .lr-ring b { display: grid; place-items: center; inline-size: 100%; block-size: 100%; border-radius: 50%; background: var(--orbit-surface); font-size: 12px; font-variant-numeric: tabular-nums; }
 .lr-tile[data-active=true] .lr-ring b { background: var(--orbit-active); }
 .lr-badges { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; }
@@ -86,7 +87,6 @@
 .lr-tile[data-active=true] .lr-status::before { content: ''; display: inline-block; inline-size: 8px; block-size: 8px; margin-inline-end: 5px; border-radius: 50%; background: var(--orbit-liveDot); }
 .lr-excerpt { color: var(--orbit-ink); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lr-excerpt[hidden] { display: none; }
-.lr-tile:hover .lr-excerpt, .lr-tile:focus .lr-excerpt { white-space: normal; overflow-wrap: anywhere; }
 
 .lr-dense { grid-template-columns: repeat(auto-fill, minmax(min(100%, 185px), 1fr)); gap: 8px; }
 .lr-dense .lr-tile { padding: 10px; gap: 7px; }
