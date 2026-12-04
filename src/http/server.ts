@@ -42,6 +42,10 @@ export interface HttpDeps {
   throttle?: AuthThrottle
   /** True while a live session runs for the meeting (deleting it then is refused). */
   isLive?: (meetingId: string) => boolean
+  mcp?: (req: IncomingMessage, res: ServerResponse) => Promise<void>
+  healthRss?: boolean
+  humanApprovals?: boolean
+  trackRequest?: (request: Promise<void>) => void
 }
 
 const SettingsSchema = z.object({
@@ -157,7 +161,10 @@ export function createHttpServer(deps: HttpDeps): Server {
     const parts = url.pathname.split('/').filter(Boolean)
     const method = req.method ?? 'GET'
 
-    if (method === 'GET' && url.pathname === '/health') return send(res, 200, { ok: true })
+    if (url.pathname === '/mcp' && deps.mcp) return deps.mcp(req, res)
+    if (method === 'GET' && url.pathname === '/health') {
+      return send(res, 200, { ok: true, ...(deps.healthRss ? { rssBytes: process.memoryUsage.rss() } : {}) })
+    }
     const role = checkAuth(req, deps, throttle)
 
     if (parts[0] === 'people' && parts.length === 1) {
@@ -224,6 +231,11 @@ export function createHttpServer(deps: HttpDeps): Server {
     }
 
     const sub = parts.slice(2).join('/')
+    if (deps.humanApprovals && deps.report && method === 'POST' && parts.length === 5 && parts[2] === 'action-items' && parts[4] === 'approve') {
+      if (role !== 'admin') throw new HttpError(403, 'Approving an action item needs the admin token')
+      const actionItem = await deps.report.decide(z.uuid().parse(parts[3]), 'approved', id)
+      return send(res, 200, { actionItem })
+    }
     if (sub === 'settings' && method === 'PATCH') {
       const patch = UpdateSettingsSchema.parse(await readJson(req))
       return send(res, 200, { meeting: store.updateSettings(id, patch) })
@@ -280,7 +292,7 @@ export function createHttpServer(deps: HttpDeps): Server {
 
   return createServer((req, res) => {
     const started = Date.now()
-    route(req, res)
+    const request = route(req, res)
       .catch((err: unknown) => {
         const status = errorStatus(err)
         // Messages here never contain content: ids, step names and validation paths only.
@@ -295,6 +307,7 @@ export function createHttpServer(deps: HttpDeps): Server {
       .finally(() => {
         log('debug', 'http.request', { method: req.method, status: res.statusCode, ms: Date.now() - started })
       })
+    deps.trackRequest?.(request)
   })
 }
 

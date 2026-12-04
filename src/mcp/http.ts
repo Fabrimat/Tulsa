@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { createServer, type Server } from 'node:http'
+import { createServer, type RequestListener, type Server } from 'node:http'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import type { Secret } from '../util/secret.ts'
 import { log } from '../util/log.ts'
@@ -13,18 +13,19 @@ const digest = (s: string) => createHash('sha256').update(s).digest()
  * per request), for gateways such as MCP gateway. A bearer token is always
  * required, which also blocks DNS rebinding and cross-site requests.
  */
-export function createMcpHttpServer(
+export function createMcpHttpHandler(
   deps: McpDeps & {
     /** TULSA_MCP_TOKEN: read tools only, never cloud calls (no ask_meetings). */
     token: Secret
     /** TULSA_ADMIN_TOKEN: the full surface, write tools and ask_meetings included. */
     adminToken?: Secret
     throttle?: AuthThrottle
+    trackRequest?: (request: Promise<void>) => void
   }
-): Server {
+): RequestListener {
   if (!deps.token || deps.token.reveal().length < 16) throw new Error('The MCP HTTP endpoint needs TULSA_MCP_TOKEN or TULSA_API_TOKEN (16+ chars)')
   const throttle = deps.throttle ?? new AuthThrottle()
-  return createServer((req, res) => {
+  return (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost')
     if (url.pathname !== '/mcp') {
       res.writeHead(404).end()
@@ -60,12 +61,17 @@ export function createMcpHttpServer(
       void transport.close()
       void server.close()
     })
-    server
+    const request = server
       .connect(transport)
       .then(() => transport.handleRequest(req, res))
       .catch((err: unknown) => {
         log('error', 'mcp.http_error', { error: (err as Error).name })
         if (!res.headersSent) res.writeHead(500).end()
       })
-  })
+    deps.trackRequest?.(request)
+  }
+}
+
+export function createMcpHttpServer(deps: Parameters<typeof createMcpHttpHandler>[0]): Server {
+  return createServer(createMcpHttpHandler(deps))
 }

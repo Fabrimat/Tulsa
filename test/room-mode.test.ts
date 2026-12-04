@@ -6,7 +6,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
 import { buildFfmpegArgs, buildLiveFfmpegArgs } from '../plugin/src/recorder.ts'
 import { toBytes } from '../src/biometrics/embedding.ts'
@@ -16,6 +16,7 @@ import { parseWav } from '../src/biometrics/wav.ts'
 import { FakePillModel } from '../src/live/pill-model.ts'
 import { FRAME_AUDIO } from '../src/live/protocol.ts'
 import { LiveSessions } from '../src/live/session.ts'
+import { WavWriter } from '../src/live/wav-writer.ts'
 import { DeepgramStreaming, FakeStreamingStt, firstChannel, UtteranceBuilder, type LiveUtterance } from '../src/live/streaming-stt.ts'
 import { TemplateCipher } from '../src/privacy/template-cipher.ts'
 import { Store } from '../src/store/store.ts'
@@ -118,12 +119,12 @@ describe('room live session', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  async function connect(meetingId: string, layout?: 'room' | 'mic-system', roomRoster?: true) {
+  async function connect(meetingId: string, layout?: 'room' | 'mic-system', roomRoster?: true, type: 'hello' | 'observe' = 'hello') {
     const ws = new WebSocket(url)
     const msgs: { type: string; names?: Record<string, string>; message?: string; voices?: unknown[] }[] = []
     ws.on('message', (d) => msgs.push(JSON.parse(String(d))))
     await new Promise((r) => ws.once('open', r))
-    ws.send(JSON.stringify({ type: 'hello', token: TOKEN, meetingId, layout, roomRoster }))
+    ws.send(JSON.stringify({ type, token: TOKEN, meetingId, layout, roomRoster }))
     const closed = new Promise((r) => ws.once('close', r))
     return { ws, msgs, closed }
   }
@@ -179,7 +180,7 @@ describe('room live session', () => {
     expect(second.msgs.some((x) => x.type === 'error' && /same audio mode/.test(x.message ?? ''))).toBe(true)
   })
 
-  it('sends a structured roster and redacts a match after withdrawal without waiting for another turn', async () => {
+  it('redacts a roster after an external withdrawal while the recording is being finalized', async () => {
     const person = store.createPerson('Ada Example')
     const tone = new Float32Array(5 * RATE).map((_, i) => 0.3 * Math.sin((2 * Math.PI * 800 * i) / RATE))
     store.saveTemplate({ personId: person.id, kind: 'voiceprint', model: embedder.model, data: toBytes(await embedder.embed(tone, RATE)) })
@@ -202,14 +203,90 @@ describe('room live session', () => {
     ws.send(JSON.stringify({ type: 'room-merge', from: 'Voice 1', into: 'Voice 2' }))
     await until(() => msgs.some((message) => message.message === 'Room speaker correction is unavailable for those voices.'))
 
-    store.recordConsent(meeting.id, person.id, 'withdrawn')
-    await until(() => JSON.stringify(projected()).includes('excluded'))
-    expect(projected()).toEqual([{ label: 'Voice 1', state: 'excluded' }])
+    const observer = await connect(meeting.id, undefined, undefined, 'observe')
+    await until(() => observer.msgs.some((message) => message.type === 'room-roster'))
+    expect(observer.msgs[0]).toMatchObject({ type: 'room-state', names: {}, onCamera: [] })
+    expect(observer.msgs[1]?.voices).toEqual(projected())
+
+    let finishWrite = () => {}
+    let markWriting = () => {}
+    const writing = new Promise<void>((resolve) => { markWriting = resolve })
+    const write = new Promise<void>((resolve) => { finishWrite = resolve })
+    const close = WavWriter.prototype.close
+    const writer = vi.spyOn(WavWriter.prototype, 'close').mockImplementationOnce(async function (this: WavWriter) {
+      markWriting()
+      await write
+      await close.call(this)
+    })
     ws.send(JSON.stringify({ type: 'stop' }))
+    const otherStore = new Store({ dataDir: dir })
+    try {
+      await writing
+      otherStore.recordConsent(meeting.id, person.id, 'withdrawn')
+      await until(() => JSON.stringify(projected()).includes('excluded'))
+      expect(projected()).toEqual([{ label: 'Voice 1', state: 'excluded' }])
+      await until(() => JSON.stringify(observer.msgs.at(-1)?.voices).includes('excluded'))
+      expect(observer.msgs.at(-1)?.voices).toEqual(projected())
+    } finally {
+      otherStore.close()
+      finishWrite()
+      writer.mockRestore()
+    }
     await closed
     expect(msgs.map((message) => message.type)).not.toContain('utterance')
     expect(msgs.map((message) => message.type)).not.toContain('pill')
     expect(msgs.at(-1)).toEqual({ type: 'room-ended' })
+    await observer.closed
+    expect(observer.msgs.map((message) => message.type)).toEqual(['room-state', 'room-roster', 'room-roster', 'room-ended'])
     expect(store.getTranscript(meeting.id)?.segments).toHaveLength(1)
   })
+
+  it('clears live room state and closes safely when the privacy refresh cannot read SQLite', async () => {
+    const meeting = store.createMeeting({ title: 'Synthetic room', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const recorder = await connect(meeting.id, 'room', true)
+    await until(() => recorder.msgs.some((message) => message.type === 'room-roster'))
+    const observer = await connect(meeting.id, undefined, undefined, 'observe')
+    await until(() => observer.msgs.some((message) => message.type === 'room-roster'))
+    const optedOut = vi.spyOn(store, 'biometricOptOuts').mockImplementationOnce(() => { throw new Error('Synthetic SQLite read failure') })
+    try {
+      await observer.closed
+      await recorder.closed
+      for (const client of [recorder, observer]) {
+        expect(client.msgs.slice(-2)).toEqual([
+          { type: 'room-roster', voices: [] },
+          { type: 'error', message: 'could not verify live participant privacy' }
+        ])
+      }
+    } finally {
+      optedOut.mockRestore()
+    }
+  })
+
+  it('drops a room identity when a later turn reuses its label without attribution', async () => {
+    stt.script.push({ afterBytes: 32000 * 6, speaker: 'S1', start: 5, end: 6, text: 'Synthetic unattributed turn.' })
+    const person = store.createPerson('Ada Example')
+    const tone = new Float32Array(5 * RATE).map((_, i) => 0.3 * Math.sin((2 * Math.PI * 800 * i) / RATE))
+    store.saveTemplate({ personId: person.id, kind: 'voiceprint', model: embedder.model, data: toBytes(await embedder.embed(tone, RATE)) })
+    const meeting = store.createMeeting({ title: 'Synthetic room', clientTag: 'internal', settings: { cloudProcessing: false, voiceprints: true } })
+    store.recordNotified(meeting.id, person.id, 'in-person')
+    const { ws, msgs, closed } = await connect(meeting.id, 'room', true)
+    const roster = () => msgs.filter((message) => message.type === 'room-roster').at(-1)?.voices
+    await until(() => msgs.some((message) => message.type === 'ready'))
+    const pcm = roomTone(6)
+    for (let i = 0; i < 5 * RATE * 4; i += 32000) {
+      ws.send(Buffer.concat([Buffer.from([FRAME_AUDIO]), pcm.subarray(i, i + 32000)]))
+    }
+    await until(() => JSON.stringify(roster()).includes('Ada Example'))
+    for (let i = 5 * RATE * 4; i < pcm.length; i += 32000) {
+      ws.send(Buffer.concat([Buffer.from([FRAME_AUDIO]), pcm.subarray(i, i + 32000)]))
+    }
+    await until(() => JSON.stringify(roster()) === '[{"label":"Voice 1","state":"unverified"}]')
+    ws.send(JSON.stringify({ type: 'stop' }))
+    await closed
+    const transcript = store.getTranscript(meeting.id)
+    expect(transcript?.segments).toHaveLength(2)
+    expect(transcript?.speakerNames).toEqual({})
+    expect(transcript?.voiceMatches ?? {}).toEqual({})
+  })
+
 })

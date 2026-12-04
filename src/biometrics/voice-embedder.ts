@@ -1,4 +1,6 @@
+import { fork } from 'node:child_process'
 import { createRequire } from 'node:module'
+import { Semaphore } from '../util/limits.ts'
 
 /**
  * Speech -> speaker embedding. Runs locally on the Tulsa host: no biometric data goes to a
@@ -49,6 +51,56 @@ export class SherpaVoiceEmbedder implements VoiceEmbedder {
     stream.inputFinished()
     // Copy out of the native buffer before it can be reused.
     return Float32Array.from(this.#extractor.compute(stream, false))
+  }
+}
+
+/**
+ * Releases the native runtime and embedding model after each embedding. The parent
+ * retains the existing fetch, authorization and matching flow in VoiceprintService.
+ */
+export class ProcessVoiceEmbedder implements VoiceEmbedder {
+  readonly model: string
+
+  readonly #modelPath: string
+  readonly #jobs = new Semaphore(1)
+
+  constructor(modelPath: string) {
+    this.#modelPath = modelPath
+    this.model = `sherpa-onnx:${modelPath.split('/').pop() ?? modelPath}`
+  }
+
+  embed(samples: Float32Array, sampleRate: number): Promise<Float32Array> {
+    return this.#jobs.run(() => this.#embed(samples, sampleRate))
+  }
+
+  #embed(samples: Float32Array, sampleRate: number): Promise<Float32Array> {
+    const ext = import.meta.url.endsWith('.ts') ? '.ts' : '.js'
+    const child = fork(new URL(`./voice-worker${ext}`, import.meta.url), [], {
+      serialization: 'advanced',
+      execArgv: [],
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      env: { PATH: process.env.PATH }
+    })
+    return new Promise((resolve, reject) => {
+      let embedding: Float32Array | undefined
+      const timer = setTimeout(() => child.kill('SIGKILL'), 15000)
+      child.once('error', () => {
+        clearTimeout(timer)
+        reject(new Error('local voice embedding process failed to start'))
+      })
+      child.once('exit', () => {
+        clearTimeout(timer)
+        if (embedding) resolve(embedding)
+        else reject(new Error('local voice embedding process failed'))
+      })
+      child.once('message', (result: { embedding?: Float32Array }) => {
+        embedding = result.embedding
+        child.kill()
+      })
+      child.send({ modelPath: this.#modelPath, samples, sampleRate }, (error) => {
+        if (error) child.kill()
+      })
+    })
   }
 }
 

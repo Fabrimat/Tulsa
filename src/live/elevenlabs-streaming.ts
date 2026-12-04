@@ -1,4 +1,5 @@
 import WebSocket from 'ws'
+import { closeAfterFinal, sendSttAudio } from './socket-buffer.ts'
 import { requireStep, type Authorization } from '../privacy/policy.ts'
 import { elevenLabsLocation, speakerLabel, wordsToSegments, type ScribeWord } from '../stt/elevenlabs.ts'
 import { MIC_LABEL } from '../stt/provider.ts'
@@ -73,20 +74,23 @@ export class ElevenLabsStreaming implements StreamingStt {
         sessions[0]?.send(mic)
         sessions[1]?.send(system)
       },
-      async close() {
-        await Promise.all(sessions.map((s) => s.close()))
+      async close(flush = true) {
+        await Promise.all(sessions.map((s) => s.close(flush)))
       }
     }
   }
 
   async #channel(diarize: boolean, label: (id?: string | null) => string, handlers: { onUtterance: (u: LiveUtterance) => void; onError: (err: Error) => void }, room: boolean) {
-    const ws = new WebSocket(this.url(diarize), { headers: { 'xi-api-key': this.#o.apiKey.reveal() } })
+    const ws = new WebSocket(this.url(diarize), { maxPayload: 1024 * 1024, headers: { 'xi-api-key': this.#o.apiKey.reveal() } })
     await new Promise<void>((resolve, reject) => {
       ws.once('open', () => resolve())
       ws.once('unexpected-response', (_req, res) => reject(new Error(`ElevenLabs live refused: HTTP ${res.statusCode}`)))
       ws.once('error', () => reject(new Error('ElevenLabs live connection failed')))
     })
     ws.on('error', () => handlers.onError(new Error('ElevenLabs live connection error')))
+    let samplesSent = 0
+    let lastTimestamp = 0
+    let finalTimestamps: (() => void) | undefined
     ws.on('message', (data) => {
       let msg: { message_type?: string; words?: ScribeWord[] }
       try {
@@ -96,9 +100,11 @@ export class ElevenLabsStreaming implements StreamingStt {
       }
       if (msg.message_type === 'committed_transcript_with_timestamps') {
         const words = msg.words ?? []
+        for (const word of words) lastTimestamp = Math.max(lastTimestamp, word.end ?? 0)
         const attributed = room && words.every((word) => word.type === 'spacing' || word.type === 'audio_event' ||
           (/^speaker_\d+$/.test(word.speaker_id ?? '') && Number.isFinite(word.start) && Number.isFinite(word.end)))
         for (const s of wordsToSegments(words, label)) handlers.onUtterance(attributed ? { ...s, speakerAttributed: true } : s)
+        if (lastTimestamp >= samplesSent / 16000) finalTimestamps?.()
       } else if (msg.message_type && /error|exceeded|rate_limited|overflow|exhausted/.test(msg.message_type)) {
         // The type only: error messages may quote audio-derived text.
         handlers.onError(new Error(`ElevenLabs live: ${msg.message_type}`))
@@ -107,16 +113,24 @@ export class ElevenLabsStreaming implements StreamingStt {
     const closed = new Promise<void>((r) => ws.once('close', () => r()))
     return {
       send(mono: Buffer) {
-        if (ws.readyState !== WebSocket.OPEN) return
-        ws.send(JSON.stringify({ message_type: 'input_audio_chunk', audio_base_64: mono.toString('base64'), commit: false, sample_rate: 16000 }))
+        sendSttAudio(ws, JSON.stringify({ message_type: 'input_audio_chunk', audio_base_64: mono.toString('base64'), commit: false, sample_rate: 16000 }))
+        samplesSent += mono.length / 2
       },
-      async close() {
-        if (ws.readyState !== WebSocket.OPEN) return
-        // Commit what is left, give the last transcript a moment, then close.
-        ws.send(JSON.stringify({ message_type: 'input_audio_chunk', audio_base_64: '', commit: true, sample_rate: 16000 }))
-        await new Promise((r) => setTimeout(r, 1000))
-        ws.close()
-        await closed
+      async close(flush: boolean) {
+        if (!flush || ws.readyState !== WebSocket.OPEN) {
+          ws.terminate()
+          await closed
+          return
+        }
+        // A VAD result in flight can arrive after our manual commit. Its timestamps
+        // prove completion only if they cover the end of the audio we actually sent.
+        // Trailing silence and untimed replies use the bounded drain window.
+        const final = new Promise<void>((resolve) => {
+          if (lastTimestamp >= samplesSent / 16000) resolve()
+          else finalTimestamps = resolve
+        })
+        if (samplesSent) ws.send(JSON.stringify({ message_type: 'input_audio_chunk', audio_base_64: '', commit: true, sample_rate: 16000 }))
+        await closeAfterFinal(ws, final, closed)
       }
     }
   }

@@ -3,16 +3,17 @@ import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createHttpServer } from '../src/http/server.ts'
 import { IngestService } from '../src/ingest/service.ts'
+import { ReportService } from '../src/report/service.ts'
+import { FakeLlmProvider } from '../src/report/fake.ts'
 import { Store } from '../src/store/store.ts'
 import { FakeSttProvider } from '../src/stt/fake.ts'
 import { Secret } from '../src/util/secret.ts'
-import { FakeLlmProvider } from '../src/report/fake.ts'
-import { ReportService } from '../src/report/service.ts'
 
 const TOKEN = 't'.repeat(32)
+const ADMIN = 'a'.repeat(32)
 let dir: string
 let store: Store
 let server: Server
@@ -22,8 +23,8 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'tulsa-http-'))
   store = new Store({ dataDir: dir })
   const ingest = new IngestService({ store, stt: new FakeSttProvider() })
-  const report = new ReportService({ store, llm: new FakeLlmProvider() })
-  server = createHttpServer({ store, ingest, report, token: new Secret(TOKEN) })
+  const report = new ReportService({ store, llm: new FakeLlmProvider(), memoryRoot: dir })
+  server = createHttpServer({ store, ingest, report, token: new Secret(TOKEN), adminToken: new Secret(ADMIN), humanApprovals: true })
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 })
@@ -41,6 +42,57 @@ describe('HTTP API', () => {
     expect((await fetch(`${base}/health`)).status).toBe(200)
     expect((await fetch(`${base}/meetings`)).status).toBe(401)
     expect((await fetch(`${base}/meetings`, { headers: { authorization: 'Bearer wrong' } })).status).toBe(401)
+  })
+
+  it('approves a proposed item only with the admin token and matching meeting', async () => {
+    const make = () => store.createMeeting({ title: 'Synthetic', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const meeting = make()
+    const other = make()
+    const item = store.addActionItem({ meetingId: meeting.id, text: 'Review synthetic notes' })
+    const { approvalRef } = store.issueApprovalRef(item.id, 'sample-item')
+    const approve = (meetingId: string, token: string) => fetch(
+      `${base}/meetings/${meetingId}/action-items/${item.id}/approve`,
+      { method: 'POST', headers: { authorization: `Bearer ${token}` } }
+    )
+    expect((await approve(meeting.id, TOKEN)).status).toBe(403)
+    expect((await approve(other.id, ADMIN)).status).toBe(404)
+    const result = await approve(meeting.id, ADMIN)
+    expect(result.status).toBe(200)
+    expect(await result.json()).toMatchObject({ actionItem: { id: item.id, status: 'approved' } })
+    expect((await approve(meeting.id, ADMIN)).status).toBe(409)
+    expect(store.db.prepare('SELECT approval_ref_hash FROM action_items WHERE id = ?').get(item.id))
+      .toMatchObject({ approval_ref_hash: null })
+    expect(() => store.decideActionItem(item.id, 'rejected', approvalRef)).toThrow()
+  })
+
+  it('blocks approvals under participant exclusions and withholds an item if consent changes after approval', async () => {
+    const meeting = store.createMeeting({ title: 'Synthetic', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const person = store.createPerson('Synthetic participant')
+    const item = store.addActionItem({ meetingId: meeting.id, text: 'Review private synthetic notes' })
+    const approve = () => fetch(`${base}/meetings/${meeting.id}/action-items/${item.id}/approve`, {
+      method: 'POST', headers: { authorization: `Bearer ${ADMIN}` }
+    })
+
+    store.recordConsent(meeting.id, person.id, 'refused')
+    expect((await approve()).status).toBe(409)
+    expect(store.listActionItems({ meetingId: meeting.id })[0]?.status).toBe('proposed')
+    store.recordConsent(meeting.id, person.id, 'given')
+
+    const writeMemoryNote = vi.spyOn(ReportService.prototype, 'writeMemoryNote').mockImplementationOnce(async () => {
+      expect(store.listActionItems({ meetingId: meeting.id })[0]?.status).toBe('approved')
+      store.recordConsent(meeting.id, person.id, 'withdrawn')
+      return undefined
+    })
+    try {
+      const result = await approve()
+      expect(result.status).toBe(409)
+      expect(await result.json()).toEqual({
+        error: 'Decision recorded. Action item output unavailable while Tulsa cannot verify participant exclusions.'
+      })
+      expect(store.listActionItems({ meetingId: meeting.id })[0]?.status).toBe('approved')
+    } finally {
+      writeMemoryNote.mockRestore()
+    }
   })
 
   it('creates a meeting, uploads a transcript and reads it back', async () => {
@@ -228,7 +280,8 @@ describe('HTTP API', () => {
       body: JSON.stringify({ faceTracking: true })
     })
     expect(((await patched.json()) as { meeting: { settings: { faceTracking: boolean } } }).meeting.settings.faceTracking).toBe(true)
-    expect((await fetch(`${base}/meetings/${m.id}`, { method: 'DELETE', headers: auth })).status).toBe(200)
+    expect((await fetch(`${base}/meetings/${m.id}`, { method: 'DELETE', headers: auth })).status).toBe(403)
+    expect((await fetch(`${base}/meetings/${m.id}`, { method: 'DELETE', headers: { authorization: `Bearer ${ADMIN}` } })).status).toBe(200)
     expect((await fetch(`${base}/meetings/${m.id}`, { headers: auth })).status).toBe(404)
   })
 
@@ -240,7 +293,8 @@ describe('HTTP API', () => {
       store,
       stt: { name: 'c', location: 'cloud:x', transcribe: (a, i) => cloud.transcribe(a, i) }
     })
-    server = createHttpServer({ store, ingest, token: new Secret(TOKEN) })
+    const report = new ReportService({ store, llm: new FakeLlmProvider(), memoryRoot: dir })
+    server = createHttpServer({ store, ingest, report, token: new Secret(TOKEN), adminToken: new Secret(ADMIN), humanApprovals: true })
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
     const m = store.createMeeting({ title: 'x', clientTag: 'acme', settings: { cloudProcessing: false } })

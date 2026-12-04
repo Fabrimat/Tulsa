@@ -63,6 +63,14 @@ describe('local speech-to-text (files)', () => {
     expect(engine.calls.every((sec) => sec <= 28)).toBe(true)
   })
 
+  it('streams bounded windows and keeps their times and speaker labels separate', async () => {
+    const path = join(dir, 'windowed.wav')
+    writeFileSync(path, encodeWav({ sampleRate: RATE, channels: [speech(6, [[0, 6]])] }))
+    const engine = new FakeEngine([{ start: 0.5, end: 2, speaker: 0 }])
+    const r = await new LocalSttProvider(engine, 3).transcribe(localAuth(), { path, mimeType: 'audio/wav', layout: 'room' })
+    expect(r.segments.map((s) => [s.speaker, s.start, s.end])).toEqual([['S1', 0.5, 2], ['S2', 3.5, 5]])
+  })
+
   it('laptop layout: the mic is M1 (no diarization), the system channel diarized', async () => {
     const path = join(dir, 'laptop.wav')
     writeFileSync(path, encodeWav({ sampleRate: RATE, channels: [speech(10, [[1, 3]]), speech(10, [[5, 8]])] }))
@@ -118,6 +126,19 @@ describe('local live transcription', () => {
     ])
     // Each turn is sent once, with a little padding, never the whole stream.
     expect(engine.calls.every((sec) => sec > 1.9 && sec < 3)).toBe(true)
+  })
+
+  it('caps waiting inference turns and drains accepted turns in order', async () => {
+    const out: LiveUtterance[] = []
+    const session = await new LocalStreaming(new FakeEngine()).open(localAuth(), { onUtterance: (u) => out.push(u), onError: () => undefined })
+    const pcm = stereo(2, [{ ch: 0, from: 0, to: 1 }])
+    const sendTurn = () => {
+      for (let i = 0; i < pcm.length; i += 6400) session.send(pcm.subarray(i, i + 6400))
+    }
+    for (let i = 0; i < 4; i++) sendTurn()
+    expect(sendTurn).toThrow(/queue full/)
+    await session.close()
+    expect(out.map((u) => Math.round(u.start))).toEqual([0, 2, 4, 6])
   })
 
   it('room layout: one channel, everyone S1', async () => {
