@@ -179,6 +179,49 @@ describe('meeting detail without the opt-out list', () => {
   })
 })
 
+describe('detail lifecycle and upload', () => {
+  it('has one h1 per screen', async () => {
+    const { ctx } = context((url) => (url === '/people' ? { body: { people: [] } } : { body: detailBody() }))
+    const root = document.createElement('div')
+    document.body.append(root)
+    mountDetail(root, ctx, 'm1')
+    await flush()
+    expect(root.querySelectorAll('h1')).toHaveLength(1)
+    const list = document.createElement('div')
+    mountList(list, context(() => ({ body: { meetings: [] } })).ctx)
+    mountCreate(document.createElement('div'), ctx)
+    expect(list.querySelectorAll('h1')).toHaveLength(1)
+  })
+
+  it('offers another upload when a transcript already exists', async () => {
+    const { ctx } = context((url) => (url === '/people' ? { body: { people: [] } } : { body: detailBody() }))
+    const root = document.createElement('div')
+    document.body.append(root)
+    mountDetail(root, ctx, 'm1')
+    await flush()
+    expect(root.querySelector('input[type="file"]')).toBeNull()
+    ;[...root.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Upload another file')?.click()
+    expect(root.querySelector('input[type="file"]')).not.toBeNull()
+  })
+
+  it('aborts in-flight requests on destroy without showing an error', async () => {
+    let signal: AbortSignal | undefined
+    const { ctx } = context((_url, init) => {
+      signal = init.signal ?? undefined
+      return new Promise(() => {})
+    })
+    const root = document.createElement('div')
+    document.body.append(root)
+    const view = mountDetail(root, ctx, 'm1')
+    await flush()
+    expect(signal?.aborted).toBe(false)
+    view.destroy()
+    expect(signal?.aborted).toBe(true)
+    await flush()
+    expect(root.textContent).not.toContain('Could not')
+  })
+})
+
 describe('create meeting', () => {
   it('requires an explicit cloud choice and sends it with the switches', async () => {
     const { ctx, calls, routes } = context(() => ({ status: 201, body: { meeting: meeting({ id: 'new1' }) } }))

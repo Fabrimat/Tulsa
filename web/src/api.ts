@@ -110,20 +110,20 @@ export class Api {
     return (await this.request<{ meetings: MeetingRow[] }>(`/meetings?${queryString(query)}`)).meetings
   }
 
-  getMeeting(id: string): Promise<MeetingDetail> {
-    return this.request(`/meetings/${encodeURIComponent(id)}`)
+  getMeeting(id: string, signal?: AbortSignal): Promise<MeetingDetail> {
+    return this.request(`/meetings/${encodeURIComponent(id)}`, { signal })
   }
 
   async createMeeting(input: { title: string; clientTag: string; settings: Pick<MeetingSettings, 'cloudProcessing' | 'voiceprints' | 'faceTracking'> }): Promise<MeetingRow> {
     return (await this.request<{ meeting: MeetingRow }>('/meetings', { method: 'POST', json: input })).meeting
   }
 
-  async listPeople(): Promise<PersonRow[]> {
-    return (await this.request<{ people: PersonRow[] }>('/people')).people
+  async listPeople(signal?: AbortSignal): Promise<PersonRow[]> {
+    return (await this.request<{ people: PersonRow[] }>('/people', { signal })).people
   }
 
-  report(id: string): Promise<{ notePath: string | null; actionItems: unknown[] }> {
-    return this.request(`/meetings/${encodeURIComponent(id)}/report`, { method: 'POST' })
+  report(id: string, signal?: AbortSignal): Promise<{ notePath: string | null; actionItems: unknown[] }> {
+    return this.request(`/meetings/${encodeURIComponent(id)}/report`, { method: 'POST', signal })
   }
 
   /** The File itself is the body; `layout` only applies to audio and video. */
@@ -133,8 +133,8 @@ export class Api {
     return this.request(`/meetings/${encodeURIComponent(id)}/upload?${queryString(query)}`, { method: 'POST', body: file, contentType: 'application/octet-stream', signal })
   }
 
-  decide(meetingId: string, itemId: string, decision: 'approve' | 'reject'): Promise<{ actionItem: ActionItemRow }> {
-    return this.request(`/meetings/${encodeURIComponent(meetingId)}/action-items/${encodeURIComponent(itemId)}/${decision}`, { method: 'POST', role: 'admin' })
+  decide(meetingId: string, itemId: string, decision: 'approve' | 'reject', signal?: AbortSignal): Promise<{ actionItem: ActionItemRow }> {
+    return this.request(`/meetings/${encodeURIComponent(meetingId)}/action-items/${encodeURIComponent(itemId)}/${decision}`, { method: 'POST', role: 'admin', signal })
   }
 }
 

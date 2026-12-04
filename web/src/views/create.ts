@@ -26,7 +26,7 @@ export function mountCreate(container: HTMLElement, ctx: AppContext): View {
   for (const input of [title, client, local.input, cloud.input]) input.addEventListener('input', sync)
 
   const form = h('form', { class: 'stack gap-md', 'aria-label': 'New meeting', novalidate: true },
-    h('h2', {}, 'New meeting'),
+    h('h1', {}, 'New meeting'),
     h('p', { class: 'muted text-sm' }, 'Set processing permissions before adding a recording or starting a live session.'),
     h('section', { class: 'card', 'aria-label': 'Meeting details' }, h('h3', {}, 'Meeting details'), field('Title', title), field('Client tag', client)),
     h('fieldset', { class: 'card' },

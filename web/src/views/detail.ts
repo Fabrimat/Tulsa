@@ -22,6 +22,10 @@ export function resultsRestricted(detail: MeetingDetail, people: readonly Person
 
 export function mountDetail(container: HTMLElement, ctx: AppContext, id: string): View {
   let alive = true
+  // Aborted on destroy: in-flight reads, decisions and uploads stop and show nothing.
+  const controller = new AbortController()
+  const { signal } = controller
+  let showUpload = false
   let seq = 0
   let detail: MeetingDetail | null = null
   let people: PersonRow[] = []
@@ -37,14 +41,14 @@ export function mountDetail(container: HTMLElement, ctx: AppContext, id: string)
 
   const load = (): void => {
     const mine = ++seq
-    if (!detail) replace(root, busy('Loading meeting'))
+    if (!detail) replace(root, h('h1', { class: 'sr-only' }, 'Meeting'), busy('Loading meeting'))
     // The opt-out list is read only after the meeting read succeeded, so a rejected token costs one attempt.
-    ctx.api.getMeeting(id).then(
+    ctx.api.getMeeting(id, signal).then(
       async (next) => {
         let who: PersonRow[] = []
         let failed = false
         try {
-          who = await ctx.api.listPeople()
+          who = await ctx.api.listPeople(signal)
         } catch {
           failed = true
         }
@@ -57,7 +61,7 @@ export function mountDetail(container: HTMLElement, ctx: AppContext, id: string)
       (err: unknown) => {
         if (!alive || mine !== seq) return
         const unauthorized = err instanceof ApiError && err.kind === 'unauthorized'
-        replace(root, backRow(), errorCallout(err, 'Could not load the meeting'), unauthorized ? textButton('sign-out', 'Sign in again', () => ctx.signOut()) : textButton('refresh', 'Try again', load))
+        replace(root, backRow(), h('h1', { class: 'sr-only' }, 'Meeting'), errorCallout(err, 'Could not load the meeting'), unauthorized ? textButton('sign-out', 'Sign in again', () => ctx.signOut()) : textButton('refresh', 'Try again', load))
       }
     )
   }
@@ -73,7 +77,7 @@ export function mountDetail(container: HTMLElement, ctx: AppContext, id: string)
     replace(
       root,
       h('div', { class: 'row justify-between gap-sm' }, backRow(), h('div', { class: 'row gap-xs' }, iconButton('refresh', 'Refresh meeting', load), statusBadge(m.status))),
-      h('div', { class: 'stack gap-xs' }, h('h2', {}, m.title), h('p', { class: 'muted text-sm' }, `${m.clientTag} · ${m.occurredAt.slice(0, 10)}`), h('div', { class: 'row gap-xs wrap' }, cloudBadge(Boolean(m.settings?.cloudProcessing)), badge(`${notified} notified`))),
+      h('div', { class: 'stack gap-xs' }, h('h1', {}, m.title), h('p', { class: 'muted text-sm' }, `${m.clientTag} · ${m.occurredAt.slice(0, 10)}`), h('div', { class: 'row gap-xs wrap' }, cloudBadge(Boolean(m.settings?.cloudProcessing)), badge(`${notified} notified`))),
       notice,
       roomCard(m.title),
       peopleFailed
@@ -82,7 +86,7 @@ export function mountDetail(container: HTMLElement, ctx: AppContext, id: string)
       restricted ? null : reportCard(d),
       restricted ? null : actionsCard(d),
       restricted ? null : participationCard(d),
-      d.transcript ? null : uploadCard(),
+      !d.transcript || showUpload ? uploadCard() : textButton('upload', 'Upload another file', () => { showUpload = true; focusKey = 'picker'; draw() }, 'outline'),
       ledgerCard(d)
     )
     // Redraws rebuild the DOM: put keyboard focus back on the control the person just used.
@@ -124,11 +128,13 @@ export function mountDetail(container: HTMLElement, ctx: AppContext, id: string)
     working = 'report'
     draw()
     try {
-      const result = await ctx.api.report(id)
+      const result = await ctx.api.report(id, signal)
+      if (!alive) return
       working = null
       notice = callout('success', 'Report written', `${result.actionItems.length} action item(s) proposed.`)
       load()
     } catch (err) {
+      if (!alive) return
       working = null
       notice = errorCallout(err, 'Could not write the report')
       draw()
@@ -201,8 +207,9 @@ export function mountDetail(container: HTMLElement, ctx: AppContext, id: string)
     let text = ''
     let rejectedOrThrottled = false
     try {
-      await ctx.api.decide(id, itemId, decision)
+      await ctx.api.decide(id, itemId, decision, signal)
     } catch (err) {
+      if (!alive) return
       if (err instanceof ApiError) {
         text =
           err.kind === 'forbidden' ? 'This token cannot decide action items. Use the admin token.'
@@ -214,6 +221,7 @@ export function mountDetail(container: HTMLElement, ctx: AppContext, id: string)
         if (err.kind === 'unauthorized') ctx.session.setAdmin(null)
       } else text = 'Something went wrong.'
     }
+    if (!alive) return
     working = null
     pendingAction = null
     actionError = text ? { itemId, text } : null
@@ -298,13 +306,16 @@ export function mountDetail(container: HTMLElement, ctx: AppContext, id: string)
     uploadError = null
     draw()
     try {
-      const result = await ctx.api.upload(id, chosen, kind === 'media' ? layout : undefined)
+      const result = await ctx.api.upload(id, chosen, kind === 'media' ? layout : undefined, signal)
+      if (!alive) return
       working = null
       chosen = null
+      showUpload = false
       picker.value = ''
       notice = callout('success', 'Upload processed', result?.segments !== undefined ? `${result.segments} transcript segment(s).` : 'The file was processed.')
       load()
     } catch (err) {
+      if (!alive) return
       working = null
       uploadError = errorCallout(err, 'Upload failed')
       draw()
@@ -316,6 +327,7 @@ export function mountDetail(container: HTMLElement, ctx: AppContext, id: string)
   return {
     destroy() {
       alive = false
+      controller.abort()
       unsubscribe()
     }
   }

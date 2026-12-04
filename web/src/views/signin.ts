@@ -18,7 +18,7 @@ export function mountSignIn(container: HTMLElement, ctx: AppContext): View {
   let working = false
 
   const form = h('form', { class: 'card', novalidate: true, 'aria-label': 'Sign in' },
-    h('h2', {}, 'Sign in'),
+    h('h1', {}, 'Sign in'),
     field('API token (required)', api),
     field('Live token (optional)', live, 'Needed for the live room and microphone recording.'),
     field('Admin token (optional)', admin, 'Kept in memory only, never saved. Needed to approve or reject action items.'),

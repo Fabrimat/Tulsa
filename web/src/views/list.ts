@@ -54,7 +54,7 @@ export function mountList(container: HTMLElement, ctx: AppContext): View {
     iconButton('refresh', 'Refresh meetings', load),
     iconButton('add', 'New meeting', () => ctx.navigate({ name: 'new' }), 'accent')
   )
-  replace(container, h('div', { class: 'stack gap-md' }, h('div', { class: 'row justify-between wrap gap-sm' }, h('h2', {}, 'Meetings'), badge('Latest 50')), form, body))
+  replace(container, h('div', { class: 'stack gap-md' }, h('div', { class: 'row justify-between wrap gap-sm' }, h('h1', {}, 'Meetings'), badge('Latest 50')), form, body))
   load()
   return { destroy() { alive = false } }
 }

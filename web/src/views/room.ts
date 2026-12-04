@@ -9,7 +9,7 @@ export function mountRoomView(container: HTMLElement, ctx: AppContext, id: strin
   let room: { destroy(): void } | null = null
   const stage = h('div', { class: 'room-stage' })
   const back = () => ctx.navigate({ name: 'meeting', id })
-  replace(container, h('div', { class: 'stack gap-md' }, h('div', { class: 'row gap-xs' }, iconButton('collapse', 'Back to meeting', back)), stage))
+  replace(container, h('div', { class: 'stack gap-md' }, h('h1', { class: 'sr-only' }, 'Live room'), h('div', { class: 'row gap-xs' }, iconButton('collapse', 'Back to meeting', back)), stage))
 
   const live = ctx.session.live()
   if (!live) {
