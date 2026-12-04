@@ -191,6 +191,43 @@ What you need on the laptop:
 Send the participant notice before you record. The card warns when nobody is
 recorded as notified.
 
+## Install
+
+The plugin lives in `plugin/`, not at the repository root. A Git install
+reads only a repository's root, so `orca plugin install Fabrimat/Tulsa` and
+`.../tree/main/plugin` URLs don't work. Every release tag `vX.Y.Z` runs the
+**Plugin release** workflow, which offers two ways instead.
+
+**From a URL (the `orca-plugin` branch).** The workflow pushes the packaged
+plugin to the `orca-plugin` branch, with `orca-plugin.json` at its root and the
+version set to the tag:
+
+```sh
+orca plugin install Fabrimat/Tulsa@orca-plugin
+# the same, as a page URL:
+orca plugin install https://github.com/Fabrimat/Tulsa/tree/orca-plugin
+```
+
+This plugin runs code, so the first run stops with `approval_required` and
+lists what it asks for. Re-run with the `--approve <fingerprint>` it prints if
+the list matches [What it asks for](#what-it-asks-for).
+`orca plugin update` then follows the branch to the newest release.
+
+**From the release zip.** Each GitHub release has
+`tulsa-orca-plugin-vX.Y.Z.zip`, with `orca-plugin.json` at the root of the zip,
+and a `.sha256` file next to it. Orca does not install a zip directly:
+
+1. Download both files and check the hash:
+   - Windows: `Get-FileHash tulsa-orca-plugin-vX.Y.Z.zip`;
+   - Linux: `sha256sum -c tulsa-orca-plugin-vX.Y.Z.zip.sha256`.
+2. Unzip into a folder you keep, for example `C:\Tools\tulsa-plugin` or
+   `~/opt/tulsa-plugin`.
+3. Run `orca plugin install <that folder>`.
+
+To update, unzip the new release over the folder and install again.
+
+**From a clone.** Run `orca plugin install ./plugin`.
+
 ## What it asks for
 
 `orca plugin inspect ./plugin --json`:
@@ -211,9 +248,8 @@ recorded as notified.
 
    Then start it with
    `node --env-file ~/.config/tulsa/env dist/cli/main.js serve`.
-2. On the laptop, install the plugin from this folder:
-   `orca plugin install ./plugin`. Orca shows what it asks for; approve it if
-   it matches the list above.
+2. On the laptop, install the plugin (see [Install](#install)). Orca shows
+   what it asks for; approve it if it matches the list above.
 3. Open the **Tulsa meetings** panel and enter the URL
    (for example, `https://tulsa.example.com`), the API token and the live token.
    If the live token is blank, the plugin uses the API token for both.
