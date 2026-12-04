@@ -2,6 +2,13 @@
 // No Orca imports, so the main repo's tests drive it against the real server.
 import { spawn, type ChildProcess } from 'node:child_process'
 
+/** Same as recorder.ts spawnFailure (kept local: this file loads without the others). */
+function spawnFailure(err: Error): string {
+  return (err as NodeJS.ErrnoException).code === 'ENOENT'
+    ? 'ffmpeg was not found. Install it, or set the ffmpeg setting to the full path of ffmpeg (ffmpeg.exe on Windows)'
+    : err.message
+}
+
 export const FRAME_AUDIO = 0x01
 export const FRAME_SCREEN = 0x02
 export const FRAME_FACE = 0x03
@@ -209,7 +216,10 @@ export class LiveCapture {
     child.stdout?.on('data', (d: Buffer) => opts.connection.sendAudio(new Uint8Array(d.buffer, d.byteOffset, d.length)))
     const exited = new Promise<number | null>((r) => {
       child.once('exit', (c) => r(c))
-      child.once('error', () => r(-1))
+      child.once('error', (err) => {
+        this.#stderr = spawnFailure(err)
+        r(-1)
+      })
     })
     const early = await Promise.race([exited, new Promise<'running'>((r) => setTimeout(() => r('running'), 800))])
     if (early !== 'running') {

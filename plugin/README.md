@@ -186,10 +186,109 @@ What you need on the laptop:
     avfoundation names or indexes (`ffmpeg -f avfoundation -list_devices true -i ""`).
   - **Linux:** the output monitor, from `pactl list short sources` (`*.monitor`).
   - **Windows:** "Stereo Mix" or a virtual capture device
-    (`ffmpeg -list_devices true -f dshow -i dummy`).
+    (`ffmpeg -hide_banner -list_devices true -f dshow -i dummy`). See
+    [Windows (x64 and ARM64)](#windows-x64-and-arm64).
 
 Send the participant notice before you record. The card warns when nobody is
 recorded as notified.
+
+## Windows (x64 and ARM64)
+
+The plugin is plain TypeScript run by Orca's Node worker, with no native
+addons, so the same files run on Windows x64 and Windows on Arm (for example
+Snapdragon X laptops). What it needs from the PC:
+
+- **ffmpeg**, for recording, live audio and screen frames (DirectShow `dshow`
+  for audio, `gdigrab` for the meeting window);
+- **Windows PowerShell**, to find the meeting window. It ships with Windows,
+  native on ARM64, so there is nothing to install.
+
+CI runs the plugin's tests on `windows-latest` (x64) and `windows-11-arm`
+(ARM64), including a smoke test of the ffmpeg command line the worker builds.
+
+### ffmpeg on Windows ARM64
+
+Install a native ARM64 build. The ffmpeg project links to two Windows builds
+(<https://ffmpeg.org/download.html>), and only one of them has ARM64:
+
+- **BtbN builds**, native ARM64. With winget:
+
+  ```powershell
+  winget install --id BtbN.FFmpeg.GPL -e
+  ```
+
+  The winget manifest has both an `x64` and an `arm64` installer, and winget
+  picks the one that matches the PC. You can also download the zip by hand from
+  <https://github.com/BtbN/FFmpeg-Builds/releases>:
+  - pick `ffmpeg-master-latest-winarm64-gpl.zip`, or `ffmpeg-n<version>-latest-winarm64-gpl-<version>.zip`
+    for a release branch;
+  - check it against `checksums.sha256` on the same page;
+  - unzip it, for example to `C:\Tools\ffmpeg`.
+- **gyan.dev builds** (`winget install Gyan.FFmpeg`, or `scoop install ffmpeg`)
+  are x64 only. They still run on Windows 11 on Arm, which runs unmodified x64
+  apps through emulation (Prism since 24H2), but more slowly. See
+  <https://learn.microsoft.com/windows/arm/apps-on-arm-x86-emulation>.
+
+Then:
+
+1. Check the build. `ffmpeg -hide_banner -devices` must list `dshow` and
+   `gdigrab`.
+2. Restart Orca. winget adds ffmpeg to the PATH, but only programs started
+   afterwards see it. Or set the plugin's **ffmpeg** setting to the full path:
+   - winget: `%LOCALAPPDATA%\Microsoft\WinGet\Links\ffmpeg.exe`, expanded;
+   - a manual install: for example `C:\Tools\ffmpeg\bin\ffmpeg.exe`.
+
+   A path copied with Explorer's "Copy as path" works with its quotes. It
+   must be the `.exe`: a `.cmd` or `.bat` wrapper can't be started. If
+   ffmpeg can't be started, the panel says "ffmpeg was not found".
+
+### System audio on Windows ARM64
+
+ffmpeg on Windows records only capture devices (DirectShow). None of its
+documented input devices records what the speakers play (WASAPI loopback). The
+other participants therefore need a capture device that carries the system
+audio:
+
+- **Stereo Mix.** It is part of the audio driver, and many laptops don't have
+  it, including many Arm laptops. To look for it, open Sound settings →
+  More sound settings → Recording, then right-click → Show disabled devices.
+  If it is there, enable it and use its exact name.
+- **VB-CABLE**, a free virtual audio cable whose current driver pack supports
+  ARM64 (<https://vb-audio.com/Cable/>). Use the newest package; the old one
+  has no ARM64 driver.
+  1. Unzip it, run the setup as administrator, then reboot.
+  2. In the meeting app, set the speaker to **CABLE Input**.
+  3. To still hear the call, open More sound settings → Recording →
+     **CABLE Output** → Properties → Listen. Tick "Listen to this device" and
+     choose your headphones or speakers.
+  4. In the plugin, set **System audio device** to the cable's name, usually
+     `CABLE Output (VB-Audio Virtual Cable)`.
+- **VoiceMeeter** (standard edition), from the same vendor, also lists ARM64
+  support (<https://vb-audio.com/Voicemeeter/>), if you need a mixer.
+
+Avoid DirectShow capture *filters* such as `virtual-audio-capturer`: they are
+DLLs loaded into ffmpeg, and an ARM64 process can only load ARM64 DLLs
+(<https://learn.microsoft.com/windows/arm/arm64ec>). A virtual cable is a
+driver and works with either ffmpeg.
+
+### Device names
+
+Device names must match exactly. The defaults (`Microphone`, `Stereo Mix`)
+rarely do. List them with:
+
+```powershell
+ffmpeg -hide_banner -list_devices true -f dshow -i dummy
+```
+
+Copy the names marked `(audio)`, without the quotes, into **Microphone
+device** and **System audio device**. When a recording or live session can't
+open a device, the panel's error lists the audio devices it found.
+
+### Meeting window on Windows
+
+The window finder asks PowerShell for each program's main window title. If
+Teams opens the call in a second window, and the panel doesn't name it, set
+**Meeting window title** or a **screen region** instead.
 
 ## What it asks for
 

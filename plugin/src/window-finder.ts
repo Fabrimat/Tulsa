@@ -86,9 +86,10 @@ export function parseXwininfoTree(output: string): X11Window[] {
 }
 
 export type Runner = (cmd: string, args: string[]) => Promise<string>
-const defaultRunner: Runner = (cmd, args) =>
+/** 15 s: a cold PowerShell start can take several seconds, more on a slow or emulated machine. */
+export const defaultRunner: Runner = (cmd, args) =>
   new Promise((resolve, reject) =>
-    execFile(cmd, args, { timeout: 5000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (err, stdout) => (err ? reject(err) : resolve(String(stdout))))
+    execFile(cmd, args, { timeout: 15_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (err, stdout) => (err ? reject(err) : resolve(String(stdout))))
   )
 
 export class WaylandError extends Error {
@@ -105,13 +106,21 @@ export function isWayland(env: NodeJS.ProcessEnv = process.env): boolean {
 }
 
 /** Windows: process name and title of every top-level window (PowerShell, no extra tools). */
+/**
+ * Windows PowerShell writes to a pipe in the console's legacy code page, which mangles titles such
+ * as "Meet – abc – Google Chrome" (en dash) or "Microsoft\u200b Edge" into "?". Node reads UTF-8.
+ */
+export const POWERSHELL_UTF8 = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; '
+
+/** Windows PowerShell 5.1 ships with Windows (x64 and native ARM64), so no install is needed. */
+export function powershellArgs(script: string): string[] {
+  return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', POWERSHELL_UTF8 + script]
+}
+
+export const WINDOW_LIST_SCRIPT = "Get-Process | Where-Object { $_.MainWindowTitle -ne '' } | ForEach-Object { $_.ProcessName + [char]9 + $_.MainWindowTitle }"
+
 export async function windowsWindows(run: Runner = defaultRunner): Promise<WindowInfo[]> {
-  const out = await run('powershell.exe', [
-    '-NoProfile',
-    '-NonInteractive',
-    '-Command',
-    "Get-Process | Where-Object { $_.MainWindowTitle -ne '' } | ForEach-Object { $_.ProcessName + [char]9 + $_.MainWindowTitle }"
-  ])
+  const out = await run('powershell.exe', powershellArgs(WINDOW_LIST_SCRIPT))
   return out
     .split(/\r?\n/)
     .map((l) => l.split('\t'))

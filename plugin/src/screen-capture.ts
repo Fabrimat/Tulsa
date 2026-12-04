@@ -4,6 +4,13 @@
 // describes them and keeps only the text. No Orca imports: tested from the main repo.
 import { spawn, type ChildProcess } from 'node:child_process'
 
+/** Same as recorder.ts spawnFailure (kept local: this file loads without the others). */
+function spawnFailure(err: Error): string {
+  return (err as NodeJS.ErrnoException).code === 'ENOENT'
+    ? 'ffmpeg was not found. Install it, or set the ffmpeg setting to the full path of ffmpeg (ffmpeg.exe on Windows)'
+    : err.message
+}
+
 export type ScreenTarget =
   /** gdigrab needs the window's exact title (Teams titles look like "Meeting with X | Microsoft Teams"). */
   | { platform: 'win32'; windowTitle: string }
@@ -162,7 +169,10 @@ export class ScreenCapture {
     const last = () => stderr.trim().split('\n').pop() ?? ''
     const exited = new Promise<number | null>((r) => {
       child.once('exit', (code) => r(code))
-      child.once('error', () => r(-1))
+      child.once('error', (err) => {
+        stderr = spawnFailure(err)
+        r(-1)
+      })
     })
     const early = await Promise.race([exited, new Promise<'running'>((r) => setTimeout(() => r('running'), 800))])
     if (early !== 'running') {
