@@ -8,6 +8,7 @@
 // Never touches any installed service: own port, own data dir.
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { connect } from 'node:net'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -23,6 +24,16 @@ const host = '127.0.0.1'
 const base = `http://${host}:${port}`
 const root = resolve(new URL('../..', import.meta.url).pathname)
 const binary = join(root, 'server-rust/target/release/tulsa-server')
+// Fail clearly when something already listens on the port: never test (or seed) a foreign server.
+const inUse = await new Promise((done) => {
+  const probe = connect({ host, port })
+  probe.once('connect', () => { probe.destroy(); done(true) })
+  probe.once('error', () => done(false))
+})
+if (inUse) {
+  console.error(`Port ${port} is already in use. Stop the other server or set TULSA_E2E_PORT (and the same value for Playwright).`)
+  process.exit(2)
+}
 const storage = await mkdtemp(join(tmpdir(), 'tulsa-web-e2e-'))
 
 const speech = new WebSocketServer({ host, port: 0 })

@@ -15,7 +15,7 @@ export function parseRoute(hash: string): Route {
     if (parts.length === 2) return { name: 'meeting', id }
     if (parts.length === 3 && parts[2] === 'room') return { name: 'room', id }
     // Synthetic roster for previews and screenshots: no network, no token.
-    if (parts.length === 5 && parts[2] === 'room' && parts[3] === 'demo' && /^\d{1,2}$/.test(parts[4] ?? '')) return { name: 'room', id, demo: Number(parts[4]) }
+    if (parts.length === 5 && parts[2] === 'room' && parts[3] === 'demo' && /^[1-9]\d?$/.test(parts[4] ?? '')) return { name: 'room', id, demo: Number(parts[4]) }
   }
   return { name: 'list' }
 }

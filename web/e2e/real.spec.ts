@@ -87,6 +87,7 @@ test('real server: sign in, list, create, detail, approve, reject, record in the
   await page.getByRole('button', { name: 'Open live room' }).click()
   const record = page.getByRole('button', { name: 'Record this room with this microphone' })
   await expect(record).toBeEnabled()
+  await expect(page.getByRole('button', { name: /back to|leave the room/i })).toHaveCount(1)
   await shots(page, 'room-idle')
   await record.click()
   await expect(page.getByRole('button', { name: 'Stop recording' })).toBeVisible({ timeout: 20_000 })

@@ -9,6 +9,10 @@ describe('router', () => {
     expect(parseRoute('#/m/abc-123')).toEqual({ name: 'meeting', id: 'abc-123' })
     expect(parseRoute('#/m/abc-123/room')).toEqual({ name: 'room', id: 'abc-123' })
     expect(parseRoute('#/m/abc-123/room/demo/8')).toEqual({ name: 'room', id: 'abc-123', demo: 8 })
+    expect(parseRoute('#/m/abc-123/room/demo/0')).toEqual({ name: 'list' })
+    expect(parseRoute('#/m/abc-123/room/demo/00')).toEqual({ name: 'list' })
+    expect(parseRoute('#/m/abc-123/room/demo/99')).toEqual({ name: 'room', id: 'abc-123', demo: 99 })
+    expect(parseRoute('#/m/abc-123/room/demo/100')).toEqual({ name: 'list' })
     expect(parseRoute('#/m/abc-123/room/demo/x')).toEqual({ name: 'list' })
   })
 

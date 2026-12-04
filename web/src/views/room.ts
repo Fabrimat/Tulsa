@@ -1,15 +1,16 @@
 import { ApiError } from '../api.ts'
 import { h, replace } from '../dom.ts'
 import { openRoom } from '../room-entry.ts'
-import { busy, callout, errorCallout, iconButton, textButton, type AppContext, type View } from '../ui.ts'
+import { busy, callout, errorCallout, textButton, type AppContext, type View } from '../ui.ts'
 
 /** Hosts the live room. The live token is read from the session at mount time and never stored here. */
-export function mountRoomView(container: HTMLElement, ctx: AppContext, id: string, demo?: number): View {
+export function mountRoomView(container: HTMLElement, ctx: AppContext, id: string, demoSize?: number): View {
+  const demo = demoSize !== undefined && Number.isInteger(demoSize) && demoSize >= 1 && demoSize <= 99 ? demoSize : undefined
   let alive = true
   let room: { destroy(): void } | null = null
   const stage = h('div', { class: 'room-stage' })
   const back = () => ctx.navigate({ name: 'meeting', id })
-  replace(container, h('div', { class: 'stack gap-md' }, h('h1', { class: 'sr-only' }, 'Live room'), h('div', { class: 'row gap-xs' }, iconButton('collapse', 'Back to meeting', back)), stage))
+  replace(container, h('div', { class: 'stack gap-md' }, h('h1', { class: 'sr-only' }, 'Live room'), stage))
 
   const live = ctx.session.live()
   if (!live && !demo) {
