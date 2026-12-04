@@ -226,7 +226,7 @@ Install a native ARM64 build. The ffmpeg project links to two Windows builds
   - unzip it, for example to `C:\Tools\ffmpeg`.
 - **gyan.dev builds** (`winget install Gyan.FFmpeg`, or `scoop install ffmpeg`)
   are x64 only. They still run on Windows 11 on Arm, which runs unmodified x64
-  apps through emulation (Prism), but more slowly. See
+  apps through emulation (Prism since 24H2), but more slowly. See
   <https://learn.microsoft.com/windows/arm/apps-on-arm-x86-emulation>.
 
 Then:
@@ -238,14 +238,16 @@ Then:
    - winget: `%LOCALAPPDATA%\Microsoft\WinGet\Links\ffmpeg.exe`, expanded;
    - a manual install: for example `C:\Tools\ffmpeg\bin\ffmpeg.exe`.
 
-   A path copied with Explorer's "Copy as path" works with its quotes. If
+   A path copied with Explorer's "Copy as path" works with its quotes. It
+   must be the `.exe`: a `.cmd` or `.bat` wrapper can't be started. If
    ffmpeg can't be started, the panel says "ffmpeg was not found".
 
 ### System audio on Windows ARM64
 
-ffmpeg on Windows records only capture devices (DirectShow). It has no input
-for what the speakers play (WASAPI loopback), so the other participants need a
-capture device that carries the system audio:
+ffmpeg on Windows records only capture devices (DirectShow). None of its
+documented input devices records what the speakers play (WASAPI loopback). The
+other participants therefore need a capture device that carries the system
+audio:
 
 - **Stereo Mix.** It is part of the audio driver, and many laptops don't have
   it, including many Arm laptops. To look for it, open Sound settings →
@@ -261,12 +263,13 @@ capture device that carries the system audio:
      choose your headphones or speakers.
   4. In the plugin, set **System audio device** to the cable's name, usually
      `CABLE Output (VB-Audio Virtual Cable)`.
-- **VoiceMeeter**, from the same vendor, also lists ARM64 support
-  (<https://vb-audio.com/Voicemeeter/>), if you need a mixer.
+- **VoiceMeeter** (standard edition), from the same vendor, also lists ARM64
+  support (<https://vb-audio.com/Voicemeeter/>), if you need a mixer.
 
 Avoid DirectShow capture *filters* such as `virtual-audio-capturer`: they are
-DLLs loaded into ffmpeg, and a native ARM64 ffmpeg cannot load an x64-only DLL.
-A virtual cable is a driver and works with either ffmpeg.
+DLLs loaded into ffmpeg, and an ARM64 process can only load ARM64 DLLs
+(<https://learn.microsoft.com/windows/arm/arm64ec>). A virtual cable is a
+driver and works with either ffmpeg.
 
 ### Device names
 

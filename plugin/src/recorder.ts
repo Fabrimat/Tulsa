@@ -69,10 +69,11 @@ export function parseDshowDevices(output: string): { name: string; kind: 'audio'
     if (/DirectShow video devices/i.test(line)) section = 'video'
     else if (/DirectShow audio devices/i.test(line)) section = 'audio'
     if (/Alternative name/i.test(line)) continue
-    const m = /\]\s+"(.+)"(?:\s+\((audio|video)(?:, ?(audio|video))?\))?\s*$/.exec(line)
+    // ffmpeg 5+: `"Name" (audio)`, `(audio, video)` or `(none)`; older builds: just `"Name"`.
+    const m = /\]\s+"(.+)"(?:\s+\(([^)]*)\))?\s*$/.exec(line)
     if (!m?.[1]) continue
-    const kinds = [m[2], m[3]].filter(Boolean) as ('audio' | 'video')[]
-    if (kinds.length) for (const kind of kinds) out.push({ name: m[1], kind })
+    const kinds = (m[2] ?? '').split(',').map((k) => k.trim()).filter((k): k is 'audio' | 'video' => k === 'audio' || k === 'video')
+    if (m[2] !== undefined) for (const kind of kinds) out.push({ name: m[1], kind })
     else if (section) out.push({ name: m[1], kind: section })
   }
   return out

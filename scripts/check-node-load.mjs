@@ -10,7 +10,7 @@ const walk = (d) => {
   for (const f of readdirSync(d)) {
     const p = join(d, f)
     if (statSync(p).isDirectory()) walk(p)
-    else if (/\.ts$/.test(f) && !/(^|\/)(cli\/main|mcp\/main)\.ts$/.test(p)) files.push(p)
+    else if (/\.ts$/.test(f) && !/(^|[\\/])(cli|mcp)[\\/]main\.ts$/.test(p)) files.push(p)
   }
 }
 walk('src')

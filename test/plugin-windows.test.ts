@@ -84,7 +84,9 @@ describe('Windows helpers', () => {
       '[dshow @ 0000020]   Alternative name "@device_pnp_\\\\?\\usb#vid"',
       `[dshow @ 0000020] "${MIC}" (audio)`,
       '[dshow @ 0000020]   Alternative name "@device_cm_{X}\\wave_{Y}"',
-      '[dshow @ 0000020] "Capture Card" (audio, video)'
+      '[dshow @ 0000020] "Capture Card" (audio, video)',
+      '[dshow @ 0000020] "Data Only" (data)',
+      '[dshow @ 0000020] "Nothing" (none)'
     ].join('\r\n')
     expect(parseDshowDevices(current)).toEqual([
       { name: 'Integrated Camera', kind: 'video' },
@@ -208,7 +210,8 @@ describe('the worker on Windows (smoke)', () => {
     // What the (fake) ffmpeg process really received.
     expect(JSON.parse(readFileSync(`${out}.argv.json`, 'utf8'))).toEqual(args)
     worker.deactivate()
-    rmSync(dirname(out), { recursive: true, force: true })
+    // The killed fake may still hold the file for a moment on Windows.
+    rmSync(dirname(out), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   })
 
   it('a wrong device name fails with the names this PC has, not "Tulsa is not reachable"', async () => {
