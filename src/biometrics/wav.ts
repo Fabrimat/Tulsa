@@ -99,7 +99,7 @@ export function encodeWav(audio: PcmAudio): Buffer {
  * Reads only [startSec, endSec) of one channel from a 16-bit PCM WAV, without loading the file.
  * Used during live sessions, where the WAV grows for hours.
  */
-export async function readWavRange(path: string, channel: number, startSec: number, endSec: number): Promise<{ sampleRate: number; samples: Float32Array }> {
+export async function readWavRange(path: string, channel: number | 'mix', startSec: number, endSec: number): Promise<{ sampleRate: number; samples: Float32Array }> {
   const fh = await open(path, 'r')
   try {
     const head = Buffer.alloc(4096)
@@ -127,26 +127,46 @@ export async function readWavRange(path: string, channel: number, startSec: numb
     const from = Math.max(0, Math.floor(startSec * fmt.sampleRate))
     // At most 10 minutes per read: callers read speech segments, never whole recordings.
     const to = Math.min(Math.max(from, Math.floor(endSec * fmt.sampleRate)), from + 600 * fmt.sampleRate)
-    const buf = Buffer.alloc((to - from) * frameBytes)
-    const read = (await fh.read(buf, 0, buf.length, dataStart + from * frameBytes)).bytesRead
-    const frames = Math.floor(read / frameBytes)
-    const samples = new Float32Array(frames)
-    const ch = Math.min(channel, fmt.channels - 1)
-    for (let i = 0; i < frames; i++) samples[i] = buf.readInt16LE(i * frameBytes + ch * 2) / 32768
-    return { sampleRate: fmt.sampleRate, samples }
+    const samples = new Float32Array(to - from)
+    const ch = channel === 'mix' ? 'mix' : Math.min(channel, fmt.channels - 1)
+    const framesPerRead = Math.min(samples.length, Math.floor(1024 ** 2 / frameBytes))
+    const buf = Buffer.allocUnsafe(framesPerRead * frameBytes)
+    let frames = 0
+    while (frames < samples.length) {
+      const length = Math.min(buf.length, (samples.length - frames) * frameBytes)
+      const { bytesRead } = await fh.read(buf, 0, length, dataStart + (from + frames) * frameBytes)
+      const count = Math.floor(bytesRead / frameBytes)
+      for (let i = 0; i < count; i++) {
+        const pos = i * frameBytes
+        if (ch === 'mix') {
+          let sum = 0
+          for (let c = 0; c < fmt.channels; c++) sum += buf.readInt16LE(pos + c * 2)
+          samples[frames + i] = sum / (32768 * fmt.channels)
+        } else {
+          samples[frames + i] = buf.readInt16LE(pos + ch * 2) / 32768
+        }
+      }
+      frames += count
+      if (count === 0) break
+    }
+    return { sampleRate: fmt.sampleRate, samples: samples.subarray(0, frames) }
   } finally {
     await fh.close()
   }
 }
 
-/** Channel count and sample rate of a 16-bit PCM WAV, from its header only. */
-export async function wavInfo(path: string): Promise<{ channels: number; sampleRate: number }> {
+/**
+ * Channel count, sample rate and duration of a 16-bit PCM WAV, from its header and the file size
+ * (the size, not the data chunk's length field: a live WAV grows before its header is final).
+ */
+export async function wavInfo(path: string): Promise<{ channels: number; sampleRate: number; durationSec: number }> {
   const fh = await open(path, 'r')
   try {
     const head = Buffer.alloc(4096)
     const { bytesRead } = await fh.read(head, 0, head.length, 0)
     if (bytesRead < 12 || head.toString('ascii', 0, 4) !== 'RIFF' || head.toString('ascii', 8, 12) !== 'WAVE') throw new WavError('Not a WAV file')
     let offset = 12
+    let fmt: { channels: number; sampleRate: number } | undefined
     while (offset + 8 <= bytesRead) {
       const id = head.toString('ascii', offset, offset + 4)
       const size = head.readUInt32LE(offset + 4)
@@ -154,7 +174,11 @@ export async function wavInfo(path: string): Promise<{ channels: number; sampleR
         if (size < 16 || offset + 24 > bytesRead) throw new WavError('Truncated WAV format chunk')
         const f = { audioFormat: head.readUInt16LE(offset + 8), channels: head.readUInt16LE(offset + 10), sampleRate: head.readUInt32LE(offset + 12), bits: head.readUInt16LE(offset + 22) }
         checkFormat(f)
-        return { channels: f.channels, sampleRate: f.sampleRate }
+        fmt = { channels: f.channels, sampleRate: f.sampleRate }
+      }
+      if (id === 'data' && fmt) {
+        const dataBytes = Math.max(0, (await fh.stat()).size - (offset + 8))
+        return { ...fmt, durationSec: dataBytes / (fmt.channels * 2) / fmt.sampleRate }
       }
       offset += 8 + size + (size % 2)
     }

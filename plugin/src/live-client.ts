@@ -18,13 +18,33 @@ export interface LivePill {
   latencyMs: number
 }
 
+export type LiveRoomVoice =
+  | { label: string; state: 'unverified' | 'excluded' }
+  | {
+    label: string; state: 'matched'; name: string; latest: boolean
+    alias?: string
+    matchScore?: number
+    turns?: number
+    share?: number
+    overlappingStarts?: number
+    excerpt?: string
+    mergeTargets?: string[]
+  }
+
+export type LiveRoomCorrection =
+  | { type: 'room-rename'; label: string; name: string }
+  | { type: 'room-merge'; from: string; into: string }
+
 export type LiveServerMessage =
-  | { type: 'ready'; meetingId: string; startedAt: number }
+  | { type: 'ready'; meetingId: string; startedAt: number; pillPrivacy?: 'allowed' | 'paused' }
+  | { type: 'pills-paused' }
   | { type: 'pill'; pill: LivePill }
   | { type: 'utterance'; at: number; speaker: string; name?: string; text: string }
+  | { type: 'room-roster'; voices: LiveRoomVoice[]; privacyRevision?: string }
   | { type: 'status'; message: string }
   | { type: 'error'; message: string }
   | { type: 'ended'; segments: number; pills: number; seconds: number }
+  | { type: 'room-ended' }
 
 export interface LiveHandlers {
   onMessage(m: LiveServerMessage): void
@@ -57,7 +77,15 @@ export class LiveConnection {
   }
 
   /** Connects and authenticates (token in the first message, never in the URL). Resolves on `ready`. */
-  static async connect(opts: { url: string; token: string; meetingId: string; handlers: LiveHandlers; timeoutMs?: number }): Promise<LiveConnection> {
+  static async connect(opts: {
+    url: string
+    token: string
+    meetingId: string
+    handlers: LiveHandlers
+    timeoutMs?: number
+    /** room: one room microphone on channel 0 (channel 1 is silence). Default mic-system. */
+    layout?: 'mic-system' | 'room'
+  }): Promise<LiveConnection> {
     if (!webSocketAvailable()) throw new Error('This Orca runs plugin workers on a Node without WebSocket; update Orca')
     const ws = new WebSocket(liveUrl(opts.url))
     ws.binaryType = 'arraybuffer'
@@ -68,7 +96,11 @@ export class LiveConnection {
         reject(new Error('Tulsa did not answer in time'))
         ws.close()
       }, opts.timeoutMs ?? 10_000)
-      ws.addEventListener('open', () => ws.send(JSON.stringify({ type: 'hello', token: opts.token, meetingId: opts.meetingId })))
+      ws.addEventListener('open', () => ws.send(JSON.stringify({
+        type: 'hello', token: opts.token, meetingId: opts.meetingId,
+        ...(opts.layout ? { layout: opts.layout } : {}),
+        ...(opts.layout === 'room' ? { roomRoster: true } : {})
+      })))
       ws.addEventListener('message', (ev) => {
         if (typeof ev.data !== 'string') return
         let msg: LiveServerMessage
@@ -131,7 +163,7 @@ export class LiveConnection {
     this.#ws.send(frame)
   }
 
-  send(message: { type: 'stop' } | { type: 'dismiss'; pillId: string } | { type: 'feedback'; pillId: string; useful: boolean }): void {
+  send(message: { type: 'stop' } | { type: 'dismiss'; pillId: string } | { type: 'feedback'; pillId: string; useful: boolean } | LiveRoomCorrection | { type: 'room-privacy-sync'; revision: string }): void {
     if (!this.#closed) this.#ws.send(JSON.stringify(message))
   }
 

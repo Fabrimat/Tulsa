@@ -1,7 +1,7 @@
 import { readdir } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import type { Id, Meeting } from '../domain/types.ts'
-import { authorize, type Authorization } from '../privacy/policy.ts'
+import { authorize, ProcessingNotAllowedError, type Authorization } from '../privacy/policy.ts'
 import type { FaceAppearance, Store } from '../store/store.ts'
 import { log } from '../util/log.ts'
 import { assign, fromBytes, toBytes } from './embedding.ts'
@@ -58,6 +58,23 @@ export class FaceService {
     return m
   }
 
+  #currentAuthorization(meetingId: Id): Authorization | null {
+    try {
+      return this.#authorize(this.#meeting(meetingId))
+    } catch (err) {
+      if (!(err instanceof ProcessingNotAllowedError)) throw err
+      return null
+    }
+  }
+
+  #authorizeEnrollment(meetingId: Id, personId: Id): Authorization {
+    const auth = this.#authorize(this.#meeting(meetingId))
+    if (!auth.eligiblePersonIds.includes(personId)) {
+      throw new FaceError('This person is not eligible: record that they were notified, and they must not have opted out', 403)
+    }
+    return auth
+  }
+
   async #tracks(auth: Authorization, meetingId: Id): Promise<FaceTrack[]> {
     const dir = join(this.#store.mediaDir, meetingId)
     const files = await readdir(dir).catch(() => [] as string[])
@@ -71,21 +88,21 @@ export class FaceService {
    * A human action ("F2 is Ada"); the video is analyzed again, nothing was kept from before.
    */
   async enroll(meetingId: Id, track: string, personId: Id) {
-    const meeting = this.#meeting(meetingId)
-    const auth = this.#authorize(meeting)
-    if (!auth.eligiblePersonIds.includes(personId)) {
-      throw new FaceError('This person is not eligible: record that they were notified, and they must not have opted out', 403)
-    }
+    const auth = this.#authorizeEnrollment(meetingId, personId)
     const t = (await this.#tracks(auth, meetingId)).find((x) => x.track === track)
     if (!t) throw new FaceError(`Unknown face track "${track}"`)
-    const info = this.#store.saveTemplate({
-      personId,
-      kind: 'face',
-      model: this.#analyzer.model,
-      data: toBytes(t.embedding),
-      sourceMeetingId: meetingId
+    const info = this.#store.withWriteTransaction(() => {
+      this.#authorizeEnrollment(meetingId, personId)
+      const template = this.#store.saveTemplate({
+        personId,
+        kind: 'face',
+        model: this.#analyzer.model,
+        data: toBytes(t.embedding),
+        sourceMeetingId: meetingId
+      })
+      this.#store.recordProcessing({ meetingId, step: 'face-track', location: 'local', detail: `enrolled 1 face (${this.#analyzer.model})` })
+      return template
     })
-    this.#store.recordProcessing({ meetingId, step: 'face-track', location: 'local', detail: `enrolled 1 face (${this.#analyzer.model})` })
     log('info', 'face.enrolled', { meetingId, templateId: info.id })
     return info
   }
@@ -116,7 +133,8 @@ export class FaceService {
     const meeting = this.#meeting(meetingId)
     const auth = this.#authorize(meeting)
     const tracks = await this.#tracks(auth, meetingId)
-    const candidates = auth.eligiblePersonIds.flatMap((personId) =>
+    const eligibleAfterAnalysis = new Set(this.#currentAuthorization(meetingId)?.eligiblePersonIds)
+    const candidates = auth.eligiblePersonIds.filter((id) => eligibleAfterAnalysis.has(id)).flatMap((personId) =>
       this.#store
         .listTemplates(personId)
         .filter((t) => t.kind === 'face' && t.model === this.#analyzer.model)
@@ -128,30 +146,32 @@ export class FaceService {
       this.#threshold
     )
     const byTrack = new Map(tracks.map((t) => [t.track, t]))
-    const appearances: FaceAppearance[] = matches.map((m) => {
-      const t = byTrack.get(m.label)!
-      return { personId: m.personId, track: m.label, start: t.start, end: t.end, score: m.score }
-    })
-    this.#store.saveFaceAppearances(meetingId, appearances)
-    const linked = new Set(this.#store.listParticipants(meetingId).map((p) => p.personId).filter(Boolean))
-    const named = appearances.map((a) => ({ ...a, name: this.#store.getPerson(a.personId)?.displayName ?? a.personId }))
-    for (const a of named) {
-      if (!linked.has(a.personId)) {
-        this.#store.addParticipant({ meetingId, personId: a.personId, name: a.name, source: 'face' })
-        linked.add(a.personId)
+    const result = this.#store.withWriteTransaction(() => {
+      const current = this.#currentAuthorization(meetingId)
+      const eligible = new Set(current?.eligiblePersonIds)
+      const appearances = matches.filter((m) => eligible.has(m.personId)).map((m) => {
+        const t = byTrack.get(m.label)!
+        const name = this.#store.getPerson(m.personId)?.displayName ?? m.personId
+        return { personId: m.personId, name, track: m.label, start: t.start, end: t.end, score: m.score }
+      })
+      if (current) {
+        this.#store.saveFaceAppearances(meetingId, appearances)
+        const linked = new Set(this.#store.listParticipants(meetingId).map((p) => p.personId))
+        for (const a of appearances) {
+          if (!linked.has(a.personId)) this.#store.addParticipant({ meetingId, personId: a.personId, name: a.name, source: 'face' })
+        }
       }
-    }
-    const matched = new Set(matches.map((m) => m.label))
-    this.#store.recordProcessing({
-      meetingId,
-      step: 'face-track',
-      location: 'local',
-      detail: `${matches.length}/${tracks.length} faces identified (${this.#analyzer.model})`
+      this.#store.recordProcessing({
+        meetingId,
+        step: 'face-track',
+        location: 'local',
+        detail: `${appearances.length}/${tracks.length} faces identified (${this.#analyzer.model})`
+      })
+      const matched = new Set(appearances.map((a) => a.track))
+      const unidentified = current ? tracks.filter((t) => !matched.has(t.track)).map((t) => ({ track: t.track, start: t.start, end: t.end })) : []
+      return { appearances, unidentified }
     })
-    log('info', 'face.identified', { meetingId, matched: matches.length, tracks: tracks.length })
-    return {
-      appearances: named,
-      unidentified: tracks.filter((t) => !matched.has(t.track)).map((t) => ({ track: t.track, start: t.start, end: t.end }))
-    }
+    log('info', 'face.identified', { meetingId, matched: result.appearances.length, tracks: tracks.length })
+    return result
   }
 }

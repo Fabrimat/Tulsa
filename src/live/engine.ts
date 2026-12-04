@@ -26,6 +26,8 @@ export interface EngineOptions {
    * cached prefix starts (rare, so caching still pays). Default 800 lines, keeping the last 300.
    */
   maxContextLines?: number
+  /** Re-check live authorization immediately before each dispatch, including coalesced triggers. */
+  canDispatch?: () => boolean
   onPill?: (pill: Pill) => void
 }
 
@@ -60,7 +62,7 @@ const KINDS: readonly PillKind[] = ['decision', 'action', 'open-question', 'memo
  * in the offline harness (where model latency is simulated).
  */
 export class PillEngine {
-  readonly #o: Required<Omit<EngineOptions, 'onPill'>> & Pick<EngineOptions, 'onPill'>
+  readonly #o: Required<Omit<EngineOptions, 'onPill' | 'canDispatch'>> & Pick<EngineOptions, 'onPill' | 'canDispatch'>
   #context: string[] = []
   readonly #shown: Pill[] = []
   readonly #muted = new Map<PillKind, number>()
@@ -68,6 +70,8 @@ export class PillEngine {
   #inFlight = false
   #pending: LiveEvent | null = null
   #lock: Promise<void> = Promise.resolve()
+  #stopped = false
+  #activeCall?: AbortController
   readonly stats: EngineStats = {
     events: 0,
     candidates: 0,
@@ -88,6 +92,14 @@ export class PillEngine {
     return this.#shown
   }
 
+  stop(): void {
+    this.#stopped = true
+    this.#activeCall?.abort()
+    this.#pending = null
+    this.#context = []
+    this.#shown.length = 0
+  }
+
   /** The user dismissed a pill: mute its kind for a while. */
   dismiss(pillId: string, at: number, muteMs = 10 * 60_000): void {
     const p = this.#shown.find((x) => x.id === pillId)
@@ -100,6 +112,7 @@ export class PillEngine {
 
   /** Feeds one event. Resolves when any work it caused is finished (or coalesced). */
   async push(e: LiveEvent): Promise<Pill[]> {
+    if (this.#stopped) return []
     this.stats.events++
     // Append-only context: lines are only ever added at the end (prompt cache friendly)...
     this.#context.push(this.#line(e))
@@ -160,6 +173,7 @@ export class PillEngine {
   }
 
   async #call(trigger: LiveEvent, startAt: number): Promise<Pill | null> {
+    if (this.#stopped) return null
     const deadline = trigger.at + this.#o.budgetMs
     const remaining = deadline - startAt
     if (remaining <= 0) {
@@ -168,7 +182,9 @@ export class PillEngine {
     }
     const sig = signals(trigger, this.#o.memory.terms)
     const memory = this.#o.memory.search(trigger.type === 'screen' ? trigger.description : trigger.text)
+    if (this.#o.canDispatch && !this.#o.canDispatch()) return null
     const ctrl = new AbortController()
+    this.#activeCall = ctrl
     const timer = setTimeout(() => ctrl.abort(), remaining)
     this.stats.modelCalls++
     let result
@@ -182,7 +198,8 @@ export class PillEngine {
           memory,
           shown: this.#shown.map((p) => p.text)
         },
-        ctrl.signal
+        ctrl.signal,
+        this.#o.canDispatch
       )
     } catch (err) {
       // A spending cap is not a model error: stop the run (the harness reports the spend).
@@ -192,7 +209,9 @@ export class PillEngine {
       return null
     } finally {
       clearTimeout(timer)
+      this.#activeCall = undefined
     }
+    if (this.#stopped) return null
     const doneAt = startAt + result.latencyMs
     this.#busyUntil = doneAt
     const d = result.decision

@@ -267,7 +267,9 @@ untuned.
   - Descriptions feed the pill engine as screen events.
   - `authorize('screen-describe')` needs both `screenCapture` and
     `cloudProcessing`.
-  - The ledger gets one row per session.
+  - The ledger records every authorized screen provider request. If permission
+    changes while a request is running, Tulsa keeps the processing entry and
+    discards the delayed description before storing it or using it for pills.
 
 ## Live identification (implemented in B6)
 
@@ -322,7 +324,8 @@ Live listening uses the existing switches:
 - **Not kept:** screenshots and face frames are discarded after use, and
   embeddings of unmatched faces are dropped, as in Mode A.
 - **Visible:** the panel shows a clear "live" state with what is on: audio,
-  screen, faces. The ledger records each live step once per session.
+  screen, faces. The ledger summarizes the session's other live processing
+  steps and records screen requests individually.
 
 ## PR plan (stacked on GitHub stack #7)
 

@@ -3,12 +3,16 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WebSocket, { WebSocketServer } from 'ws'
+import { VoiceprintService } from '../src/biometrics/voiceprints.ts'
+import { FakeVoiceEmbedder } from '../src/biometrics/voice-embedder.ts'
 import { parseWav } from '../src/biometrics/wav.ts'
+import { MemoryIndex } from '../src/live/memory-index.ts'
 import { FakePillModel } from '../src/live/pill-model.ts'
 import { FRAME_AUDIO, AUDIO_BYTES_PER_SEC, type ServerMessage } from '../src/live/protocol.ts'
 import { LiveSessions, type LiveOptions } from '../src/live/session.ts'
+import { WavWriter } from '../src/live/wav-writer.ts'
 import { DeepgramStreaming, FakeStreamingStt, UtteranceBuilder, type LiveUtterance, type StreamingStt } from '../src/live/streaming-stt.ts'
 import { authorize } from '../src/privacy/policy.ts'
 import { Store } from '../src/store/store.ts'
@@ -44,6 +48,26 @@ describe('UtteranceBuilder', () => {
 })
 
 describe('DeepgramStreaming against a local fake Deepgram', () => {
+  it('ends an overloaded provider socket before sending the over-limit frame', async () => {
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+    const received = vi.fn()
+    wss.on('connection', (ws) => ws.on('message', received))
+    await new Promise((resolve) => wss.once('listening', resolve))
+    const port = (wss.address() as AddressInfo).port
+    const stt = new DeepgramStreaming({ apiKey: new Secret('synthetic'), baseUrl: `ws://127.0.0.1:${port}` })
+    const store = memoryStore()
+    try {
+      const meeting = store.createMeeting({ title: 'Queue', clientTag: 'internal', settings: { cloudProcessing: true } })
+      const session = await stt.open(authorize({ meeting, step: 'stt', location: stt.location }), { onUtterance: vi.fn(), onError: vi.fn() })
+      expect(() => session.send(Buffer.alloc(1024 * 1024 + 1))).toThrow(/transport unavailable/)
+      await session.close()
+      expect(received).not.toHaveBeenCalled()
+    } finally {
+      wss.close()
+      store.close()
+    }
+  })
+
   it('sends auth header and live params, streams audio, maps results, closes cleanly', async () => {
     const wss = new WebSocketServer({ port: 0 })
     let headers: Record<string, string | string[] | undefined> = {}
@@ -146,6 +170,201 @@ describe('LiveSessions over WebSocket', () => {
       await new Promise((r) => setTimeout(r, 10))
     }
   }
+
+  it('pushes STT durations to authorized observers and rejects observer control messages', async () => {
+    await start(new FakeStreamingStt([{ afterBytes: 1, speaker: 'S1', start: 0.2, end: 0.95, text: 'Synthetic decision.' }]))
+    const m = store.createMeeting({ title: 'Synthetic laptop session', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const recorder = client({ type: 'hello', token: TOKEN, meetingId: m.id, layout: 'mic-system' })
+    await recorder.opened
+    await until(() => recorder.messages.some((x) => x.type === 'ready'))
+    const invalid = client({ type: 'observe', token: 'X'.repeat(32), meetingId: m.id })
+    await invalid.closed
+    expect(invalid.code()).toBe(4003)
+    const observer = client({ type: 'observe', token: TOKEN, meetingId: m.id })
+    await observer.opened
+    await until(() => observer.messages.some((x) => x.type === 'room-state'))
+    expect(observer.messages[0]).toMatchObject({ type: 'room-state', meetingId: m.id, layout: 'mic-system' })
+    recorder.ws.send(Buffer.concat([Buffer.from([FRAME_AUDIO]), Buffer.alloc(6400)]))
+    await until(() => observer.messages.some((x) => x.type === 'utterance'))
+    expect(observer.messages.find((x) => x.type === 'utterance')).toMatchObject({ speaker: 'S1', durationMs: 750 })
+    expect(recorder.messages.find((x) => x.type === 'utterance')).toMatchObject({ durationMs: 750 })
+    observer.ws.send(JSON.stringify({ type: 'stop' }))
+    await observer.closed
+    expect(observer.code()).toBe(4001)
+    expect(live.isLive(m.id)).toBe(true)
+    recorder.ws.send(JSON.stringify({ type: 'stop' }))
+    await recorder.closed
+  })
+
+  it('signals a persistence failure and releases the session for retry', async () => {
+    await start(new FakeStreamingStt([{ afterBytes: 4, speaker: 'S1', start: 0, end: 1, text: 'Synthetic turn.' }]))
+    const meeting = store.createMeeting({ title: 'Synthetic retry', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const save = vi.spyOn(store, 'saveTranscript').mockImplementationOnce(() => { throw new Error('Synthetic write failure') })
+    const recorder = client({ type: 'hello', token: TOKEN, meetingId: meeting.id })
+    await until(() => recorder.messages.some((message) => message.type === 'ready'))
+    recorder.ws.send(Buffer.from([FRAME_AUDIO, 0, 0, 0, 0]))
+    await until(() => recorder.messages.some((message) => message.type === 'utterance'))
+    recorder.ws.send(JSON.stringify({ type: 'stop' }))
+    await recorder.closed
+    expect(recorder.code()).toBe(1011)
+    expect(recorder.messages.at(-1)).toEqual({ type: 'error', message: 'could not finalize the live session' })
+    expect(store.getMeeting(meeting.id)?.status).toBe(meeting.status)
+    expect(live.isLive(meeting.id)).toBe(false)
+    save.mockRestore()
+  })
+
+  it('reports WAV finalization failure instead of acknowledging a completed recording', async () => {
+    await start(new FakeStreamingStt([{ afterBytes: 4, speaker: 'S1', start: 0, end: 1, text: 'Synthetic turn.' }]))
+    const meeting = store.createMeeting({ title: 'Synthetic WAV failure', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const close = WavWriter.prototype.close
+    const writer = vi.spyOn(WavWriter.prototype, 'close').mockImplementationOnce(async function (this: WavWriter) {
+      await close.call(this)
+      throw new Error('Synthetic close failure')
+    })
+    try {
+      const recorder = client({ type: 'hello', token: TOKEN, meetingId: meeting.id })
+      await until(() => recorder.messages.some((message) => message.type === 'ready'))
+      recorder.ws.send(Buffer.from([FRAME_AUDIO, 0, 0, 0, 0]))
+      await until(() => recorder.messages.some((message) => message.type === 'utterance'))
+      recorder.ws.send(JSON.stringify({ type: 'stop' }))
+      await recorder.closed
+      expect(recorder.code()).toBe(1011)
+      expect(recorder.messages.at(-1)).toEqual({ type: 'error', message: 'could not finalize the live session' })
+      expect(store.getTranscript(meeting.id)).toBeUndefined()
+    } finally {
+      writer.mockRestore()
+    }
+  })
+
+  it('disconnects a recorder when the next event exceeds its outbound buffer', async () => {
+    await start(new FakeStreamingStt([{ afterBytes: 4, speaker: 'S1', start: 0, end: 1, text: 'a'.repeat(256 * 1024) }]))
+    const m = store.createMeeting({ title: 'Backpressure', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const c = client({ type: 'hello', token: TOKEN, meetingId: m.id })
+    await until(() => c.messages.some((x) => x.type === 'ready'))
+    c.ws.send(Buffer.from([FRAME_AUDIO, 0, 0, 0, 0]))
+    await c.closed
+    expect(c.code()).toBe(1006)
+    expect(c.messages.map((msg) => msg.type)).toEqual(['ready'])
+  })
+
+  it('saves final provider utterances emitted by close before sending ended', async () => {
+    await start({
+      name: 'synthetic', location: 'local',
+      async open(_auth, handlers) {
+        return {
+          send() {},
+          async close() {
+            await Promise.resolve()
+            handlers.onUtterance({ speaker: 'S1', start: 0, end: 1, text: 'Final synthetic utterance.' })
+          }
+        }
+      }
+    })
+    const m = store.createMeeting({ title: 'Drain', clientTag: 'internal', settings: { cloudProcessing: false } })
+    const c = client({ type: 'hello', token: TOKEN, meetingId: m.id })
+    await until(() => c.messages.some((x) => x.type === 'ready'))
+    c.ws.send(Buffer.from([FRAME_AUDIO, 0, 0, 0, 0]))
+    c.ws.send(JSON.stringify({ type: 'stop' }))
+    await c.closed
+    expect(c.messages.slice(-2).map((x) => x.type)).toEqual(['utterance', 'ended'])
+    expect(store.getTranscript(m.id)?.segments[0]?.text).toBe('Final synthetic utterance.')
+  })
+
+  it('refuses the provider open after a switch change during session setup', async () => {
+    const m = store.createMeeting({ title: 'Startup', clientTag: 'internal', settings: { cloudProcessing: true } })
+    const open = vi.fn(new FakeStreamingStt().open)
+    await start({ name: 'synthetic', location: 'cloud:deepgram', open }, { memoryRoot: dir })
+    const load = vi.spyOn(MemoryIndex, 'load').mockImplementationOnce(async () => {
+      store.updateSettings(m.id, { cloudProcessing: false })
+      return MemoryIndex.empty()
+    })
+    try {
+      const c = client({ type: 'hello', token: TOKEN, meetingId: m.id })
+      await c.closed
+      expect(c.code()).toBe(4005)
+      expect(open).not.toHaveBeenCalled()
+    } finally { load.mockRestore() }
+  })
+
+  it('blocks the next audio frame and skips provider flush immediately after revocation', async () => {
+    const send = vi.fn()
+    const close = vi.fn(async () => undefined)
+    await start({
+      name: 'synthetic', location: 'cloud:deepgram',
+      async open() { return { send, close } }
+    }, { policyCheckMs: 60_000 })
+    const m = store.createMeeting({ title: 'Revoke', clientTag: 'internal', settings: { cloudProcessing: true } })
+    const c = client({ type: 'hello', token: TOKEN, meetingId: m.id })
+    await until(() => c.messages.some((x) => x.type === 'ready'))
+    store.updateSettings(m.id, { cloudProcessing: false })
+    c.ws.send(Buffer.from([FRAME_AUDIO, 0, 0, 0, 0]))
+    await c.closed
+    expect(send).not.toHaveBeenCalled()
+    expect(close).toHaveBeenCalledWith(false)
+    expect(c.code()).toBe(4005)
+  })
+
+  it('aborts queued cloud audio while a biometric job is still blocked', async () => {
+    let release = () => {}
+    const blocked = new Promise<void>((resolve) => { release = resolve })
+    const voiceprints = new VoiceprintService({ store, embedder: new FakeVoiceEmbedder() })
+    const match = vi.spyOn(voiceprints, 'matchLive').mockImplementation(async () => {
+      await blocked
+      return { tried: [], matches: [] }
+    })
+    let revoked = false
+    const delivered = vi.fn()
+    const close = vi.fn(async (flush = true) => { revoked = !flush })
+    await start({
+      name: 'synthetic', location: 'cloud:openai',
+      async open(_auth, handlers) {
+        return {
+          send() {
+            handlers.onUtterance({ speaker: 'S1', start: 0, end: 1, text: 'Synthetic turn.' })
+            void blocked.then(() => { if (!revoked) delivered() })
+          },
+          close
+        }
+      }
+    }, { voiceprints, identifyEveryMs: 10, policyCheckMs: 60_000 })
+    const m = store.createMeeting({ title: 'Revoke', clientTag: 'internal', settings: { cloudProcessing: true, voiceprints: true } })
+    const c = client({ type: 'hello', token: TOKEN, meetingId: m.id })
+    try {
+      await until(() => c.messages.some((x) => x.type === 'ready'))
+      c.ws.send(Buffer.from([FRAME_AUDIO, 0, 0, 0, 0]))
+      await until(() => match.mock.calls.length > 0)
+      store.updateSettings(m.id, { cloudProcessing: false })
+      c.ws.send(Buffer.from([FRAME_AUDIO, 0, 0, 0, 0]))
+      await until(() => revoked, 1000)
+      expect(live.isLive(m.id)).toBe(true)
+    } finally { release() }
+    await c.closed
+    expect(close).toHaveBeenCalledExactlyOnceWith(false)
+    expect(delivered).not.toHaveBeenCalled()
+  })
+
+  it('checks a coalesced pill trigger when it reaches the model', async () => {
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const decide = vi.fn(async () => {
+      await gate
+      return { decision: { show: false }, latencyMs: 0 }
+    })
+    const stt = new FakeStreamingStt([1, 2].map((n) => ({
+      afterBytes: n, speaker: 'S1', start: n, end: n + 1, text: 'We agreed to test this.'
+    })))
+    await start(stt, { pillModel: { name: 'synthetic', location: 'cloud:openai', decide }, policyCheckMs: 60_000 })
+    const m = store.createMeeting({ title: 'Queue', clientTag: 'internal', settings: { cloudProcessing: true } })
+    const c = client({ type: 'hello', token: TOKEN, meetingId: m.id })
+    await until(() => c.messages.some((x) => x.type === 'ready'))
+    c.ws.send(Buffer.from([FRAME_AUDIO, 0, 0, 0, 0]))
+    await until(() => decide.mock.calls.length === 1)
+    store.updateSettings(m.id, { cloudProcessing: false })
+    release()
+    await c.closed
+    expect(c.code()).toBe(4005)
+    expect(decide).toHaveBeenCalledTimes(1)
+  })
 
   it('streams audio, shows pills, and ends as a Mode A meeting (WAV + transcript)', async () => {
     const chunk = 6400 // 0.1 s of stereo 16 kHz PCM

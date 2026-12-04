@@ -1,7 +1,7 @@
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Id, Meeting, Transcript } from '../domain/types.ts'
-import { authorize, type Authorization } from '../privacy/policy.ts'
+import { authorize, ProcessingNotAllowedError, type Authorization } from '../privacy/policy.ts'
 import type { Store } from '../store/store.ts'
 import { MIC_LABEL } from '../stt/provider.ts'
 import { log } from '../util/log.ts'
@@ -59,20 +59,20 @@ export class VoiceprintService {
     })
   }
 
-  /** authorize() on the meeting as stored right now, or null when no longer allowed. */
-  #authorizeOrNull(meetingId: Id): Authorization | null {
-    const m = this.#o.store.getMeeting(meetingId)
-    if (!m) return null
-    try {
-      return this.#authorize(m)
-    } catch {
-      return null
+  #authorizeEnrollment(meeting: Meeting, personId: Id): void {
+    if (!this.#authorize(meeting).eligiblePersonIds.includes(personId)) {
+      throw new VoiceprintError('This person is not eligible: record that they were notified, and they must not have opted out', 403)
     }
   }
 
-  #load(meetingId: Id): { meeting: Meeting; transcript: Transcript } {
+  #meeting(meetingId: Id): Meeting {
     const meeting = this.#o.store.getMeeting(meetingId)
     if (!meeting) throw new VoiceprintError(`Meeting ${meetingId} not found`, 404)
+    return meeting
+  }
+
+  #load(meetingId: Id): { meeting: Meeting; transcript: Transcript } {
+    const meeting = this.#meeting(meetingId)
     const transcript = this.#o.store.getTranscript(meetingId)
     if (!transcript) throw new VoiceprintError('The meeting has no transcript yet', 409)
     return { meeting, transcript }
@@ -128,10 +128,7 @@ export class VoiceprintService {
   async enroll(meetingId: Id, label: string, personId: Id) {
     const { store, embedder } = this.#o
     const { meeting, transcript } = this.#load(meetingId)
-    const auth = this.#authorize(meeting)
-    if (!auth.eligiblePersonIds.includes(personId)) {
-      throw new VoiceprintError('This person is not eligible: record that they were notified, and they must not have opted out', 403)
-    }
+    this.#authorizeEnrollment(meeting, personId)
     if (!transcript.segments.some((s) => s.speaker === label)) throw new VoiceprintError(`Unknown speaker label "${label}"`)
     const audio = await this.#audio(meetingId, transcript)
     const speech = await this.#speech(audio, transcript, label)
@@ -139,8 +136,12 @@ export class VoiceprintService {
       throw new VoiceprintError(`Speaker ${label} says too little (needs ${this.#o.minSeconds}s)`)
     }
     const embedding = await embedder.embed(speech, audio.sampleRate)
-    const info = store.saveTemplate({ personId, kind: 'voiceprint', model: embedder.model, data: toBytes(embedding), sourceMeetingId: meetingId })
-    store.recordProcessing({ meetingId, step: 'voiceprint-match', location: 'local', detail: `enrolled 1 voiceprint (${embedder.model})` })
+    const info = store.withWriteTransaction(() => {
+      this.#authorizeEnrollment(this.#meeting(meetingId), personId)
+      const template = store.saveTemplate({ personId, kind: 'voiceprint', model: embedder.model, data: toBytes(embedding), sourceMeetingId: meetingId })
+      store.recordProcessing({ meetingId, step: 'voiceprint-match', location: 'local', detail: `enrolled 1 voiceprint (${embedder.model})` })
+      return template
+    })
     log('info', 'voiceprint.enrolled', { meetingId, templateId: info.id })
     return info
   }
@@ -155,7 +156,8 @@ export class VoiceprintService {
     meeting: Meeting,
     segments: Transcript['segments'],
     wavPath: string,
-    labels: string[]
+    labels: string[],
+    layout: 'mic-system' | 'room' = 'mic-system'
   ): Promise<{ matches: (Assignment & { name: string })[]; tried: string[] }> {
     const { store, embedder } = this.#o
     const auth = this.#authorize(meeting)
@@ -175,7 +177,8 @@ export class VoiceprintService {
       for (const s of segments) {
         if (s.speaker !== label || total >= this.#o.maxSeconds) continue
         const end = Math.min(s.end, s.start + (this.#o.maxSeconds - total))
-        const r = await readWavRange(wavPath, label === MIC_LABEL ? 0 : 1, s.start, end)
+        // Room: one channel for everyone. Laptop: the mic (M1) on 0, everyone else on 1.
+        const r = await readWavRange(wavPath, layout === 'room' || label === MIC_LABEL ? 0 : 1, s.start, end)
         rate = r.sampleRate
         parts.push(r.samples)
         total += r.samples.length / r.sampleRate
@@ -217,33 +220,40 @@ export class VoiceprintService {
       else embedded.push({ label, embedding: await embedder.embed(speech, audio.sampleRate) })
     }
     const assignments = assign(embedded, candidates, this.#o.threshold)
-    const matches = assignments.map((a) => ({ ...a, name: store.getPerson(a.personId)?.displayName ?? a.personId }))
-
-    // Embedding takes time: re-check eligibility and re-read the transcript right before saving,
-    // so an opt-out or switch-off in the meantime is respected and other edits are not lost.
-    const stillEligible = new Set(this.#authorizeOrNull(meetingId)?.eligiblePersonIds ?? [])
-    const kept = matches.filter((m) => stillEligible.has(m.personId))
-    matches.length = 0
-    matches.push(...kept)
-    const current = store.getTranscript(meetingId) ?? transcript
-    if (matches.length > 0) {
-      const speakerNames = { ...current.speakerNames }
-      const voiceMatches = { ...(current.voiceMatches ?? {}) }
-      for (const m of matches) {
-        speakerNames[m.label] = m.name
-        voiceMatches[m.label] = m.personId
+    const matches = store.withWriteTransaction(() => {
+      let currentAuth: Authorization | null
+      try {
+        currentAuth = this.#authorize(this.#meeting(meetingId))
+      } catch (err) {
+        if (!(err instanceof ProcessingNotAllowedError)) throw err
+        currentAuth = null
       }
-      store.saveTranscript({ ...current, speakerNames, voiceMatches })
-      const linked = new Set(store.listParticipants(meetingId).map((p) => p.personId).filter(Boolean))
-      for (const m of matches) {
-        if (!linked.has(m.personId)) store.addParticipant({ meetingId, personId: m.personId, name: m.name, source: 'voiceprint' })
+      const eligible = new Set(currentAuth?.eligiblePersonIds)
+      const matches = assignments.filter((a) => eligible.has(a.personId)).map((a) => ({
+        ...a, name: store.getPerson(a.personId)?.displayName ?? a.personId
+      }))
+      if (matches.length > 0) {
+        const current = store.getTranscript(meetingId)
+        if (!current) throw new VoiceprintError('The meeting has no transcript yet', 409)
+        const speakerNames = { ...current.speakerNames }
+        const voiceMatches = { ...(current.voiceMatches ?? {}) }
+        for (const m of matches) {
+          speakerNames[m.label] = m.name
+          voiceMatches[m.label] = m.personId
+        }
+        store.saveTranscript({ ...current, speakerNames, voiceMatches })
+        const linked = new Set(store.listParticipants(meetingId).map((p) => p.personId).filter(Boolean))
+        for (const m of matches) {
+          if (!linked.has(m.personId)) store.addParticipant({ meetingId, personId: m.personId, name: m.name, source: 'voiceprint' })
+        }
       }
-    }
-    store.recordProcessing({
-      meetingId,
-      step: 'voiceprint-match',
-      location: 'local',
-      detail: `${matches.length}/${labels.length} speakers identified (${embedder.model})`
+      store.recordProcessing({
+        meetingId,
+        step: 'voiceprint-match',
+        location: 'local',
+        detail: `${matches.length}/${labels.length} speakers identified (${embedder.model})`
+      })
+      return matches
     })
     log('info', 'voiceprint.identified', { meetingId, matched: matches.length, labels: labels.length })
     return { matches, skipped }

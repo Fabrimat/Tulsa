@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Tulsa room demo</title>
+    <link rel="stylesheet" href="./room.css">
+  </head>
+  <body>
+    <main>
+      <header class="masthead">
+        <div>
+          <p class="eyebrow">Tulsa &nbsp; / &nbsp; Room</p>
+          <h1>Workshop walkthrough</h1>
+          <p>Room microphone · Synthetic demo</p>
+        </div>
+        <div class="controls">
+          <label for="voice-count">Demo voices</label>
+          <select id="voice-count"></select>
+          <button type="button" id="play">Play stream</button>
+        </div>
+      </header>
+      <section class="now" aria-labelledby="current-heading">
+        <h2 id="current-heading">Current turn</h2>
+        <div id="current"></div>
+        <div id="activity" aria-hidden="true"></div>
+      </section>
+      <div class="score">
+        <section class="roster" aria-labelledby="roster-heading">
+          <header class="section-heading">
+            <h2 id="roster-heading">Voices</h2>
+            <span id="roster-count"></span>
+            <label class="sorting">Order <select id="sort"><option value="seat">Detection order</option><option value="share">Talk time</option><option value="recent">Recent turn</option></select></label>
+          </header>
+          <ul id="voices" tabindex="0" aria-label="Voice roster"></ul>
+        </section>
+        <section class="conversation" aria-labelledby="conversation-heading">
+          <header class="section-heading">
+            <h2 id="conversation-heading">Recent turns</h2>
+            <span>Newest first</span>
+          </header>
+          <ol id="turns" tabindex="0" aria-label="Recent turns, newest first"></ol>
+        </section>
+      </div>
+      <p class="sr-only" id="confirmation" role="status"></p>
+      <p class="sr-only" id="current-announcement" aria-live="polite" aria-atomic="true"></p>
+    </main>
+    <dialog id="edit" aria-labelledby="edit-title">
+      <form>
+        <h2 id="edit-title">Edit voice</h2>
+        <div id="edit-fields"></div>
+        <div class="controls">
+          <button type="button" id="cancel">Cancel</button>
+          <button type="submit" id="save">Save name</button>
+        </div>
+      </form>
+    </dialog>
+    <script type="module" src="./room.ts"></script>
+  </body>
+</html>

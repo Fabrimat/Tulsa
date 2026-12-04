@@ -5,8 +5,14 @@ import type { Secret } from '../util/secret.ts'
  * spend meter. Errors carry the HTTP status only: never the prompt, the key or the response body.
  */
 
-/** USD per 1M tokens, from OpenAI's model pages (2026-11-30). Unknown models refuse to run. */
+/**
+ * USD per 1M tokens (standard, context up to 272K), from OpenAI's pricing page (luna 2026-11-30,
+ * the others 2026-12-03). Unknown models refuse to run, so spend is always metered.
+ */
 export const OPENAI_PRICES: Record<string, { input: number; cachedInput: number; output: number }> = {
+  'gpt-6.2-astra': { input: 8, cachedInput: 0.4, output: 40 },
+  'gpt-6.2-sol': { input: 2, cachedInput: 0.1, output: 10 },
+  'gpt-6.1-terra': { input: 1, cachedInput: 0.05, output: 5 },
   'gpt-6-luna': { input: 0.1, cachedInput: 0.01, output: 0.5 },
   'gpt-5.6-luna': { input: 0.2, cachedInput: 0.02, output: 1.2 }
 }
@@ -72,6 +78,8 @@ export interface JsonCall {
   effort?: Effort
   maxTokens?: number
   signal?: AbortSignal
+  /** Images sent with the user text (screen understanding). */
+  images?: { mimeType: 'image/jpeg' | 'image/png'; base64: string }[]
 }
 
 export class OpenAIClient {
@@ -111,7 +119,15 @@ export class OpenAIClient {
           model: call.model,
           messages: [
             { role: 'system', content: call.system },
-            { role: 'user', content: call.user }
+            {
+              role: 'user',
+              content: call.images?.length
+                ? [
+                    ...call.images.map((i) => ({ type: 'image_url', image_url: { url: `data:${i.mimeType};base64,${i.base64}` } })),
+                    { type: 'text', text: call.user }
+                  ]
+                : call.user
+            }
           ],
           response_format: { type: 'json_schema', json_schema: { name: call.schemaName, schema: call.schema, strict: true } },
           reasoning_effort: call.effort ?? 'none',

@@ -76,8 +76,7 @@ describe('live sessions never take the process down', () => {
     expect(store.getTranscript(m.id)?.segments).toHaveLength(2)
   })
 
-  it('a pill for a meeting deleted mid-session is shown, not stored, and nothing crashes', async () => {
-    // Deleting the meeting row while live: saveLivePill hits the foreign key.
+  it('ends safely before processing another frame for a deleted meeting', async () => {
     const m = store.createMeeting({ title: 'x', clientTag: 'internal', settings: { cloudProcessing: false } })
     const okModel: PillModel = { name: 'ok', location: 'local', decide: async () => ({ decision: { show: true, kind: 'decision', text: 'Ship on Monday', why: 'w', sources: [] }, latencyMs: 5 }) }
     await live.close()
@@ -90,15 +89,25 @@ describe('live sessions never take the process down', () => {
     while (!msgs.some((x) => x.type === 'ready')) await new Promise((r) => setTimeout(r, 10))
     store.deleteMeeting(m.id)
     ws.send(Buffer.concat([Buffer.from([FRAME_AUDIO]), Buffer.alloc(6400)]))
-    while (!msgs.some((x) => x.type === 'pill')) await new Promise((r) => setTimeout(r, 10))
-    ws.close()
-    await new Promise((r) => ws.once('close', r))
-    await new Promise((r) => setTimeout(r, 50))
+    const code = await new Promise<number>((resolve) => ws.once('close', resolve))
+    expect(code).toBe(4005)
+    expect(msgs.map((m) => m.type)).toEqual(['ready', 'error'])
     expect(unhandled).not.toHaveBeenCalled()
   })
 })
 
 describe('WavWriter write errors', () => {
+  it('bounds queued bytes and writes before admitting a frame and drains admitted PCM', async () => {
+    const path = join(dir, 'bounded.wav')
+    const writer = new WavWriter(path, 16000, 2)
+    await writer.open()
+    expect(() => writer.write(Buffer.alloc(1024 * 1024 + 1))).toThrow(/queue full/)
+    for (let i = 0; i < 256; i++) writer.write(Buffer.alloc(4))
+    expect(() => writer.write(Buffer.alloc(4))).toThrow(/queue full/)
+    await writer.close()
+    expect(readFileSync(path).readUInt32LE(40)).toBe(1024)
+  })
+
   it('records the error, keeps going, and still finalizes the header', async () => {
     const p = join(dir, 'w.wav')
     const w = new WavWriter(p, 16000, 2)

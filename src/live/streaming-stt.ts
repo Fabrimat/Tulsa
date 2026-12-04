@@ -1,4 +1,5 @@
 import WebSocket from 'ws'
+import { sendBounded, sendSttAudio } from './socket-buffer.ts'
 import { requireStep, type Authorization } from '../privacy/policy.ts'
 import { MIC_LABEL } from '../stt/provider.ts'
 import type { Secret } from '../util/secret.ts'
@@ -11,13 +12,18 @@ export interface LiveUtterance {
   start: number
   end: number
   text: string
+  /** The provider supplied an explicit diarized label for this room utterance. */
+  speakerAttributed?: true
 }
 
 export interface StreamingSession {
-  /** Raw PCM s16le, 16 kHz, 2 channels interleaved (mic, system). */
+  /**
+   * Raw PCM s16le, 16 kHz: 2 channels interleaved (mic, system) with the `mic-system` layout,
+   * 1 channel (the room microphone) with `room`.
+   */
   send(pcm: Buffer): void
-  /** Flushes, waits for the last results, closes. */
-  close(): Promise<void>
+  /** By default flushes and waits for final results. Pass false when processing is revoked. */
+  close(flush?: boolean): Promise<void>
 }
 
 export interface StreamingStt {
@@ -25,8 +31,19 @@ export interface StreamingStt {
   readonly location: ProcessingLocation
   open(
     auth: Authorization,
-    handlers: { onUtterance: (u: LiveUtterance) => void; onError: (err: Error) => void }
+    handlers: { onUtterance: (u: LiveUtterance) => void; onError: (err: Error) => void },
+    opts?: { layout?: LiveLayout }
   ): Promise<StreamingSession>
+}
+
+export type LiveLayout = 'mic-system' | 'room'
+
+/** Channel 0 of interleaved 16-bit stereo PCM, as mono: the room microphone. */
+export function firstChannel(stereo: Buffer): Buffer {
+  const frames = Math.floor(stereo.length / 4)
+  const out = Buffer.alloc(frames * 2)
+  for (let i = 0; i < frames; i++) out.writeInt16LE(stereo.readInt16LE(i * 4), i * 2)
+  return out
 }
 
 interface DgWord {
@@ -51,9 +68,12 @@ export class UtteranceBuilder {
   readonly #open = new Map<number, { words: DgWord[]; text: string[] }>()
 
   readonly emit: (u: LiveUtterance) => void
+  /** Room: channel 0 carries everyone, so it is split by speaker too (no "M1 = me"). */
+  readonly room: boolean
 
-  constructor(emit: (u: LiveUtterance) => void) {
+  constructor(emit: (u: LiveUtterance) => void, opts: { room?: boolean } = {}) {
     this.emit = emit
+    this.room = opts.room ?? false
   }
 
   results(msg: DgResults): void {
@@ -61,11 +81,12 @@ export class UtteranceBuilder {
     if (msg.is_final) {
       const alt = msg.channel?.alternatives?.[0]
       const text = (alt?.transcript ?? '').trim()
-      if (text) {
+      if (text && (ch === 0 || ch === 1)) {
         const cur = this.#open.get(ch) ?? { words: [], text: [] }
-        cur.words.push(...(alt?.words ?? []))
+        for (const word of alt?.words ?? []) cur.words.push(word)
         cur.text.push(text)
         this.#open.set(ch, cur)
+        if (cur.words.length >= 1024 || cur.text.length >= 64) this.flush(ch)
       }
     }
     if (msg.speech_final) this.flush(ch)
@@ -80,10 +101,12 @@ export class UtteranceBuilder {
     this.#open.delete(ch)
     if (!cur || cur.text.length === 0) return
     const words = cur.words
-    // The system channel can carry several people: split where the diarized speaker changes.
-    if (ch === 0 || words.length === 0) {
+    // The system channel (or the room channel) can carry several people: split where the
+    // diarized speaker changes.
+    const organizer = ch === 0 && !this.room
+    if (organizer || words.length === 0) {
       this.emit({
-        speaker: ch === 0 ? MIC_LABEL : `S${(words[0]?.speaker ?? 0) + 1}`,
+        speaker: organizer ? MIC_LABEL : `S${(words[0]?.speaker ?? 0) + 1}`,
         start: words[0]?.start ?? 0,
         end: words.at(-1)?.end ?? 0,
         text: cur.text.join(' ')
@@ -97,7 +120,9 @@ export class UtteranceBuilder {
         speaker: `S${(run[0]?.speaker ?? 0) + 1}`,
         start: run[0]?.start ?? 0,
         end: run.at(-1)?.end ?? 0,
-        text: run.map((w) => w.punctuated_word ?? w.word ?? '').join(' ').trim()
+        text: run.map((w) => w.punctuated_word ?? w.word ?? '').join(' ').trim(),
+        ...(this.room && run.every((w) => Number.isInteger(w.speaker) && Number.isFinite(w.start) && Number.isFinite(w.end))
+          ? { speakerAttributed: true as const } : {})
       })
       run = []
     }
@@ -115,7 +140,7 @@ export class UtteranceBuilder {
 
 export interface DeepgramStreamingOptions {
   apiKey: Secret
-  /** wss://api.deepgram.com (no EU streaming endpoint is documented). */
+  /** wss://api.deepgram.com, or wss://api.eu.deepgram.com to stay in the EU (from DEEPGRAM_BASE_URL). */
   baseUrl?: string
   model?: string
   /**
@@ -131,23 +156,30 @@ export interface DeepgramStreamingOptions {
  */
 export class DeepgramStreaming implements StreamingStt {
   readonly name = 'deepgram-live'
-  readonly location = 'cloud:deepgram' as const
+  readonly location: 'cloud:deepgram' | 'cloud:deepgram-eu'
   readonly #o: DeepgramStreamingOptions
 
   constructor(opts: DeepgramStreamingOptions) {
     this.#o = opts
+    this.location = new URL(opts.baseUrl ?? 'wss://api.deepgram.com').host.includes('.eu.') ? 'cloud:deepgram-eu' : 'cloud:deepgram'
   }
 
-  url(): string {
+  url(layout: LiveLayout = 'mic-system'): string {
     const u = new URL('/v1/listen', this.#o.baseUrl ?? 'wss://api.deepgram.com')
     const p = u.searchParams
     p.set('model', this.#o.model ?? 'nova-3')
     if (this.#o.language) p.set('language', this.#o.language)
     p.set('encoding', 'linear16')
     p.set('sample_rate', '16000')
-    p.set('channels', '2')
-    p.set('multichannel', 'true')
+    // Room: one channel (the server sends only the room microphone), diarized; no "M1".
+    if (layout === 'room') p.set('channels', '1')
+    else {
+      p.set('channels', '2')
+      p.set('multichannel', 'true')
+    }
     p.set('diarize_model', 'latest')
+    // No retention for model improvement (Deepgram's default is to keep audio and transcripts).
+    p.set('mip_opt_out', 'true')
     p.set('smart_format', 'true')
     p.set('interim_results', 'true')
     p.set('endpointing', '300')
@@ -157,11 +189,13 @@ export class DeepgramStreaming implements StreamingStt {
 
   async open(
     auth: Authorization,
-    handlers: { onUtterance: (u: LiveUtterance) => void; onError: (err: Error) => void }
+    handlers: { onUtterance: (u: LiveUtterance) => void; onError: (err: Error) => void },
+    opts: { layout?: LiveLayout } = {}
   ): Promise<StreamingSession> {
     requireStep(auth, 'stt')
-    const ws = new WebSocket(this.url(), { headers: { Authorization: `Token ${this.#o.apiKey.reveal()}` } })
-    const builder = new UtteranceBuilder(handlers.onUtterance)
+    const layout = opts.layout ?? 'mic-system'
+    const ws = new WebSocket(this.url(layout), { maxPayload: 1024 * 1024, headers: { Authorization: `Token ${this.#o.apiKey.reveal()}` } })
+    const builder = new UtteranceBuilder(handlers.onUtterance, { room: layout === 'room' })
     await new Promise<void>((resolve, reject) => {
       ws.once('open', () => resolve())
       ws.once('unexpected-response', (_req, res) => reject(new Error(`Deepgram live refused: HTTP ${res.statusCode}`)))
@@ -171,7 +205,7 @@ export class DeepgramStreaming implements StreamingStt {
     ws.on('error', () => handlers.onError(new Error('Deepgram live connection error')))
     let lastAudio = Date.now()
     const keepAlive = setInterval(() => {
-      if (Date.now() - lastAudio > 3000 && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'KeepAlive' }))
+      if (Date.now() - lastAudio > 3000 && ws.readyState === WebSocket.OPEN) sendBounded(ws, JSON.stringify({ type: 'KeepAlive' }), 1024 * 1024)
     }, 4000)
     const closed = new Promise<void>((resolve) => ws.once('close', () => resolve()))
     ws.on('message', (data, isBinary) => {
@@ -192,12 +226,12 @@ export class DeepgramStreaming implements StreamingStt {
     })
     return {
       send(pcm) {
-        if (ws.readyState !== WebSocket.OPEN) return
         lastAudio = Date.now()
-        ws.send(pcm, { binary: true })
+        sendSttAudio(ws, pcm)
       },
-      async close() {
-        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'CloseStream' }))
+      async close(flush = true) {
+        if (!flush) ws.terminate()
+        else sendBounded(ws, JSON.stringify({ type: 'CloseStream' }), 1024 * 1024)
         const timer = setTimeout(() => ws.terminate(), 5000)
         await closed
         clearTimeout(timer)
@@ -218,7 +252,11 @@ export class FakeStreamingStt implements StreamingStt {
     this.script = script
   }
 
-  async open(auth: Authorization, handlers: { onUtterance: (u: LiveUtterance) => void }): Promise<StreamingSession> {
+  /** The layout the last session was opened with (tests). */
+  lastLayout: LiveLayout | undefined
+
+  async open(auth: Authorization, handlers: { onUtterance: (u: LiveUtterance) => void }, opts: { layout?: LiveLayout } = {}): Promise<StreamingSession> {
+    this.lastLayout = opts.layout ?? 'mic-system'
     requireStep(auth, 'stt')
     const pending = [...this.script]
     return {
@@ -227,7 +265,8 @@ export class FakeStreamingStt implements StreamingStt {
         let next = pending[0]
         while (next && next.afterBytes <= this.bytes) {
           pending.shift()
-          handlers.onUtterance({ speaker: next.speaker, start: next.start, end: next.end, text: next.text })
+          handlers.onUtterance({ speaker: next.speaker, start: next.start, end: next.end, text: next.text,
+            ...(next.speakerAttributed ? { speakerAttributed: next.speakerAttributed } : {}) })
           next = pending[0]
         }
       },

@@ -14,12 +14,20 @@ A thin Orca plugin on top of the Tulsa service. It gives you:
     per speaker), and **what was processed and where**;
 - a **Tulsa: Status** palette command.
 
+The **Tulsa meetings (native)** panel provides the same views using Orca controls.
+Both mounted panels check a worker-local privacy revision every five seconds as a
+backup to opt-out notifications. A worker restart also changes this revision.
+With running frame timers, an unanswered check hides cached meeting details and
+live content within ten seconds of the last verified check's start. Recovery
+reloads the selected meeting using the service's current privacy rules.
+
 Panels have no network access, so all calls to Tulsa go through the plugin's
 worker. The worker runs on the computer with Orca's desktop app (your laptop),
 reads the file you pick (or records the meeting) and streams it to Tulsa on tulsa.
 
-Action items aren't approved here. Each one becomes an item of the Orca
-`your-bot` bot, and you answer there (see `../docs/MCP.md`).
+Review and decide surfaced proposals in the Orca `your-bot` bot, then use
+**Refresh approvals** in the meeting to see the recorded decision. See
+[`docs/MCP.md`](../docs/MCP.md).
 
 ## Live copilot (Mode B)
 
@@ -33,8 +41,15 @@ Tulsa transcribes the audio live and sends **pills** back. Each pill shows:
 - **why**, and its sources;
 - **Useful**, **Not useful** and **Dismiss** buttons.
 
-The status bar shows the latest pill. Tulsa never shows OS notifications,
-because they would also appear on a shared screen.
+The status bar shows that Tulsa is live and previews the latest undismissed
+pill. Dismiss a pill from the panel to clear it without interrupting capture.
+The tooltip shows the capture source and state. Tulsa never shows OS
+notifications, because they would also appear on a shared screen. The panel
+withholds live utterances until Tulsa can verify participant exclusions.
+Laptop suggestions pause for the session when an opt-out applies and Tulsa
+cannot attribute speech safely. A withdrawal clears suggestions from the
+panel and status bar while capture continues. The panel requires a Tulsa
+service that confirms the speaker privacy state before it shows suggestions.
 
 If the audio capture stops on its own (a device unplugged, ffmpeg crashing),
 the panel says so and the live session ends cleanly, so Tulsa keeps what it
@@ -45,7 +60,7 @@ so the meeting continues as a normal Mode A meeting (report, memory note,
 action items).
 
 Live mode needs:
-- cloud processing on for the meeting;
+- permission for the configured speech-to-text and suggestion providers. Local-only meetings can start with local providers;
 - Node's built-in `WebSocket` in Orca's plugin worker (current Orca has it).
 
 You can't record and run live at the same time.
@@ -112,6 +127,43 @@ Each meeting's **People** card does the following:
 Lifting an opt-out and deleting templates stay CLI-only on the Tulsa host
 (`lift-opt-out`, `delete-templates`).
 
+## In the room (one microphone)
+
+For an in-person meeting, choose **Audio: In the room** on the Record or Live
+card. Tulsa then works like this:
+- It records **one** device: the "Room microphone device" setting, or the
+  Microphone device if that is empty.
+- Everyone is on that one channel. Tulsa tells the voices apart by
+  diarization (S1, S2...). Nobody is assumed to be you: there is no M1.
+- Names come from voiceprints, and only for people recorded as notified who
+  didn't opt out, as for online calls.
+
+The same works for a file recorded elsewhere: upload it with `layout=room`
+(CLI: `tulsa ingest <id> <file> --layout room`).
+
+Recommended setup:
+- **A USB conference speakerphone** (omnidirectional, with echo cancelling),
+  for example a Jabra Speak or Anker PowerConf class device. Put it in the
+  middle of the table, 1 to 2 m from everyone. A laptop's built-in mic,
+  pointed at one person, works poorly.
+- **For 6 to 8 people or a long table, a second puck** chained to the first,
+  if your device supports it. Tulsa still sees one channel.
+- **A quiet room:** close the door, no music. Fans and air conditioning lower
+  diarization quality more than they lower transcription quality.
+
+Limits:
+- **Overlapping speech:** when two people talk at once, both voices are
+  attributed to one speaker.
+- **Similar voices, and people who say only a few words,** may be merged or
+  split across labels.
+- **Hybrid meetings** (some people in the room, some on a call played through
+  a speaker): the room mic also picks up the speaker, so remote voices land on
+  the same channel. Echo cancelling on a speakerphone helps, but for hybrid
+  meetings prefer the laptop mode, where the call audio comes as system audio.
+- **Speech-to-text has to separate everyone from voice alone,** so
+  transcription and diarization are weaker than with the laptop mode's two
+  channels.
+
 ## Recording on the laptop
 
 The panel's **Record on this computer** card records a meeting with ffmpeg.
@@ -168,6 +220,25 @@ recorded as notified.
 
    Plain `http://` is accepted only for loopback, Tailscale addresses and
    MagicDNS names (`server`, `*.ts.net`); any other host needs `https://`.
+
+## Room microphone and room demo
+
+Choose **In the room** in a meeting to capture a single microphone. The
+live roster shows anonymous labels and authorized voice matches. For matched,
+diarized voices it shows estimated turns, share of matched speech, overlapping
+starts and the voiceprint similarity score. Excerpts require current matches
+for all known participants and detected voices and are hidden on overlapping
+turns. Providers without live diarization can capture audio but leave voices
+unverified. Room mode saves the transcript when you stop.
+
+Rename changes a matched voice's display label for the session. Merge combines
+two labels already matched to the same person. These corrections apply to the
+live roster. Older Tulsa services can capture audio without the full roster.
+
+The **Tulsa room demo** panel runs independently with 2–32 synthetic voices. Use
+**Play stream** to see how turns appear and **Rename** or **Merge** to correct
+the demo roster. Corrections last until you change the voice count or reopen
+the panel. The demo uses no microphone, credentials or meeting records.
 
 ## Develop
 
