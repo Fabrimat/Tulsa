@@ -27,7 +27,7 @@ reads the file you pick (or records the meeting) and streams it to Tulsa on the 
 
 Review and decide surfaced proposals in your configured Orca bot, then use
 **Refresh approvals** in the meeting to see the recorded decision. See
-[`docs/MCP.md`](../docs/MCP.md).
+[`docs/MCP.md`](https://github.com/Fabrimat/Tulsa/blob/main/docs/MCP.md).
 
 ## Live copilot (Mode B)
 
@@ -218,7 +218,8 @@ the list matches [What it asks for](#what-it-asks-for).
 and a `.sha256` file next to it. Orca does not install a zip directly:
 
 1. Download both files and check the hash:
-   - Windows: `Get-FileHash tulsa-orca-plugin-vX.Y.Z.zip`;
+   - Windows: `Get-FileHash tulsa-orca-plugin-vX.Y.Z.zip`, then compare the
+     hash with the one in the `.sha256` file;
    - Linux: `sha256sum -c tulsa-orca-plugin-vX.Y.Z.zip.sha256`.
 2. Unzip into a folder you keep, for example `C:\Tools\tulsa-plugin` or
    `~/opt/tulsa-plugin`.
@@ -244,7 +245,7 @@ To update, unzip the new release over the folder and install again.
    values in `~/.config/tulsa/env`:
    - `TULSA_BIND=<tailnet-ip>:8787`
    - `TULSA_API_TOKEN=<openssl rand -hex 32>`, plus `TULSA_LIVE_TOKEN`,
-     `TULSA_MCP_TOKEN` and `TULSA_ADMIN_TOKEN` (see `../docs/DEPLOYMENT.md`)
+     `TULSA_MCP_TOKEN` and `TULSA_ADMIN_TOKEN` (see [`docs/DEPLOYMENT.md`](https://github.com/Fabrimat/Tulsa/blob/main/docs/DEPLOYMENT.md))
 
    Then start it with
    `node --env-file ~/.config/tulsa/env dist/cli/main.js serve`.

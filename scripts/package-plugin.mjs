@@ -5,7 +5,7 @@
 // GitHub release and pushes it to the `orca-plugin` branch (what `orca plugin install` reads).
 // Usage: node scripts/package-plugin.mjs <X.Y.Z | vX.Y.Z> <out-dir>
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 
 const [versionArg, outArg] = process.argv.slice(2)
 const version = (versionArg ?? '').replace(/^v/, '')
@@ -24,9 +24,13 @@ mkdirSync(out, { recursive: true })
 const skip = new Set(['.orca', 'node_modules', 'dist', '.gitignore'])
 for (const entry of readdirSync(src)) {
   if (skip.has(entry)) continue
-  cpSync(join(src, entry), join(out, entry), { recursive: true, filter: (p) => !p.split(/[\\/]/).some((part) => part === '.orca' || part === 'node_modules') })
+  cpSync(join(src, entry), join(out, entry), { recursive: true, filter: (p) => !relative(src, p).split(/[\\/]/).some((part) => part === '.orca' || part === 'node_modules') })
 }
 const manifestPath = join(out, 'orca-plugin.json')
+if (!existsSync(manifestPath)) {
+  console.error('orca-plugin.json was not copied')
+  process.exit(1)
+}
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
 manifest.version = version
 writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)

@@ -6,6 +6,7 @@ name: Plugin release
 # - the `orca-plugin` branch, with orca-plugin.json at its root, which is what
 #   `orca plugin install Fabrimat/Tulsa@orca-plugin` reads (Orca installs a repository's root only).
 # Run it by hand (workflow_dispatch) to build the zip as a workflow artifact without releasing.
+# Re-running an older tag would put that older version on the orca-plugin branch: re-run only the newest.
 
 on:
   push:
@@ -39,8 +40,9 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${VERSION#v}"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "Not a version: $VERSION" >&2; exit 1; fi
           node scripts/package-plugin.mjs "$VERSION" "$RUNNER_TEMP/tulsa-plugin"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           ZIP="tulsa-orca-plugin-v$VERSION.zip"
           (cd "$RUNNER_TEMP/tulsa-plugin" && zip -q -r -X "$RUNNER_TEMP/$ZIP" .)
           (cd "$RUNNER_TEMP" && sha256sum "$ZIP" > "$ZIP.sha256")
