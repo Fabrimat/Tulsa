@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildFfmpegArgs, buildLiveFfmpegArgs, cleanPath, listDshowAudioDevices, parseDshowDevices, Recorder, spawnFailure } from '../plugin/src/recorder.ts'
 import { buildScreenFfmpegArgs, ScreenCapture } from '../plugin/src/screen-capture.ts'
-import { defaultRunner, powershellArgs, POWERSHELL_UTF8, windowsWindows, WINDOW_LIST_SCRIPT } from '../plugin/src/window-finder.ts'
+import { powershellArgs, POWERSHELL_UTF8, windowsWindows, WINDOW_LIST_SCRIPT } from '../plugin/src/window-finder.ts'
 
 const FAKE = join(import.meta.dirname, 'fixtures', 'fake-ffmpeg-argv.mjs')
 const isWin = process.platform === 'win32'
@@ -34,7 +34,11 @@ vi.mock('node:child_process', async (importOriginal) => {
   }
 })
 // This file's own processes skip the mock.
-const { spawn: realSpawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process')
+const { spawn: realSpawn, execFile: realExecFile } = await vi.importActual<typeof import('node:child_process')>('node:child_process')
+const realRun = (cmd: string, args: string[]) =>
+  new Promise<string>((resolve, reject) =>
+    realExecFile(cmd, args, { timeout: 30_000, windowsHide: true }, (err, stdout) => (err ? reject(err) : resolve(String(stdout))))
+  )
 
 const MIC = 'Microphone Array (Synthetic Audio)'
 const SYSTEM = 'CABLE Output (VB-Audio Virtual Cable)'
@@ -128,11 +132,11 @@ describe('Windows helpers', () => {
 
 describe.runIf(isWin)('on a real Windows host', () => {
   it('Windows PowerShell runs and returns UTF-8', async () => {
-    expect(await defaultRunner('powershell.exe', powershellArgs('[string][char]0x2013 + [char]0x200B + [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture'))).toMatch(
+    expect(await realRun('powershell.exe', powershellArgs('[string][char]0x2013 + [char]0x200B + [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture'))).toMatch(
       /^–\u200b(X64|Arm64)\r?\n?$/
     )
     // The window list itself runs (a CI runner may have no windows with a title).
-    expect(Array.isArray(await windowsWindows())).toBe(true)
+    expect(Array.isArray(await windowsWindows(realRun))).toBe(true)
   })
 
   it('device names and window titles reach ffmpeg unchanged through Windows command-line quoting', async () => {
