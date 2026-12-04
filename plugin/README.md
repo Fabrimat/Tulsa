@@ -27,7 +27,7 @@ reads the file you pick (or records the meeting) and streams it to Tulsa on the 
 
 Review and decide surfaced proposals in your configured Orca bot, then use
 **Refresh approvals** in the meeting to see the recorded decision. See
-[`docs/MCP.md`](../docs/MCP.md).
+[`docs/MCP.md`](https://github.com/Fabrimat/Tulsa/blob/main/docs/MCP.md).
 
 ## Live copilot (Mode B)
 
@@ -290,6 +290,44 @@ The window finder asks PowerShell for each program's main window title. If
 Teams opens the call in a second window, and the panel doesn't name it, set
 **Meeting window title** or a **screen region** instead.
 
+## Install
+
+The plugin lives in `plugin/`, not at the repository root. A Git install
+reads only a repository's root, so `orca plugin install Fabrimat/Tulsa` and
+`.../tree/main/plugin` URLs don't work. Every release tag `vX.Y.Z` runs the
+**Plugin release** workflow, which offers two ways instead.
+
+**From a URL (the `orca-plugin` branch).** The workflow pushes the packaged
+plugin to the `orca-plugin` branch, with `orca-plugin.json` at its root and the
+version set to the tag:
+
+```sh
+orca plugin install Fabrimat/Tulsa@orca-plugin
+# the same, as a page URL:
+orca plugin install https://github.com/Fabrimat/Tulsa/tree/orca-plugin
+```
+
+This plugin runs code, so the first run stops with `approval_required` and
+lists what it asks for. Re-run with the `--approve <fingerprint>` it prints if
+the list matches [What it asks for](#what-it-asks-for).
+`orca plugin update` then follows the branch to the newest release.
+
+**From the release zip.** Each GitHub release has
+`tulsa-orca-plugin-vX.Y.Z.zip`, with `orca-plugin.json` at the root of the zip,
+and a `.sha256` file next to it. Orca does not install a zip directly:
+
+1. Download both files and check the hash:
+   - Windows: `Get-FileHash tulsa-orca-plugin-vX.Y.Z.zip`, then compare the
+     hash with the one in the `.sha256` file;
+   - Linux: `sha256sum -c tulsa-orca-plugin-vX.Y.Z.zip.sha256`.
+2. Unzip into a folder you keep, for example `C:\Tools\tulsa-plugin` or
+   `~/opt/tulsa-plugin`.
+3. Run `orca plugin install <that folder>`.
+
+To update, unzip the new release over the folder and install again.
+
+**From a clone.** Run `orca plugin install ./plugin`.
+
 ## What it asks for
 
 `orca plugin inspect ./plugin --json`:
@@ -306,13 +344,12 @@ Teams opens the call in a second window, and the panel doesn't name it, set
    values in `~/.config/tulsa/env`:
    - `TULSA_BIND=<tailnet-ip>:8787`
    - `TULSA_API_TOKEN=<openssl rand -hex 32>`, plus `TULSA_LIVE_TOKEN`,
-     `TULSA_MCP_TOKEN` and `TULSA_ADMIN_TOKEN` (see `../docs/DEPLOYMENT.md`)
+     `TULSA_MCP_TOKEN` and `TULSA_ADMIN_TOKEN` (see [`docs/DEPLOYMENT.md`](https://github.com/Fabrimat/Tulsa/blob/main/docs/DEPLOYMENT.md))
 
    Then start it with
    `node --env-file ~/.config/tulsa/env dist/cli/main.js serve`.
-2. On the laptop, install the plugin from this folder:
-   `orca plugin install ./plugin`. Orca shows what it asks for; approve it if
-   it matches the list above.
+2. On the laptop, install the plugin (see [Install](#install)). Orca shows
+   what it asks for; approve it if it matches the list above.
 3. Open the **Tulsa meetings** panel and enter the URL
    (for example, `https://tulsa.example.com`), the API token and the live token.
    If the live token is blank, the plugin uses the API token for both.

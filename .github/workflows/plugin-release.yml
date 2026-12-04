@@ -1,0 +1,88 @@
+name: Plugin release
+
+# When a version tag vX.Y.Z is pushed, package plugin/ as an installable Orca plugin:
+# - a zip attached to the GitHub release for that tag (a draft is created if there is none yet;
+#   publishing it stays a manual step);
+# - the `orca-plugin` branch, with orca-plugin.json at its root, which is what
+#   `orca plugin install Fabrimat/Tulsa@orca-plugin` reads (Orca installs a repository's root only).
+# Run it by hand (workflow_dispatch) to build the zip as a workflow artifact without releasing.
+# Re-running an older tag would put that older version on the orca-plugin branch: re-run only the newest.
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to stamp into the manifest (X.Y.Z). Builds an artifact only.
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-release
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Package plugin/
+        run: |
+          set -euo pipefail
+          VERSION="${VERSION#v}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "Not a version: $VERSION" >&2; exit 1; fi
+          node scripts/package-plugin.mjs "$VERSION" "$RUNNER_TEMP/tulsa-plugin"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          ZIP="tulsa-orca-plugin-v$VERSION.zip"
+          (cd "$RUNNER_TEMP/tulsa-plugin" && zip -q -r -X "$RUNNER_TEMP/$ZIP" .)
+          (cd "$RUNNER_TEMP" && sha256sum "$ZIP" > "$ZIP.sha256")
+          echo "ZIP=$ZIP" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tulsa-orca-plugin-v${{ env.VERSION }}
+          path: |
+            ${{ runner.temp }}/${{ env.ZIP }}
+            ${{ runner.temp }}/${{ env.ZIP }}.sha256
+      - name: Attach the zip to the release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes "Tulsa $TAG. Orca plugin: $ZIP (see plugin/README.md, Install)."
+          fi
+          gh release upload "$TAG" "$RUNNER_TEMP/$ZIP" "$RUNNER_TEMP/$ZIP.sha256" --clobber
+      - name: Update the orca-plugin branch
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/branch"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin orca-plugin >/dev/null; then
+            git fetch --depth 1 origin orca-plugin
+            git worktree add "$DIR" FETCH_HEAD
+            git -C "$DIR" checkout -B orca-plugin
+          else
+            git worktree add --detach "$DIR"
+            git -C "$DIR" checkout --orphan orca-plugin
+          fi
+          git -C "$DIR" rm -rqf --ignore-unmatch .
+          cp -a "$RUNNER_TEMP/tulsa-plugin/." "$DIR/"
+          git -C "$DIR" add -A
+          git -C "$DIR" commit -q --allow-empty -m "Tulsa Orca plugin $TAG" -m "Packaged from $GITHUB_SHA by the Plugin release workflow."
+          git -C "$DIR" push origin orca-plugin

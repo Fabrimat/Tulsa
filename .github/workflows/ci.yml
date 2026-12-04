@@ -20,6 +20,8 @@ jobs:
       - run: pnpm test
       - run: pnpm check:load
       - run: pnpm build
+      - name: Package the Orca plugin (as the release workflow does)
+        run: node scripts/package-plugin.mjs 0.0.0 "$RUNNER_TEMP/tulsa-plugin" && test -f "$RUNNER_TEMP/tulsa-plugin/orca-plugin.json"
 
   # The Orca plugin on Windows: x64 and native ARM64 (Windows on Arm laptops). Only the plugin's
   # own tests: the Tulsa server runs on Linux.
