@@ -7,8 +7,8 @@ import { slugify } from '../util/ids.ts'
 import { inlineSafe } from '../util/text.ts'
 
 /**
- * Distilled meeting note for central memory (the memory index reads the
- * same ~/memory folder). Summary, decisions and action items only: no transcript,
+ * Distilled Markdown note in the configured memory directory. It includes a
+ * summary, decisions and action items, with no transcript,
  * no biometric information, no processing details beyond provenance, and no
  * participation statistics (they stay in Tulsa only: the user, 2026-12-02).
  */

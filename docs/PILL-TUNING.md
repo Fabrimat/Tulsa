@@ -77,7 +77,7 @@ Effort `low` adds about 0.5 to 0.7 s at p95, with no gain in quality.
 | Client-scoping fixture | the right pill only, 0 forbidden hits (another client's note never surfaced) |
 | Spend | 0.0154 USD |
 
-Latency is measured from tulsa: from the trigger to the model's answer
+Latency is measured from the server: from the trigger to the model's answer
 (`latencyMs`), including the network round trip to OpenAI.
 
 ## Not verified yet

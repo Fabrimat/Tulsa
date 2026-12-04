@@ -3,7 +3,7 @@ import type { Pill } from './types.ts'
 import type { RoomVoice } from './room-roster.ts'
 
 /**
- * Laptop <-> server live protocol over one WebSocket per session.
+ * Client/server live protocol over one WebSocket per session.
  * - The first message must be `hello` (JSON) within 5 s; the token is never in the URL.
  * - Binary frames: 1 type byte + payload. 0x01 = audio (PCM s16le, 16 kHz, 2 channels: mic, system).
  *   With `layout: 'room'` in the hello, channel 0 is the one room microphone and channel 1 is

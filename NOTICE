@@ -1,0 +1,11 @@
+Tulsa
+Copyright 2026 Fabrizio La Rosa
+
+Tulsa integrates third-party software and optional models. See
+docs/THIRD_PARTY.md for the corresponding authors, licenses and notices.
+
+Gradle Wrapper
+The Android project includes Gradle Wrapper launcher scripts and a wrapper
+JAR from the Gradle project, licensed under the Apache License, Version 2.0.
+The launcher scripts retain their original copyright notices. The wrapper
+JAR includes its license at META-INF/LICENSE.

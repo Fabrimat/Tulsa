@@ -1,6 +1,6 @@
 # Tulsa
 
-Meeting intelligence for Orca, running on your own server (server). Tulsa does
+Meeting intelligence for Orca, running on your own server. Tulsa does
 two things:
 
 - **After a meeting (Mode A).** You upload a recording or import a
@@ -79,7 +79,7 @@ data only.
 ## Run it
 
 - **Thin clients:** see [server mode](docs/SERVER.md) and the [client API](docs/API.md).
-- **On tulsa:** see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). It covers the env file,
+- **Deployment:** see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). It covers the env file,
   systemd user units for the API and MCP, the face-analyzer image and limits.
 - **Configuration:** environment variables only. They are listed with comments
   in [`.env.example`](.env.example); the real file lives at
@@ -97,3 +97,7 @@ data only.
 
 Also see [docs/ROADMAP.md](docs/ROADMAP.md), and the code analysis with its
 open questions in [docs/ANALYSIS-2026-12.md](docs/ANALYSIS-2026-12.md).
+
+## License
+
+Tulsa is licensed under the [Apache License 2.0](LICENSE). Third-party software, SDKs and model weights have their own terms. See [NOTICE](NOTICE) and the [third-party license inventory](docs/THIRD_PARTY.md).

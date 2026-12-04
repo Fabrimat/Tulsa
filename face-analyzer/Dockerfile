@@ -1,4 +1,4 @@
-# Tulsa face analyzer. Built once on server; Tulsa runs it per uploaded video with
+# Tulsa face analyzer. Built once on the server; Tulsa runs it per uploaded video with
 # --network none, a read-only root filesystem and the video mounted read-only.
 FROM python:3.12-slim
 

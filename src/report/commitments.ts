@@ -26,7 +26,7 @@ const OPEN: ReadonlySet<ActionItemStatus> = new Set(['proposed', 'approved'])
 const MAX_UPDATES = 30
 const MAX_EVIDENCE_CHARS = 300
 
-// English, Italian and Dutch: the languages of the user's meetings. Checked before "done",
+// English, Italian and Dutch: the supported meeting languages. Checked before "done",
 // so "not done yet" is slipping.
 const SLIPPING = [
   /\bnot (yet|done|finished|ready)\b/i,

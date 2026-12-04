@@ -116,7 +116,7 @@ export class OrcaBotItemSink implements ActionItemSink {
       '--description',
       itemDescription(meeting, item),
       '--done-means',
-      'the user approved or rejected this action item, and Tulsa recorded the answer.',
+      'The user approved or rejected this action item, and Tulsa recorded the answer.',
       '--json'
     ])
     const id = parseItemId(added)

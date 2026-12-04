@@ -33,36 +33,35 @@ designed in [MODE-B.md](MODE-B.md).
 - An earlier transcription app (Deepgram plus Claude) is TypeScript/Node,
   so its patterns carry over.
 - Node 24 ships `node:sqlite`, so storage needs no native dependency. That
-  matters on both server and the laptop.
+  works on both the server and the laptop.
 - Tooling: pnpm, `tsc` (strict), ESLint (typescript-eslint strict), Vitest.
   `mise.toml` pins Node and pnpm, and CI runs the same versions through
   `jdx/mise-action`.
 
-Alternatives considered: Go, which MCP gateway uses, has no plugin story in Orca
+Alternatives considered: Go has no plugin story in Orca
 and a weaker LLM SDK. Python has the best ML ecosystem, but the ML here sits
 behind cloud APIs or small sidecars, so it doesn't need to own the service.
 
 ## Where things run
 
 ```
- Laptop (Orca desktop)                     server (headless, CPU)
+ Laptop (Orca desktop)                     Tulsa server (headless, CPU)
  ┌───────────────────────────┐            ┌──────────────────────────────────────┐
- │ Orca plugin "Tulsa"       │  HTTPS     │ tulsa service (Node)                 │
- │  - meetings panel         │  over      │  - HTTP API (token, loopback default)│
- │  - upload / record cmd    ├──Tailscale─►  - pipeline: ingest → report         │
+ │ Orca plugin "Tulsa"       │  HTTP(S)   │ tulsa service (Node)                 │
+ │  - meetings panel         │            │  - HTTP API (token, loopback default)│
+ │  - upload / record cmd    ├───────────►  - pipeline: ingest → report         │
  │  - capture (follow-up)    │            │  - SQLite + media dir (own storage)  │
  └───────────────────────────┘            │  - MCP server (stdio / HTTP)         │
                                           └──┬──────────┬──────────┬─────────────┘
                                              │          │          │
-                              cloud STT  ◄───┘          │          └──► ~/memory (memory index)
+                              cloud STT  ◄───┘          │          └──► ~/memory
                               Claude API ◄──────────────┘               orca bot item add
                               (only if the meeting allows cloud)
 ```
 
-- **Capture** happens on the laptop, never on server, which has no audio
-  devices. Mode A takes uploads first; recording from the laptop is a follow-up
-  slice.
-- **Processing** happens on tulsa. CPU-only work (import, matching small
+- **Capture** uses the laptop's audio devices. Mode A takes uploads first,
+  with laptop recording as a follow-up.
+- **Processing** happens on the server. CPU-only work (import, matching small
   embeddings, writing notes) runs locally. Heavy STT runs in the cloud, and only
   when the meeting has `cloudProcessing` on.
 
@@ -187,7 +186,7 @@ Implementations follow glue over platform. None of them is trained by us.
 - The real embedder is **sherpa-onnx** (`sherpa-onnx-node`, a prebuilt CPU
   addon, installed as an optional dependency). It runs a speaker-verification
   ONNX model chosen with `TULSA_VOICE_MODEL`, for example 3D-Speaker ERes2Net
-  (512 dimensions, about 40 MB). Embedding runs locally on server, so no
+  (512 dimensions, about 40 MB). Embedding runs locally on the server, so no
   biometric data goes to the cloud.
 - **Enroll** (`tulsa voice-enroll`, or `POST /meetings/:id/voiceprints/enroll`)
   is a human action: "speaker S2 in this meeting is Ada". It reads that
@@ -201,7 +200,7 @@ Implementations follow glue over platform. None of them is trained by us.
   matched labels in the transcript.
 - Templates from a different model are never compared.
 - Voice needs the audio as 16-bit PCM WAV, which the laptop recorder writes.
-  Other formats would need ffmpeg, which the server host doesn't have.
+  Other formats would need ffmpeg, which this path does not invoke.
 - Neither enroll nor identify is on MCP, so meeting text can't trigger them.
 
 **Face (implemented):**
@@ -215,7 +214,7 @@ Implementations follow glue over platform. None of them is trained by us.
   (`face_appearances`: who, which track, when, score). Embeddings of faces
   that match nobody are dropped after the call. Enroll analyzes the video
   again instead of keeping track embeddings around.
-- The real analyzer is the **face-analyzer container** on server (the user's
+- The real analyzer is the **face-analyzer container** on the server (the user's
   choice, 2026-11-30). It uses OpenCV Zoo models: YuNet detector (MIT) and
   SFace embeddings (Apache-2.0).
 - Tulsa starts it once per uploaded video with no network, a read-only root
@@ -225,13 +224,9 @@ Implementations follow glue over platform. None of them is trained by us.
 
 Both have fake implementations for tests, on synthetic tones and frames only.
 
-## Memory notes (memory index)
+## Memory notes
 
-The MCP gateway `memory index` namespace and the local `~/memory` folder are the
-same store: memory index indexes `~/memory`, and another memory client reads the same
-folder. Tulsa runs on server next to that folder, so it writes Markdown files
-straight into `TULSA_MEMORY_ROOT` (default `~/memory`). memory index picks them up
-through inotify, and Tulsa needs no MCP client for this.
+Tulsa writes Markdown notes directly into `TULSA_MEMORY_ROOT` (default `~/memory`).
 
 Scope is per client, by folder: `meetings/<client-tag>/<date>-<slug>.md`, with
 frontmatter carrying `client`, `project`, `meeting_id`, `source: tulsa` and
@@ -267,7 +262,7 @@ items; a dedicated Orca bot (for example `meetings`) pulls them:
    date, a link back to the meeting, and Approve and Reject quick replies. Then
    it records the item reference in Tulsa (`ActionItemSink` /
    `OrcaBotItemSink`, run in the bot's process).
-3. the user answers on the item. The bot relays the answer to Tulsa
+3. The user answers on the item. The bot relays the answer to Tulsa
    (`approve_action_item` / `reject_action_item`, with the single-use
    `approval_ref` that Tulsa issued once when the item was surfaced), and Tulsa
    records `approved` or `rejected`. At the terminal, `tulsa approve` and
@@ -286,15 +281,6 @@ a few writes that stay inside Tulsa: approval relay (with a single-use reference
 and person records. Notices, consent and template deletion are for a person (plugin or CLI). It runs over stdio for local agents and
 over stateless streamable HTTP for gateways. Details and setup are in
 [MCP.md](MCP.md).
-
-### Registering in MCP gateway (later, documentation only)
-
-Add Tulsa as one more upstream in MCP gateway's admin UI:
-- URL: `http://<tailnet-host>:8788/mcp` (see [MCP.md](MCP.md))
-- Auth mode: `static`, header `Authorization: Bearer <TULSA_API_TOKEN>`
-- Namespace: your choice, for example `tulsa` or alongside `memory index`
-
-Tulsa doesn't depend on MCP gateway and needs no changes to it.
 
 ## Orca plugin
 

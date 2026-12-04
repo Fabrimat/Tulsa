@@ -24,7 +24,7 @@ function checkFormat(f: { audioFormat: number; channels: number; sampleRate: num
 
 /**
  * Minimal reader for 16-bit PCM WAV, the format the laptop recorder writes. Other formats
- * would need ffmpeg, which server does not have on the host, so they are refused clearly.
+ * would need ffmpeg, which this path does not invoke, so they are refused clearly.
  */
 export function parseWav(buf: Buffer): PcmAudio {
   if (buf.length < 12 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') {

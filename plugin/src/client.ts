@@ -92,7 +92,7 @@ export const MAX_UPLOAD_BYTES = 2 * 1024 ** 3
 /**
  * F17: Tulsa speaks plain HTTP, so `http://` is allowed only to hosts where the network itself
  * protects the traffic: loopback, Tailscale addresses (100.64.0.0/10, fd7a:115c:a1e0::/48),
- * MagicDNS names (`*.ts.net`, or a bare name such as `server`). Anything else needs https.
+ * MagicDNS names (`*.ts.net`, or a bare name such as `tulsa`). Anything else needs https.
  */
 export function plainHttpAllowed(hostname: string): boolean {
   const h = hostname.replace(/^\[|\]$/g, '').toLowerCase()

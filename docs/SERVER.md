@@ -1,4 +1,4 @@
-# Tulsa server mode on server
+# Tulsa server mode
 
 The Rust listener keeps the HTTP API, WebSocket admission and routing, role
 authentication, SQLite access, and stateless MCP transport available on one
@@ -41,7 +41,7 @@ independent policy, ledger and report implementations on the two paths. Local
 batch STT still defaults to 60-second windows in server mode, with independent
 diarized labels across windows.
 
-## Memory on server
+## Memory benchmark
 
 The benchmark streams five seconds of synthetic room PCM at capture pace,
 uses local Whisper Small and the fake pill model, and runs an MCP tools/list
@@ -93,12 +93,13 @@ mise exec -- node scripts/server-bench.mjs rust ~/.cache/tulsa-models/sherpa-onn
 2. In the normal Tulsa checkout, install the pinned Node dependencies, run
    `mise exec -- pnpm build`, and build the release binary with the Cargo
    command above. Keep the existing data and memory roots and the four
-   distinct role tokens described in [server](DEPLOYMENT.md). The Rust listener
+   distinct role tokens described in [the deployment guide](DEPLOYMENT.md#tokens). The Rust listener
    runs Node 24 from PATH supplied by mise. `TULSA_NODE` can select an
    explicit Node binary.
 3. Disable the old units and copy
    [tulsa-server-rust.service](../packaging/systemd/tulsa-server-rust.service) to
-   `~/.config/systemd/user/`. Reload user units, then enable and start
+   `~/.config/systemd/user/`. Set `WorkingDirectory` to your checkout path if
+   it differs from `~/tulsa`. Reload user units, then enable and start
    `tulsa-server-rust.service`. Run only one Tulsa listener against the
    live media directory. Inspect `GET /health` for main-process RSS and
    `systemctl --user show tulsa-server-rust.service -p MemoryCurrent -p MemoryPeak`

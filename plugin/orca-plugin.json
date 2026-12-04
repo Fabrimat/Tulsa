@@ -45,10 +45,10 @@
       {
         "key": "url",
         "title": "Tulsa URL",
-        "description": "Base URL of the Tulsa HTTP API, e.g. http://tulsa:8787 over Tailscale. The API token is set in the panel and stored encrypted.",
+        "description": "Base URL of the Tulsa HTTP API, e.g. https://tulsa.example.com. The API token is set in the panel and stored encrypted.",
         "type": "string",
         "default": "",
-        "placeholder": "http://tulsa:8787"
+        "placeholder": "https://tulsa.example.com"
       },
       {
         "key": "ffmpegPath",

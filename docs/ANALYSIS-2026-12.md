@@ -91,7 +91,7 @@ Orca's test runtime, which only the desktop app ships.
 
 - **The README is stale.** It covers three switches (there are four), and
   doesn't cover Mode B, the CLI commands or how to run the service.
-- There is no single "run it on server" page (systemd user unit, env file,
+- There is no single "run it on the server" page (systemd user unit, env file,
   face-analyzer build).
 - `docs/ROADMAP.md` lags `docs/MODE-B.md`.
 
@@ -119,7 +119,7 @@ an account or a behaviour change that is his to make.
 | P6 | Live time bases: offset pills, screen and face times on reconnect; unique track labels per batch; count voice retries only when tried | F7, F10 | 2 | 1 | low |
 | P7 | Report live capture dying on the laptop (`onExit`), and test the plugin worker with a fake `orca` | F11, coverage | 2 | 2 | low |
 | P8 | Input validation: `limit` and other query numbers; timestamped `.txt` imports keep their timestamps | F15 | 1 | 1 | low |
-| P9 | README rewrite and a "run on server" guide (second batch) | Docs | 2 | 1 | none |
+| P9 | README rewrite and a "run on the server" guide (second batch) | Docs | 2 | 1 | none |
 
 ### Additions and new directions
 
@@ -139,7 +139,7 @@ an account or a behaviour change that is his to make.
 
   Recommendation: (b) for approvals and (a) for notices and consent.
   **Decided 2026-12-02: implemented as recommended.**
-- **F8, scoped tokens** (decided 2026-12-02: implemented, with a single-token migration path). Separate tokens for MCP (read), the API and live, plus an admin token for opt-out lifting. This changes how MCP gateway and the plugin are configured.
+- **F8, scoped tokens** (decided 2026-12-02: implemented, with a single-token migration path). Separate tokens for MCP (read), the API and live, plus an admin token for opt-out lifting. This changes how the MCP gateway and the plugin are configured.
 - **F9, window-accurate capture on Linux** (second batch: done with `-window_id`; still to test on his Xorg session). Use `x11grab -window_id` and re-locate the window every few seconds. It needs testing on his Xorg session, and pausing when the window is covered is a UX choice.
 - **F14, quotas** (second batch: the keys exist, all off by default; he picks the values). Disk quota per meeting and in total, and a concurrency limit for Docker and STT. The values are his.
 - **F16 and F17** (decided 2026-12-02: implemented with F8). A stricter token policy, and refusing plain `http` outside loopback and Tailscale. Both change configuration that already works.

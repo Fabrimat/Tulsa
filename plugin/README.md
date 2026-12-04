@@ -23,9 +23,9 @@ reloads the selected meeting using the service's current privacy rules.
 
 Panels have no network access, so all calls to Tulsa go through the plugin's
 worker. The worker runs on the computer with Orca's desktop app (your laptop),
-reads the file you pick (or records the meeting) and streams it to Tulsa on tulsa.
+reads the file you pick (or records the meeting) and streams it to Tulsa on the server.
 
-Review and decide surfaced proposals in the Orca `your-bot` bot, then use
+Review and decide surfaced proposals in your configured Orca bot, then use
 **Refresh approvals** in the meeting to see the recorded decision. See
 [`docs/MCP.md`](../docs/MCP.md).
 
@@ -203,9 +203,9 @@ recorded as notified.
 
 ## Set up
 
-1. On server, run the Tulsa API on the tailnet address with a token. Put both
+1. On the server, run the Tulsa API on the tailnet address with a token. Put both
    values in `~/.config/tulsa/env`:
-   - `TULSA_BIND=<tailnet-host>:8787`
+   - `TULSA_BIND=<tailnet-ip>:8787`
    - `TULSA_API_TOKEN=<openssl rand -hex 32>`, plus `TULSA_LIVE_TOKEN`,
      `TULSA_MCP_TOKEN` and `TULSA_ADMIN_TOKEN` (see `../docs/DEPLOYMENT.md`)
 
@@ -215,11 +215,11 @@ recorded as notified.
    `orca plugin install ./plugin`. Orca shows what it asks for; approve it if
    it matches the list above.
 3. Open the **Tulsa meetings** panel and enter the URL
-   (`http://tulsa:8787`), the API token and the live token. Without a live
-   token, the API token is used, as with a single-token Tulsa.
+   (for example, `https://tulsa.example.com`), the API token and the live token.
+   If the live token is blank, the plugin uses the API token for both.
 
    Plain `http://` is accepted only for loopback, Tailscale addresses and
-   MagicDNS names (`server`, `*.ts.net`); any other host needs `https://`.
+   MagicDNS names (`tulsa`, `*.ts.net`); any other host needs `https://`.
 
 ## Room microphone and room demo
 
@@ -257,6 +257,4 @@ No build step: Orca transpiles `src/*.ts(x)` when it loads them.
     on save and takes screenshots.
 - `orca plugin validate ./plugin --json` checks the manifest.
 
-The headless Orca server on server doesn't ship the plugin typings and test
-runtime. So `orca plugin types`, `test` and `check` only run on the desktop
-app.
+The Orca plugin commands `types`, `test` and `check` require the desktop app.

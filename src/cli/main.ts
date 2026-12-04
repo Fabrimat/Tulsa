@@ -314,7 +314,7 @@ async function main(argv: string[]): Promise<number> {
       }
       case 'approve':
       case 'reject': {
-        // F3: a person at the terminal on tulsa. Agents use the bot flow, with its single-use reference.
+        // F3: a person at the terminal on the server. Agents use the bot flow, with its single-use reference.
         const [itemId] = positionals
         if (!itemId) throw new Error(`usage: tulsa ${command} <action-item-id>`)
         const item = await app.report.decide(itemId, command === 'approve' ? 'approved' : 'rejected')

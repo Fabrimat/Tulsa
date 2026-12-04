@@ -5,8 +5,8 @@ The server lives in `src/mcp/` and has two transports:
 
 | Mode | Command | Use |
 | --- | --- | --- |
-| stdio | `node src/mcp/main.ts stdio` (or `pnpm mcp`), read-only; `stdio --write` for the configured Orca bot | Local agents on tulsa: Claude Code, Orca bots |
-| Streamable HTTP | `node src/mcp/main.ts http` | Gateways such as MCP gateway. Serves `POST /mcp` at `TULSA_MCP_BIND` (default `127.0.0.1:8788`; loopback or Tailscale only), stateless, with a bearer token always required. `TULSA_MCP_TOKEN` gets the **read** tools only, without `ask_meetings`; `TULSA_ADMIN_TOKEN` gets everything |
+| stdio | `node src/mcp/main.ts stdio` (or `pnpm mcp`), read-only; `stdio --write` for the configured Orca bot | Local agents on the server: Claude Code, Orca bots |
+| Streamable HTTP | `node src/mcp/main.ts http` | MCP gateways. Serves `POST /mcp` at `TULSA_MCP_BIND` (default `127.0.0.1:8788`; loopback or Tailscale only), stateless, with a bearer token always required. `TULSA_MCP_TOKEN` gets the **read** tools only, without `ask_meetings`; `TULSA_ADMIN_TOKEN` gets everything |
 
 Both read the same environment as the service (see `.env.example`). Keep the
 real file at `~/.config/tulsa/env` and start with `node --env-file ~/.config/tulsa/env ...`.
@@ -68,7 +68,7 @@ Orca accepts bot item writes only from the bot's own chat. So a dedicated bot
    The reference works once, for that item only. Tulsa rewrites the meeting's
    memory note so it shows the new status.
 5. Approved items stay in Tulsa. Sending one to ClickUp or to an agent is a
-   separate step, which the user asks for explicitly.
+   separate step, which the user requests explicitly.
 
 Why the reference (F3, the user's decision of 2026-12-02): before, any MCP
 client could set a bot item reference itself and then approve. Now an agent
@@ -78,39 +78,36 @@ bot is the only relay of the user's answer, and on the HTTP gateway the write
 tools stay off. Recording notices and consent answers is no longer possible
 over MCP at all: a person does it in the plugin or the CLI.
 
-Giving the bot the Tulsa MCP server (stdio, on server):
+Run the following from the Tulsa checkout after building. Replace
+`your-bot` with the name of the Orca bot.
 
 ```sh
 orca bot tools add --bot your-bot --name tulsa \
-  "node --env-file $HOME/.config/tulsa/env $HOME/tulsa/src/mcp/main.ts stdio --write"
+  "node --env-file \"$HOME/.config/tulsa/env\" \"$PWD/dist/mcp/main.js\" stdio --write"
 ```
 
 ## Claude Code (local)
 
 ```sh
-claude mcp add tulsa -- node --env-file ~/.config/tulsa/env ~/tulsa/src/mcp/main.ts stdio
+claude mcp add tulsa -- node --env-file ~/.config/tulsa/env "$PWD/dist/mcp/main.js" stdio
 ```
 
-## Registering in MCP gateway (later)
+## Registering with an MCP gateway
 
-Tulsa does not depend on MCP gateway, and nothing in MCP gateway needs to change.
-When the user wants Tulsa behind the gateway, he follows these steps:
-
-1. Run the HTTP transport on server, bound to the tailnet address or behind a
+1. Run the HTTP transport on the server, bound to the tailnet address or behind a
    local reverse proxy:
-   `TULSA_MCP_BIND=<tailnet-host>:8788 node --env-file ~/.config/tulsa/env src/mcp/main.ts http`.
+   `node --env-file ~/.config/tulsa/env src/mcp/main.ts http`, with `TULSA_MCP_BIND` set in the env file.
    A systemd user unit is the natural home for it.
-2. In the MCP gateway admin UI, add an upstream server:
-   - URL: `http://<tailnet-host>:8788/mcp`
+2. In the gateway configuration, add an upstream server:
+   - URL: the Tulsa MCP endpoint, for example `http://tulsa:8788/mcp`.
    - Auth mode: `static`, header `Authorization: Bearer <TULSA_MCP_TOKEN>`.
-     MCP gateway stores it encrypted.
    - Namespace: e.g. `tulsa`, or add it to an existing namespace.
    - With the MCP token, Tulsa is read-only through the gateway, and
      `ask_meetings` is not offered, so the gateway can't trigger cloud calls.
 3. Check the upstream's health in the admin UI, then list tools through the
    namespace endpoint.
 
-Rotate `TULSA_MCP_TOKEN` in `~/.config/tulsa/env` and in MCP gateway together.
+Rotate `TULSA_MCP_TOKEN` in `~/.config/tulsa/env` and in the gateway together.
 
 A legacy setup with only `TULSA_API_TOKEN` behaves as before: that one token
 is read-only over HTTP, and gets write tools and `ask_meetings` only with

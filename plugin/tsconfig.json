@@ -1,5 +1,5 @@
 {
-  "//": "Same options as the .orca/types/tsconfig.json that `orca plugin types` writes, inlined so tools that read this file still work where .orca/ was never generated (CI, server).",
+  "//": "Same options as the .orca/types/tsconfig.json that `orca plugin types` writes, inlined so tools that read this file still work where .orca/ was never generated (for example, in CI).",
   "compilerOptions": {
     "strict": true,
     "noEmit": true,
