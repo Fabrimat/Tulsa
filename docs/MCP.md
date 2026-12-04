@@ -82,13 +82,13 @@ Giving the bot the Tulsa MCP server (stdio, on server):
 
 ```sh
 orca bot tools add --bot your-bot --name tulsa \
-  "node --env-file $HOME/.config/tulsa/env $HOME/tulsa/src/mcp/main.ts stdio --write"
+  "$HOME/.local/bin/mise exec -C $HOME/tulsa -- node --env-file $HOME/.config/tulsa/env dist/mcp/main.js stdio --write"
 ```
 
 ## Claude Code (local)
 
 ```sh
-claude mcp add tulsa -- node --env-file ~/.config/tulsa/env ~/tulsa/src/mcp/main.ts stdio
+claude mcp add tulsa -- ~/.local/bin/mise exec -C ~/tulsa -- node --env-file ~/.config/tulsa/env dist/mcp/main.js stdio
 ```
 
 ## Registering in MCP gateway (later)
