@@ -139,7 +139,8 @@ describe.runIf(isWin)('on a real Windows host', () => {
     )
     // The window list itself runs (a CI runner may have no windows with a title).
     expect(Array.isArray(await windowsWindows(realRun))).toBe(true)
-  })
+    // A cold Windows PowerShell start takes several seconds on a CI runner.
+  }, 60_000)
 
   it('device names and window titles reach ffmpeg unchanged through Windows command-line quoting', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'tulsa-win-'))
