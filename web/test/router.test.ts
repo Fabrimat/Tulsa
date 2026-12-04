@@ -8,6 +8,8 @@ describe('router', () => {
     expect(parseRoute('#/new')).toEqual({ name: 'new' })
     expect(parseRoute('#/m/abc-123')).toEqual({ name: 'meeting', id: 'abc-123' })
     expect(parseRoute('#/m/abc-123/room')).toEqual({ name: 'room', id: 'abc-123' })
+    expect(parseRoute('#/m/abc-123/room/demo/8')).toEqual({ name: 'room', id: 'abc-123', demo: 8 })
+    expect(parseRoute('#/m/abc-123/room/demo/x')).toEqual({ name: 'list' })
   })
 
   it('falls back to the list for anything else, including odd ids', () => {

@@ -3,7 +3,7 @@ export type Route =
   | { name: 'list' }
   | { name: 'new' }
   | { name: 'meeting'; id: string }
-  | { name: 'room'; id: string }
+  | { name: 'room'; id: string; demo?: number }
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/
 
@@ -14,6 +14,8 @@ export function parseRoute(hash: string): Route {
   if (parts[0] === 'm' && id && ID.test(id)) {
     if (parts.length === 2) return { name: 'meeting', id }
     if (parts.length === 3 && parts[2] === 'room') return { name: 'room', id }
+    // Synthetic roster for previews and screenshots: no network, no token.
+    if (parts.length === 5 && parts[2] === 'room' && parts[3] === 'demo' && /^\d{1,2}$/.test(parts[4] ?? '')) return { name: 'room', id, demo: Number(parts[4]) }
   }
   return { name: 'list' }
 }
@@ -22,7 +24,7 @@ export function routeHref(route: Route): string {
   switch (route.name) {
     case 'new': return '#/new'
     case 'meeting': return `#/m/${route.id}`
-    case 'room': return `#/m/${route.id}/room`
+    case 'room': return route.demo ? `#/m/${route.id}/room/demo/${route.demo}` : `#/m/${route.id}/room`
     default: return '#/'
   }
 }

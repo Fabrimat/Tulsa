@@ -83,7 +83,7 @@ async function watch(page: Page) {
 async function shots(page: Page, name: string) {
   mkdirSync(SHOTS, { recursive: true })
   for (const scheme of ['light', 'dark'] as const) {
-    await page.emulateMedia({ colorScheme: scheme })
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' })
     await expect(page.locator('html')).toHaveClass(scheme === 'light' ? /light/ : /^(?!.*light).*$/)
     await page.screenshot({ path: join(SHOTS, `${name}-${scheme}.png`), fullPage: true })
   }
@@ -175,10 +175,11 @@ test('main flows: sign in, list, create, upload, detail, approve, sign out', asy
   await expect(page.getByRole('heading', { name: 'Synthetic planning sync' })).toBeVisible()
   await expect(page.getByText('Approvals unlocked')).toHaveCount(0)
 
-  // Room entry reaches the room view with the live token.
+  // Room entry reaches the room view with the live token; the observer socket is answered by a stub.
+  await page.routeWebSocket(/\/live$/, (ws) => ws.onMessage(() => ws.send(JSON.stringify({ type: 'error', message: 'no active room' }))))
   await page.getByRole('button', { name: 'Open live room' }).click()
-  await expect(page.getByText('Live room').first()).toBeVisible()
-  await shots(page, '08-room-placeholder')
+  await expect(page.getByRole('region', { name: 'Live room' })).toBeVisible()
+  await shots(page, '08-room')
 
   // Sign out clears every token.
   await page.getByRole('button', { name: 'Sign out and forget tokens' }).click()

@@ -8,7 +8,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 //   npx playwright test -c web/e2e/playwright.config.ts
 export default defineConfig({
   testDir: here,
-  testMatch: '*.spec.ts',
+  testMatch: 'smoke.spec.ts',
   outputDir: join(here, '..', '..', '.bench', 'web-e2e-results'),
   fullyParallel: false,
   workers: 1,

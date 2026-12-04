@@ -498,6 +498,8 @@ export function mountRoom(container: HTMLElement, options: RoomViewOptions): { d
     // The recorder socket now carries the roster; the observer would only duplicate it.
     observer?.stop()
     observeState = { kind: 'idle' }
+    // An earlier observer failure ("no active room") is stale once our own recording is up.
+    model.error = ''
     model.ended = false
     recording = 'recording'
     recordingStart = performance.now()

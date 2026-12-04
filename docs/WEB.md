@@ -21,48 +21,91 @@ mise exec -- pnpm install
 mise exec -- pnpm build:web   # also part of `pnpm build`
 ```
 
-`web/build.mjs` bundles `app.js`, `sw.js` and, once the live room lands,
-`pcm-worklet.js`; generates `--orbit-*` theme variables from
+`web/build.mjs` bundles `app.js`, `sw.js` and
+`pcm-worklet.js` (the microphone AudioWorklet); concatenates `live/room.css`; generates `--orbit-*` theme variables from
 `plugin/src/score.ts` into `app.css`; and copies `web/public/` (page,
 manifest, icons). The icons come from `node web/scripts/make-icons.mjs` and
 are committed.
 
 ## Enable it on the server
 
+Only the Rust listener serves the client (the Node `serve-server` has the same
+API but no `/app/`). It reads `TULSA_WEB_DIR` (default `web/dist`, relative to
+its working directory) once at startup and serves the flat files under
+`/app/` without a token and outside the failed-login throttle; `/app`
+redirects there. Rebuild the app, then restart the listener to pick up
+changes. Responses carry a strict CSP (`'self'` only, no inline scripts or
+styles), a Permissions-Policy that allows only the microphone, and
+`Cache-Control: no-cache`. There are no CORS headers, so the page must be
+served from the same origin as the API. The details, limits and the full
+variable list are in [server mode](SERVER.md#browser-client).
+
 | Variable | Purpose |
 | --- | --- |
-| `TULSA_WEB_DIR` | Directory with the built app. Defaults to `web/dist`. |
-| `TULSA_APP_ORIGINS` | Extra browser origins allowed to use the API and `/live`, for example the HTTPS origin of a proxy. |
-| `TULSA_TRUST_PROXY` | Set to `1` behind a local reverse proxy so the real client address is used for the failed-login throttle. |
-
-Then open `/app/` on the server address.
+| `TULSA_WEB_DIR` | Flat directory served under `/app/`. |
+| `TULSA_APP_ORIGINS` | Comma-separated browser origins allowed to open `/live`, for example `https://tulsa-host.example-tailnet.ts.net`. The browser's `Origin` must equal one entry exactly or the upgrade gets 403. Without it the live room cannot connect. |
+| `TULSA_TRUST_PROXY` | `1` makes the failed-login throttle use the rightmost `X-Forwarded-For` address, for connections from a loopback proxy only. |
+| `TULSA_BIND` | One or more comma-separated `host:port` entries (loopback or Tailscale), for example `100.64.0.10:8787,127.0.0.1:8787`. |
 
 ## HTTPS
 
-Browsers only install a PWA and register its service worker from a secure
-origin (HTTPS, or `localhost`). Two options, with placeholders:
+Microphone capture (`getUserMedia`), the service worker and installation need
+a secure context: HTTPS, or `http://localhost` / `http://127.0.0.1` on the
+same machine. Over plain `http://<tailnet-ip>:8787` the app loads and the
+meetings screens work, but recording and installing do not. Two ways to get
+HTTPS, with placeholders:
 
-- **Tailscale Serve.** Bind the server to its Tailscale address and to
-  loopback (a multi-address `TULSA_BIND`), set `TULSA_TRUST_PROXY=1`, and
-  proxy HTTPS to the loopback listener:
+- **Tailscale Serve.** Serve proxies only to `http://127.0.0.1`, so bind the
+  server to the tailnet address and to loopback, keep the tailnet entry for
+  native clients, and list the HTTPS origin the browser shows:
 
   ```sh
+  TULSA_BIND=100.64.0.10:8787,127.0.0.1:8787
+  TULSA_APP_ORIGINS=https://tulsa-host.example-tailnet.ts.net
+  TULSA_TRUST_PROXY=1   # only if the proxy appends X-Forwarded-For
   tailscale serve --bg --https=443 http://127.0.0.1:8787
   ```
 
-  The app is then at `https://tulsa-host.example-tailnet.ts.net/app/`. Add that
-  origin to `TULSA_APP_ORIGINS`. The tailnet address `100.64.0.10:8787` keeps
-  working for plugin and mobile clients.
-- **Any reverse proxy with TLS**, forwarding to the server and passing
-  WebSocket upgrades for `/live`. Use your own host name,
-  for example `https://tulsa.example.org/app/`.
+  The app is then at `https://tulsa-host.example-tailnet.ts.net/app/`. Tailscale's
+  documentation does not say whether Serve sets `X-Forwarded-For` or passes
+  WebSocket upgrades: check that `/live` connects before relying on it.
+  Without `TULSA_TRUST_PROXY=1` every proxied browser shares the `127.0.0.1`
+  throttle entry.
+- **Any reverse proxy with TLS**, forwarding to a loopback bind and passing
+  WebSocket upgrades for `/live`, for example `https://tulsa.example.org/app/`.
+  Put that origin in `TULSA_APP_ORIGINS`.
 
-## Install on Windows (Edge or Chrome)
+## Install on Windows (Edge or Chrome, including Windows on ARM)
 
-Open the HTTPS URL, sign in, then use the install icon in the address bar, or
-the browser menu: Apps > Install this site as an app (Edge) or Cast, save and
-share > Install page as app (Chrome). The app opens in its own window, scoped
-to `/app/`.
+Open the HTTPS URL in Edge or Chrome and sign in. In Edge use the install
+icon in the address bar or Settings and more > Apps > Install this site as an
+app. In Chrome use the install icon in the address bar or the menu >
+Cast, save and share > Install page as app. The app opens in its own window
+scoped to `/app/` and appears in the Start menu. Both browsers run natively on
+Windows on ARM; nothing in the client is architecture specific. When the
+browser asks for microphone access on first recording, allow it for the site.
+
+## Live room and browser recording
+
+Meeting detail opens the room (it needs a live token entered at sign in). The
+room shows the privacy-filtered roster as Orbit tiles: talk share rings,
+confidence, who is speaking, sorting, and a denser grid for large rooms.
+**Record** captures the chosen microphone, streams 16 kHz audio to `/live` as
+a room recording (mono in the left channel) and waits for the server's
+`ready` before it shows Recording; **Stop** finalizes and waits for the end
+event. Notes:
+
+- **Browser recording captures only the microphone** of the device running the
+  browser. System audio (the other side of a call) needs the Orca plugin.
+- A meeting accepts one recorder at a time; other browsers observe.
+- The WebSocket URL has no query string and the token goes in the first
+  message, never the URL. The browser's `Origin` must be in
+  `TULSA_APP_ORIGINS`.
+- Approve and reject need the admin token (memory only) and call
+  `POST /meetings/{id}/action-items/{itemId}/approve` or `/reject`; 403, 404
+  and 409 are explained in the UI.
+- `#/m/<id>/room/demo/<n>` shows a synthetic roster of `n` voices (no network,
+  no recording), used for screenshots.
 
 ## Tokens and sign out
 
@@ -96,12 +139,23 @@ next reload.
 
 ```sh
 mise exec -- pnpm check            # typecheck, lint and unit tests, including web/test
-mise exec -- pnpm build:web
-pnpm test:e2e
+mise exec -- pnpm build            # also builds web/dist
+pnpm test:e2e                      # mocked API, see below
 ```
 
-The Playwright smoke test serves `web/dist` with a strict CSP, mocks the API
-with synthetic data, asserts zero CSP violations and console errors, and
-writes light and dark screenshots to `.bench/web-screens/`. It needs a Chromium
-that Playwright can launch (`npx playwright install chromium`, or a container
-image that ships one).
+Two Playwright suites (both need a Chromium Playwright can launch: `npx
+playwright install chromium`, or a container image that ships one). Both
+assert zero CSP violations and console errors and write light and dark
+screenshots to `.bench/web-screens/`.
+
+- `web/e2e/smoke.spec.ts` serves `web/dist` with a strict CSP and mocks the
+  API with synthetic data (`pnpm test:e2e`).
+- `web/e2e/real.spec.ts` runs against the real Rust release binary. Build it
+  (`cargo build --release --locked --manifest-path server-rust/Cargo.toml`) and
+  `pnpm build`, start `node web/e2e/real-server.mjs` (loopback, throwaway data
+  directory, synthetic tokens from `web/e2e/real-env.json`, a loopback speech
+  double like `scripts/server-contract.mjs`, seeded synthetic meetings), then
+  run `npx playwright test -c web/e2e/playwright.real.config.ts`. It signs in,
+  creates a meeting, approves and rejects seeded proposals, and records in the
+  room with Chromium's fake microphone. Restart the server between runs: the
+  seeded proposals are decided once.

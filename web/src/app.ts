@@ -108,7 +108,7 @@ export function createApp(root: HTMLElement, deps: AppDeps): { destroy(): void }
     switch (route.name) {
       case 'new': view = mountCreate(main, ctx); break
       case 'meeting': view = mountDetail(main, ctx, route.id); break
-      case 'room': view = mountRoomView(main, ctx, route.id); break
+      case 'room': view = mountRoomView(main, ctx, route.id, route.demo); break
       default: view = mountList(main, ctx)
     }
     // Keyboard and screen reader users land on the new screen, not on whatever was removed.

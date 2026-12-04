@@ -4,7 +4,7 @@ import { openRoom } from '../room-entry.ts'
 import { busy, callout, errorCallout, iconButton, textButton, type AppContext, type View } from '../ui.ts'
 
 /** Hosts the live room. The live token is read from the session at mount time and never stored here. */
-export function mountRoomView(container: HTMLElement, ctx: AppContext, id: string): View {
+export function mountRoomView(container: HTMLElement, ctx: AppContext, id: string, demo?: number): View {
   let alive = true
   let room: { destroy(): void } | null = null
   const stage = h('div', { class: 'room-stage' })
@@ -12,7 +12,7 @@ export function mountRoomView(container: HTMLElement, ctx: AppContext, id: strin
   replace(container, h('div', { class: 'stack gap-md' }, h('h1', { class: 'sr-only' }, 'Live room'), h('div', { class: 'row gap-xs' }, iconButton('collapse', 'Back to meeting', back)), stage))
 
   const live = ctx.session.live()
-  if (!live) {
+  if (!live && !demo) {
     replace(stage, callout('warning', 'No live token', 'Sign out and sign in again with a live token to use the room.'), textButton('collapse', 'Back to meeting', back))
     return { destroy() {} }
   }
@@ -21,7 +21,7 @@ export function mountRoomView(container: HTMLElement, ctx: AppContext, id: strin
     (detail) => {
       if (!alive) return
       replace(stage)
-      room = openRoom(stage, { meetingId: id, meetingTitle: detail.meeting.title, liveToken: ctx.session.live() ?? live, onExit: back })
+      room = openRoom(stage, { meetingId: id, meetingTitle: detail.meeting.title, liveToken: ctx.session.live() ?? live ?? '', onExit: back, ...(demo ? { demo: { voices: demo } } : {}) })
     },
     (err: unknown) => {
       if (!alive) return

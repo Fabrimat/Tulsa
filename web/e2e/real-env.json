@@ -1,0 +1,9 @@
+{
+  "port": 48787,
+  "tokens": {
+    "api": "6e2c562cd1ff3cac5de1f5422c704fbea30c62ac9939191cf3293ec03d045def",
+    "live": "afab0fa1702332df0e587f6c1ad4bff7a16343aaa41c7869aa5412f991b940b6",
+    "mcp": "d882525a9ab92f6aac71b53a3b6e71ea05f94d305b22438222666c1bf9b2b61f",
+    "admin": "97c07254a822821d35cce4abce0f57e77745fd7e6c335b75d106ad2dd56a40d8"
+  }
+}
