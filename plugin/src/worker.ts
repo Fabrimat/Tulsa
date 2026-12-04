@@ -1,5 +1,6 @@
 // The plugin's worker: the only part that talks to Tulsa (panels have no network). It runs on the
 // computer with Orca's desktop app, so uploads read local files and stream them to Tulsa.
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -11,14 +12,19 @@ import { LiveCapture, LiveConnection, type LiveServerMessage } from './live-clie
 import { buildScreenFfmpegArgs, parseRegion, ScreenCapture, type ScreenTarget } from './screen-capture'
 import { findMeetingWindow, MEETING_APPS, type MeetingApp } from './window-finder'
 import type { LiveStatus } from './protocol'
+import { captureStatusBar } from './capture-status-bar'
 
 const recorder = new Recorder()
+const pendingRecordings = new Map<string, Awaited<ReturnType<Recorder['stop']>>>()
+const uploadingRecordings = new Set<string>()
+let stoppingRecording = false
 const capture = new LiveCapture()
 const screen = new ScreenCapture()
 let lastWatched = ''
 const faceFrames = new ScreenCapture(undefined, 9000)
 let live: { conn: LiveConnection; meetingId: string; startedAt: number } | null = null
-let liveState: LiveStatus = { live: false, pills: [], lines: [] }
+let liveState: LiveStatus = { live: false, pills: [] }
+let statusBarUpdate = Promise.resolve()
 
 function platform(): Platform {
   return process.platform === 'darwin' || process.platform === 'win32' ? process.platform : 'linux'
@@ -29,18 +35,16 @@ function platform(): Platform {
  * this worker resident. Orca stops a worker after 5 idle minutes otherwise, which would kill a
  * long, quiet recording (deactivate() stops ffmpeg).
  */
-async function showRecording(orca: OrcaWorkerApi, recording: boolean): Promise<void> {
-  try {
-    await orca.host.call('statusBar.update', {
-      id: 'tulsa',
-      text: recording ? 'Tulsa: recording' : 'Tulsa',
-      icon: recording ? 'activity' : 'calendar',
-      tone: recording ? 'danger' : 'neutral',
-      tooltip: recording ? 'Tulsa is recording this meeting (mic and system audio)' : 'Tulsa: status'
-    })
-  } catch {
-    // The status bar is a nicety; recording works without it.
-  }
+function updateStatusBar(orca: OrcaWorkerApi): Promise<void> {
+  // Apply newer privacy state after any older host call still in flight.
+  statusBarUpdate = statusBarUpdate.then(async () => {
+    try {
+      await orca.host.call('statusBar.update', captureStatusBar(liveState, recorder.state?.mode))
+    } catch {
+      // Capture also works on hosts without a status bar.
+    }
+  })
+  return statusBarUpdate
 }
 
 /** The meeting window (Windows) or region (macOS/Linux) from settings; never the whole desktop. */
@@ -113,7 +117,9 @@ async function devicesFor(
 
 function recordingStatus(): RecordingStatus {
   const s = recorder.state
-  return s ? { recording: true, meetingId: s.meetingId, startedAt: s.startedAt } : { recording: false }
+  const recoveries = [...pendingRecordings.values()].map(({ meetingId, path }) => ({ meetingId, path }))
+  const active = s ? { recording: true, meetingId: s.meetingId, startedAt: s.startedAt, mode: s.mode } : { recording: false }
+  return recoveries.length ? { ...active, recoveries } : active
 }
 
 const TOKEN = 'apiToken'
@@ -250,13 +256,45 @@ export default function activate(orca: OrcaWorkerApi): void {
     guard(async ({ displayName }) => ({ id: (await (await client(orca)).addPerson(displayName.trim())).id }))
   )
 
+  const pushLive = (patch: Partial<LiveStatus>) => {
+    liveState = { ...liveState, ...patch }
+    orca.panels.post('live.changed', liveState)
+  }
+
+  let latestPrivacyChange: string = randomUUID()
+  orca.panels.handle('privacy.status', async () => ({ revision: latestPrivacyChange }))
+  let pendingRoomPrivacy: string | undefined
+
+  function invalidateLivePrivacy(revision: string): void {
+    const room = liveState.mode === 'room'
+    pendingRoomPrivacy = room ? revision : undefined
+    pushLive({ pills: [], pillPrivacy: room ? undefined : 'paused', roomVoices: undefined })
+    // Only a snapshot produced in response to this fence can reopen the display.
+    if (room) live?.conn.send({ type: 'room-privacy-sync', revision })
+  }
+
   orca.panels.handle(
     'notice.record',
     guard(async ({ meetingId, personId, notified, consent }) => {
       const c = await client(orca)
       if (notified) await c.recordNotified(meetingId, personId, notified)
-      if (consent) await c.recordConsent(meetingId, personId, consent)
-      return { ok: true as const }
+      if (consent !== 'refused' && consent !== 'withdrawn') {
+        if (consent) await c.recordConsent(meetingId, personId, consent)
+        return { ok: true as const }
+      }
+      const revision = randomUUID()
+      try {
+        await c.recordConsent(meetingId, personId, consent)
+      } finally {
+        // A lost HTTP response can follow a committed withdrawal.
+        latestPrivacyChange = revision
+        orca.panels.post('privacy.changed', { revision })
+        if (liveState.live) {
+          invalidateLivePrivacy(revision)
+          await updateStatusBar(orca)
+        }
+      }
+      return { ok: true as const, privacyRevision: revision }
     })
   )
 
@@ -290,6 +328,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     'recording.start',
     guard(async ({ meetingId, mode }) => {
       if (live) throw codeError('busy', 'Stop the live session first')
+      if (pendingRecordings.has(meetingId)) throw codeError('busy', 'Retry the saved recording first')
       // Fail before recording if Tulsa or the meeting is not there.
       await (await client(orca)).getMeeting(meetingId)
       const defaults = defaultDevices(platform())
@@ -312,50 +351,81 @@ export default function activate(orca: OrcaWorkerApi): void {
         await rm(dir, { recursive: true, force: true })
         throw err
       }
-      await showRecording(orca, true)
+      await updateStatusBar(orca)
       orca.log(`recording started for ${meetingId}`)
       return recordingStatus()
     })
   )
 
-  orca.panels.handle(
-    'recording.stop',
-    guard(async () => {
-      const done = await recorder.stop()
-      await showRecording(orca, false)
-      // Upload first; delete the local copy only once Tulsa has it. On failure the file stays
-      // in the temp folder and the error names it, so nothing is lost.
+  async function uploadRecording(meetingId: string) {
+    const done = pendingRecordings.get(meetingId)
+    if (!done) throw codeError('invalid', 'No saved recording for this meeting')
+    if (uploadingRecordings.has(meetingId)) throw codeError('busy', 'This recording is already uploading')
+    uploadingRecordings.add(meetingId)
+    try {
       let result
       try {
-        result = await (await client(orca)).upload(done.meetingId, done.path, { layout: done.mode === 'room' ? 'room' : 'mic-system' })
+        result = await (await client(orca)).upload(meetingId, done.path, { layout: done.mode === 'room' ? 'room' : 'mic-system' })
       } catch (err) {
         throw codeError('upload_failed', `${toPanelError(err).message}. The recording is kept at ${done.path}`)
       }
-      await rm(dirname(done.path), { recursive: true, force: true })
-      orca.panels.post('meetings.changed', { id: done.meetingId })
+      pendingRecordings.delete(meetingId)
+      await rm(dirname(done.path), { recursive: true, force: true }).catch(() => undefined)
+      orca.panels.post('meetings.changed', { id: meetingId })
       return { ...result, bytes: done.bytes }
+    } finally {
+      uploadingRecordings.delete(meetingId)
+    }
+  }
+
+  orca.panels.handle(
+    'recording.stop',
+    guard(async () => {
+      if (stoppingRecording) throw codeError('busy', 'A recording is already stopping')
+      stoppingRecording = true
+      let done
+      try {
+        done = await recorder.stop()
+        pendingRecordings.set(done.meetingId, done)
+      } finally {
+        stoppingRecording = false
+      }
+      await updateStatusBar(orca)
+      return uploadRecording(done.meetingId)
     })
   )
 
-  const pushLive = (patch: Partial<LiveStatus>) => {
-    liveState = { ...liveState, ...patch }
-    orca.panels.post('live.changed', liveState)
-  }
+  orca.panels.handle('recording.retry', guard(async ({ meetingId }) => uploadRecording(meetingId)))
 
   const onLiveMessage = async (m: LiveServerMessage) => {
-    if (m.type === 'pill') {
+    if (m.type === 'ready' && liveState.mode === 'laptop' && liveState.pillPrivacy !== 'paused') {
+      pushLive({ pillPrivacy: m.pillPrivacy ?? 'unverified' })
+    } else if (m.type === 'pills-paused' && liveState.mode === 'laptop') {
+      pushLive({ pills: [], pillPrivacy: 'paused' })
+      await updateStatusBar(orca)
+    } else if (m.type === 'pill' && liveState.mode === 'laptop' && liveState.pillPrivacy === 'allowed') {
       pushLive({ pills: [...liveState.pills, m.pill].slice(-20) })
-      const short = m.pill.text.length > 60 ? `${m.pill.text.slice(0, 57)}...` : m.pill.text
-      try {
-        await orca.host.call('statusBar.update', { id: 'tulsa', text: `Tulsa: ${short}`, icon: 'lightbulb', tone: 'accent', tooltip: m.pill.why || m.pill.text })
-      } catch {
-        // optional
-      }
+      await updateStatusBar(orca)
       // No OS notifications (the user, 2026-11-30): they would also show on a shared screen.
-    } else if (m.type === 'utterance') {
-      pushLive({ lines: [...liveState.lines, `${m.name ?? m.speaker}: ${m.text}`].slice(-6) })
+    } else if (m.type === 'room-roster' && liveState.mode === 'room' && Array.isArray(m.voices)) {
+      if (pendingRoomPrivacy !== undefined && m.privacyRevision !== pendingRoomPrivacy) return
+      pendingRoomPrivacy = undefined
+      pushLive({ roomVoices: m.voices.slice(0, 64).filter((voice) => voice && /^Voice [1-9]\d?$/.test(voice.label)).map((voice) => voice.state === 'matched' && typeof voice.name === 'string'
+        ? {
+          label: voice.label, state: voice.state, name: voice.name.slice(0, 160), latest: voice.latest === true,
+          ...(typeof voice.alias === 'string' ? { alias: voice.alias.slice(0, 80) } : {}),
+          ...(Number.isFinite(voice.matchScore) ? { matchScore: voice.matchScore } : {}),
+          ...(Number.isInteger(voice.turns) ? { turns: voice.turns } : {}),
+          ...(Number.isFinite(voice.share) ? { share: voice.share } : {}),
+          ...(Number.isInteger(voice.overlappingStarts) ? { overlappingStarts: voice.overlappingStarts } : {}),
+          ...(typeof voice.excerpt === 'string' ? { excerpt: voice.excerpt.slice(0, 360) } : {}),
+          ...(Array.isArray(voice.mergeTargets) ? { mergeTargets: voice.mergeTargets.filter((label) => /^Voice [1-9]\d?$/.test(label)) } : {})
+        }
+        : { label: voice.label, state: voice.state === 'excluded' ? 'excluded' : 'unverified' }) })
+    } else if (m.type === 'room-ended') {
+      pushLive({ note: 'Room session ended.', roomVoices: undefined })
     } else if (m.type === 'ended') {
-      pushLive({ note: `Ended: ${m.segments} segments, ${m.pills} pill(s), ${Math.round(m.seconds / 60)} min.` })
+      pushLive({ note: liveState.mode === 'room' ? 'Room session ended.' : `Ended: ${m.segments} segments, ${m.pills} pill(s), ${Math.round(m.seconds / 60)} min.` })
     } else if (m.type === 'error' || m.type === 'status') {
       pushLive({ note: m.message })
     }
@@ -363,9 +433,19 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('live.status', async () => liveState)
 
+  orca.panels.handle('live.room-correct', async ({ meetingId, startedAt, correction }) => {
+    if (!live || live.meetingId !== meetingId || live.startedAt !== startedAt ||
+      liveState.mode !== 'room' || !liveState.roomVoices) {
+      throw codeError('unavailable', 'Start a room session with roster support first.')
+    }
+    live.conn.send(correction)
+    return { ok: true as const }
+  })
+
   orca.panels.handle(
     'live.start',
     guard(async ({ meetingId, mode }) => {
+      const startingPrivacy = latestPrivacyChange
       if (live) throw codeError('busy', 'A live session is already running')
       if (recorder.state) throw codeError('busy', 'Stop the recording first')
       const { url, token } = await config(orca)
@@ -375,20 +455,28 @@ export default function activate(orca: OrcaWorkerApi): void {
       } catch (err) {
         throw codeError('invalid', (err as Error).message)
       }
+      // ffmpeg can stream before it passes the startup check. Keep those signals for this session.
+      let pending: LiveServerMessage[] | null = []
       const conn = await LiveConnection.connect({
         url,
         token: (await orca.secrets.get(LIVE_TOKEN)) ?? token,
         meetingId,
         layout: mode === 'room' ? 'room' : 'mic-system',
         handlers: {
-          onMessage: (m) => void onLiveMessage(m),
+          onMessage: (m) => {
+            // Live utterances carry no verified participant exclusion state.
+            if (m.type === 'utterance' || (mode === 'room' && m.type === 'pill')) return
+            if (pending) pending.push(m)
+            else void onLiveMessage(m)
+          },
           onClose: () => {
             capture.abort()
             screen.abort()
             faceFrames.abort()
             live = null
-            pushLive({ live: false })
-            void showRecording(orca, false)
+            pendingRoomPrivacy = undefined
+            pushLive({ live: false, pills: [], pillPrivacy: undefined, roomVoices: undefined })
+            void updateStatusBar(orca)
             orca.panels.post('meetings.changed', { id: meetingId })
           }
         }
@@ -414,12 +502,22 @@ export default function activate(orca: OrcaWorkerApi): void {
             })()
           }
         })
+        if (conn.closed) throw codeError('unavailable', 'Tulsa disconnected during live startup')
       } catch (err) {
         await conn.stop(2000)
         throw err
       }
       live = { conn, meetingId, startedAt: Date.now() }
-      liveState = { live: true, meetingId, startedAt: live.startedAt, pills: [], lines: [] }
+      liveState = { live: true, meetingId, startedAt: live.startedAt, mode: mode ?? 'laptop', pills: [] }
+      const initialMessages = pending
+      pending = null
+      if (latestPrivacyChange !== startingPrivacy) {
+        // The socket may have queued suggestions or a roster before the opt-out.
+        invalidateLivePrivacy(latestPrivacyChange)
+      } else {
+        for (const message of initialMessages) void onLiveMessage(message)
+      }
+      await updateStatusBar(orca)
       // Screen understanding: only when the meeting allows it and a window or region is set.
       const meeting = (await (await client(orca)).getMeeting(meetingId)).meeting
       if (meeting.settings.screenCapture) {
@@ -464,7 +562,6 @@ export default function activate(orca: OrcaWorkerApi): void {
           }
         }
       }
-      await showRecording(orca, true)
       orca.panels.post('live.changed', liveState)
       return liveState
     })
@@ -486,6 +583,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('live.dismiss', async ({ pillId }) => {
     live?.conn.send({ type: 'dismiss', pillId })
     pushLive({ pills: liveState.pills.map((p) => (p.id === pillId ? { ...p, dismissed: true } : p)) })
+    await updateStatusBar(orca)
     return liveState
   })
 

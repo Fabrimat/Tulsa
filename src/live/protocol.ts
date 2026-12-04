@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { Pill } from './types.ts'
+import type { RoomVoice } from './room-roster.ts'
 
 /**
  * Laptop <-> server live protocol over one WebSocket per session.
@@ -24,20 +25,28 @@ export const ClientMessage = z.discriminatedUnion('type', [
     token: z.string().min(16).max(512),
     meetingId: z.string().uuid(),
     /** Default mic-system (laptop: mic plus system audio). */
-    layout: z.enum(['mic-system', 'room']).optional()
+    layout: z.enum(['mic-system', 'room']).optional(),
+    /** Request a privacy-filtered roster instead of room utterances and pills. */
+    roomRoster: z.boolean().optional()
   }),
   z.object({ type: z.literal('stop') }),
   z.object({ type: z.literal('dismiss'), pillId: z.string().uuid() }),
-  z.object({ type: z.literal('feedback'), pillId: z.string().uuid(), useful: z.boolean() })
+  z.object({ type: z.literal('feedback'), pillId: z.string().uuid(), useful: z.boolean() }),
+  z.object({ type: z.literal('room-privacy-sync'), revision: z.string().uuid() }),
+  z.object({ type: z.literal('room-rename'), label: z.string().max(16), name: z.string().trim().min(1).max(80) }),
+  z.object({ type: z.literal('room-merge'), from: z.string().max(16), into: z.string().max(16) })
 ])
 export type ClientMessage = z.infer<typeof ClientMessage>
 
 export type ServerMessage =
-  | { type: 'ready'; meetingId: string; startedAt: number }
+  | { type: 'ready'; meetingId: string; startedAt: number; pillPrivacy?: 'allowed' | 'paused' }
+  | { type: 'pills-paused' }
   | { type: 'pill'; pill: Pill }
   | { type: 'utterance'; at: number; speaker: string; name?: string; text: string }
+  | { type: 'room-roster'; voices: RoomVoice[]; privacyRevision?: string }
   | { type: 'status'; message: string }
   /** Speaker labels identified so far (voice), and people seen on camera (faces). */
   | { type: 'names'; names: Record<string, string>; onCamera: string[] }
   | { type: 'error'; message: string }
   | { type: 'ended'; segments: number; pills: number; seconds: number }
+  | { type: 'room-ended' }
