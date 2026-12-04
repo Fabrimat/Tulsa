@@ -49,7 +49,8 @@ describe('plugin TulsaClient against the real HTTP API', () => {
 
     const r = await client.report(m.id)
     expect(r.actionItems).toHaveLength(2)
-    expect(r.notePath).toMatch(/^meetings\/internal\//)
+    // The note path uses the server's separator (Windows runs this test too).
+    expect(r.notePath).toMatch(/^meetings[\\/]internal[\\/]/)
 
     const d = await client.getMeeting(m.id)
     expect(d.report?.decisions).toHaveLength(1)

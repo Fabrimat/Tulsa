@@ -23,6 +23,30 @@ jobs:
       - name: Package the Orca plugin (as the release workflow does)
         run: node scripts/package-plugin.mjs 0.0.0 "$RUNNER_TEMP/tulsa-plugin" && test -f "$RUNNER_TEMP/tulsa-plugin/orca-plugin.json"
 
+  # The Orca plugin on Windows: x64 and native ARM64 (Windows on Arm laptops). Only the plugin's
+  # own tests: the Tulsa server runs on Linux.
+  plugin-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: node -p "process.platform + ' ' + process.arch"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - name: Plugin unit tests and the win32 ffmpeg command-line smoke test
+        run: pnpm vitest run test/plugin-windows.test.ts test/plugin-recorder.test.ts test/plugin-screen.test.ts test/window-finder.test.ts test/plugin-client.test.ts test/plugin-live.test.ts
+      - run: pnpm check:load
+
   server-contract:
     runs-on: ubuntu-latest
     steps:
