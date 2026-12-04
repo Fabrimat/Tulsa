@@ -42,21 +42,30 @@ Set at least the following.
 | `TULSA_OWNER_NAME` | Your name, for the mic channel of laptop recordings |
 | `TULSA_ORCA_BOT` | The Orca bot that receives proposed action items |
 
-Add a key without it reaching the screen or the shell history (here the
-Deepgram one):
+To set the Deepgram key, run the following in an interactive terminal. Python
+prompts without echoing the key or passing it as a command-line argument.
+Writing to the existing file preserves its permissions.
 
 ```sh
-read -rs -p 'DEEPGRAM_API_KEY: ' k && K="$k" python3 -c 'import os,re;p=os.path.expanduser("~/.config/tulsa/env");s=open(p).read();open(p,"w").write(re.sub(r"(?m)^DEEPGRAM_API_KEY=.*$",lambda m:"DEEPGRAM_API_KEY="+os.environ["K"],s))' && unset k; echo
-```
+python3 - <<'PYTHON'
+from getpass import getpass
+from pathlib import Path
+import re
 
-The key travels only through an environment variable, never as a command
-argument, so it doesn't show up in the process list either. The file keeps its
-0600 mode.
+path = Path.home() / ".config/tulsa/env"
+lines = path.read_text().splitlines()
+key = getpass("Deepgram API key: ")
+if not key:
+    raise SystemExit("Empty key; file unchanged")
+lines = [line for line in lines if not re.match(r"^\s*#?\s*DEEPGRAM_API_KEY=", line)]
+lines.append("DEEPGRAM_API_KEY=" + key)
+path.write_text("\n".join(lines) + "\n")
+PYTHON
+```
 
 ### Transcription and sensitive clients
 
-Speech-to-text runs on **ElevenLabs** by default, for files and live
-(the user's choice, 2026-12-03). Deepgram, OpenAI and local stay selectable
+Speech-to-text runs on **ElevenLabs** by default for files and live audio. Deepgram, OpenAI and local stay selectable
 with `TULSA_STT_PROVIDER` and `TULSA_LIVE_STT_PROVIDER`.
 
 - **EU and retention.** ElevenLabs' EU data residency
@@ -214,8 +223,11 @@ Check that it runs:
 
 ```sh
 systemctl --user status tulsa.service
-journalctl --user -u tulsa.service -f
-curl -s "http://$(tailscale ip -4):8787/health"    # {"ok":true}
+journalctl --user -u tulsa.service -n 20
+# Use this for the default loopback bind:
+curl --fail --show-error --silent http://127.0.0.1:8787/health
+# Use this instead when TULSA_BIND is the tailnet IPv4 address:
+curl --fail --show-error --silent "http://$(tailscale ip -4):8787/health"
 ```
 
 When Tulsa binds to its tailnet address, use that address for the local
